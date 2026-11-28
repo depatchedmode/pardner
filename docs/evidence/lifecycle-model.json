@@ -2165,5 +2165,48 @@
       "ok": true,
       "note": "all 9 mutations caught, reported as drift and reproduced as a model counterexample; working tree unchanged"
     }
+  },
+  "openTimeCompactionReview": {
+    "issue": 209,
+    "recorded": "2026-11-28",
+    "node": "v24.11.1",
+    "command": "npm run verify:model",
+    "mappingRevision": "45fdf925fab65e3045200d2a08ad483fab03ce65",
+    "changed": [
+      "lib/durable-repo.js",
+      "lib/workspace-runtime.js"
+    ],
+    "bounds": {
+      "replicaEdits": 2,
+      "hubOps": 1,
+      "ackAttempts": 1,
+      "storageFailures": 1,
+      "idleArmings": 2
+    },
+    "maxStates": 2500000,
+    "states": 1958212,
+    "transitions": 9057077,
+    "durationMs": 60469,
+    "peakRssMiB": 3284,
+    "violation": null,
+    "newAction": "OpenArmIdleCompact",
+    "newWitness": {
+      "name": "idle compaction armed with no persist",
+      "states": 27
+    },
+    "wider": {
+      "idleArmings": 3,
+      "states": 3608022,
+      "exploreSeconds": 100,
+      "peakRssMiB": 5057,
+      "note": "exploration only, no new witness; not the default"
+    },
+    "checker": "edges refer to each node's own key, so a state's serialization is held once; heap after exploring the default bounds fell from 7.9 GiB to 2.5 GiB, states and transitions unchanged",
+    "review": "compactWhenIdle arms the existing idle timer for a loaded document with no unsaved change whose chunks are worth compacting (loose chunks, no snapshot at the current heads, soft ratio, both budgets). WorkspaceRuntime calls it for both documents after initialized, once the first background pass settles, and not after closeResources began. OpenArmIdleCompact (unfair) arms whenever the store is open and not closing with hub == disk and no timer armed, counting toward idleArmings. PersistRun, IdleCompactEnqueue, IdleCompactRun and StoreCloseBegin are unchanged; the new mutation's unmapped timer is the only state StoreCloseBegin leaves.",
+    "mutationDemonstration": {
+      "command": "npm run verify:model:mutations",
+      "ok": true,
+      "note": "all 10 mutations caught, reported as drift and reproduced as a model counterexample, including open-arm-outside-timer-map; working tree unchanged"
+    }
   }
 }

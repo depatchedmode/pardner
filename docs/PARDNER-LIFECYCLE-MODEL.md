@@ -81,7 +81,8 @@ and one WebSocket upgrade. Each request records its connection (`none`, `active`
 | `IdleConnectionEnds` | no | client closes a keep-alive socket, or Node's `keepAliveTimeout` fires | neither is assumed to happen (unfair), so the model cannot rely on the 5 s timeout |
 | `Handle(op)` | yes | `WorkspaceRuntime.execute` (refuses after `stopController.abort()`), `Workspace.apply`: `handle.change`, then `repo.flush` enqueued. The hub's membership record gate (`WorkspaceRuntime.addRecords`, `POST /automerge/membership/records`) is the same kind of request: it joins the operation queue, saves the records to the record store, makes one `handle.change` and answers after `repo.flush` | the change and the flush enqueue are one step; `STORAGE_FAILED` is the failure outcome of the flush |
 | `Handle(ack)` | yes | `WorkspaceRuntime.acknowledge` (no readiness guard), `Workspace.acknowledge`: `hasHeads` check, then `repo.flush` | same |
-| `PersistRun` | yes | `DurableRepo.enqueue` runs one job at a time. `persistDocument` updates `persistedHeads` after publication. A publication failure is returned to the caller. Soft-due saves may arm idle compaction after the barrier | The model advances acknowledged storage heads in one step on success. Cleanup is best effort after publication and does not change the model's heads. `storageFailures` bounds publication failures. Soft-due arming is optional; `idleArmings` (default 2) bounds how many times the timer may arm, including re-arm after a fired compact is still queued |
+| `PersistRun` | yes | `DurableRepo.enqueue` runs one job at a time. `persistDocument` updates `persistedHeads` after publication. A publication failure is returned to the caller. Soft-due saves may arm idle compaction after the barrier | The model advances acknowledged storage heads in one step on success. Cleanup is best effort after publication and does not change the model's heads. `storageFailures` bounds publication failures. Soft-due arming is optional; `idleArmings` (default 2) bounds how many times the timer may arm, including re-arm after a fired compact is still queued and the open-time arming below |
+| `OpenArmIdleCompact` | no | `WorkspaceRuntime.init`, after `initialized` and once the first background pass settles, calls `compactOpenedDocuments` → `DurableRepo.compactWhenIdle`: refused while closing, with a timer already armed, with unsaved changes or when the stored chunks are not worth compacting; otherwise `scheduleIdleCompaction`, the same timer a save arms | Optional (storage layout decides whether it applies) and allowed at any point while the store is open and not closing with `hub == disk`, which over-approximates the single call after the first pass. It consumes one of the `idleArmings`. The `open-arm-outside-timer-map` mutation gives it a timer of its own that `StoreCloseBegin` does not drop |
 | `IdleCompactEnqueue` | yes | Idle timer calls `background(() => compactDocument(...))` | Clears `pending` and appends `{ kind: 'idleCompact' }` on the persistence queue; may fire while a flush is still queued |
 | `IdleCompactRun` | yes | `compactDocument` → `publishSnapshot`; snapshot rewrite leaves heads unchanged | Drains the head `{ kind: 'idleCompact' }` job (serialized with `PersistRun`). Shutdown drops a pending timer in `StoreCloseBegin` but still drains an already-queued job (`IdleCompactSettledOnShutdown`) |
 | `Respond` | yes | `res.json(...)` of the receipt or acknowledgement; `res.once('finish')` | writing the response and the socket becoming idle (keep-alive) or closed are one step |
@@ -102,7 +103,7 @@ other regression suites.
 
 Default bounds: 2 replica edits, 1 hub operation, 1 acknowledgement attempt,
 1 WebSocket upgrade, at most 1 persistence failure, 2 idle-compaction armings
-(`idleArmings`). Every request may use a new connection with or without
+(`idleArmings`, shared by soft-due saves and the open-time arming). Every request may use a new connection with or without
 keep-alive, or reuse an idle connection. `stop()` may begin at any point, or
 never. The initial state has empty documents, an open listener and an open
 store. Failure cases: a persistence job fails (`STORAGE_FAILED` receipt or
@@ -956,3 +957,38 @@ invariants and `ShutdownCompletes` hold, with the same bounds
 (`idleArmings` 2). The mutation demonstration was rerun: all nine mutations
 were caught, reported as drift and reproduced as a model counterexample. See
 `softDuePackingReview` in the [evidence record](evidence/lifecycle-model.json).
+
+## Open-time compaction mapping review (#209)
+
+The mapping records source revision `45fdf925fab65e3045200d2a08ad483fab03ce65`.
+`lib/durable-repo.js` adds `compactWhenIdle`, which arms the existing idle
+timer for a loaded document with no unsaved change when its stored chunks are
+worth compacting, and both it and `compactDocument` now require loose chunks
+and no snapshot at the current heads. `lib/workspace-runtime.js` calls it for
+the board and the signature document after `initialized`, once the first
+background pass settles (`ChangeAttribution.firstPass`, or the change log's
+first full derivation without a machine key), and not once `closeResources`
+began. Before this change arming was only an outcome of a successful
+`PersistRun`, so a store opened soft-due and only read kept its loose chunks.
+
+New action `OpenArmIdleCompact` (unfair) with its own anchors in both files. It
+may arm whenever the store is open and not closing, no timer is armed and
+`hub == disk`, and it counts toward `idleArmings`, which stays at 2: the bound
+still reaches every idle witness, and 3 explored 3,608,022 states (about
+100 s and 5.3 GB for exploration alone) without a new witness. New witness
+`idle compaction armed with no persist` (27 states): a pending timer while no
+request was admitted and no synced change reached the hub, so only the open
+armed it. New model mutation `open-arm-outside-timer-map` mirrors a
+`compactWhenIdle` that sets its own timer, which shutdown does not drop; it
+reaches `IdleCompactSettledOnShutdown` in six steps. Its implementation check
+is the lifecycle conformance case that observes the open-time arming in the
+timer map, its re-arming by a save, and its `shutdown` drop. No other guard,
+effect, atomicity note, invariant or witness changed.
+
+The checker now keeps one copy of each state's serialization (edges refer to
+the node's own key), and the default `--max-states` is 2,500,000. Fresh default
+check: 1,958,212 states and 9,057,077 transitions in about 61 s, peak RSS
+3.4 GB (the previous model, 1,199,138 states, peaked at 5.5 GB). All five
+invariants and `ShutdownCompletes` hold, and all fourteen witnesses are
+reachable. See `openTimeCompactionReview` in the
+[evidence record](evidence/lifecycle-model.json).
