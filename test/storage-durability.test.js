@@ -894,6 +894,30 @@ describe('idle snapshot compaction', () => {
     })
   })
 
+  it('does not snapshot a document again at the heads its snapshot already covers', async () => {
+    await withStorage(async directory => {
+      const writer = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+      const handle = writer.create({ count: 0 })
+      try {
+        await writer.flush()
+        const [snapshot, ...rest] = await storedChunks(directory, handle.documentId)
+        assert.deepEqual(rest, [])
+        assert.ok(Number(snapshot.split(':')[1]) < 1024)
+        const file = new NodeFSStorageAdapter(directory).getFilePath([handle.documentId, 'snapshot', snapshot.split('/')[1].split(':')[0]])
+        const { ino } = await fs.stat(file)
+        const seen = []
+        writer.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') seen.push(metric) })
+        await writer.enqueue(() => writer.compactDocument(handle.documentId))
+        assert.deepEqual(seen, [], 'a snapshot under 1 KiB with nothing loose was written again')
+        assert.equal((await fs.stat(file)).ino, ino)
+        // The entry still counts that one snapshot once: the next edit of a tiny document snapshots inline.
+        handle.change(doc => { doc.count++ })
+        await writer.flush()
+        assert.deepEqual((await storedChunks(directory, handle.documentId)).map(chunk => chunk.split('/')[0]), ['snapshot'])
+      } finally { await writer.shutdown() }
+    })
+  })
+
   it('exports the idle and backstop policy constants used by the soft-due path', () => {
     assert.equal(SNAPSHOT_INCREMENTAL_RATIO, 0.25)
     assert.equal(SNAPSHOT_BACKSTOP_RATIO, 1)
