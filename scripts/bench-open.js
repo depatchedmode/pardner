@@ -8,6 +8,9 @@
 //     [--upstream]         also open this checkout with the pinned upstream loader restored: arm "upstream"
 //     [--fixture DIR]      build the fixture here, or reuse the one already there, and keep it
 //     [--max-load N]       start a sample only once the one-minute load is below N [--load-wait SECONDS, default 3600]
+//     [--compact-first]    before each timed open, open the copy once untimed, wait for any compaction the open arms
+//                          (a store left soft-due is snapshotted once idle), record its peak RSS and close: the timed
+//                          open then measures the compacted store, and the sample keeps the first open as `prepass`
 //     [--json FILE]        write every sample and the summaries
 //
 // Modes: `standalone` opens without a machine key, as `pardner serve` does; `signed` opens as the machine that
@@ -107,7 +110,7 @@ async function buildFixture(root, size) {
 
 // ---- Worker: one open of one copy, with each phase timed where it happens ----
 
-async function openWorker({ directory, mode, project, checkout, upstream }) {
+async function openWorker({ directory, mode, project, checkout, upstream, prepass }) {
   const lib = name => import(pathToFileURL(join(checkout, 'lib', name)).href)
   const { WorkspaceRuntime } = await lib('workspace-runtime.js')
   const { DurableRepo } = await lib('durable-repo.js')
@@ -120,7 +123,7 @@ async function openWorker({ directory, mode, project, checkout, upstream }) {
 
   // Spans are keyed by the stage they ran in, so work repeated later (a save, a derivation) is never counted as open time.
   let stage = 'init', runtime = null, firstFind = null
-  const spans = {}, stored = {}, workSlices = [], deriveSlices = []
+  const spans = {}, stored = {}, workSlices = [], deriveSlices = [], compactions = []
   const add = (name, ms) => { spans[`${stage}.${name}`] = (spans[`${stage}.${name}`] ?? 0) + ms }
   const documentName = id => (id === runtime?.signaturesId ? 'signatures' : 'board')
   const timed = (proto, method, name, each = null) => {
@@ -140,7 +143,11 @@ async function openWorker({ directory, mode, project, checkout, upstream }) {
     firstFind ??= performance.now()
     if (!this.benchListening) {
       this.benchListening = true
-      this.on('doc-metrics', event => { if (event.type === 'doc-loaded') add(`decode.${documentName(event.documentId)}`, event.durationMillis) })
+      this.on('doc-metrics', event => {
+        if (event.type === 'doc-loaded') add(`decode.${documentName(event.documentId)}`, event.durationMillis)
+        // Snapshot serialization time; the snapshot's write and the old chunks' removal follow on the persistence queue.
+        if (event.type === 'doc-compacted') compactions.push({ document: documentName(event.documentId), stage, saveMs: event.durationMillis, atMs: performance.now() - started })
+      })
       // The comparison loader: the pinned upstream one, which also seeds upstream's own save bookkeeping.
       if (upstream) this.storageSubsystem.loadDoc = Object.getPrototypeOf(this.storageSubsystem).loadDoc.bind(this.storageSubsystem)
     }
@@ -217,6 +224,26 @@ async function openWorker({ directory, mode, project, checkout, upstream }) {
       activityEntries: runtime.getDoc().activity.length }
     const peakRssSettled = rss()
 
+    if (prepass) {
+      // The runtime arms an open-time compaction once the background pass above settles; it fires after the idle delay.
+      stage = 'compaction'
+      const compactionAt = performance.now()
+      await delay(50)
+      while (runtime.repo.idleCompactionTimers?.size) {
+        if (performance.now() - compactionAt > 120000) throw new Error('the open-time compaction did not run in two minutes')
+        await delay(10)
+      }
+      await runtime.repo.persistenceQueue
+      const compactionWaitMs = performance.now() - compactionAt
+      const peakRssCompacted = rss()
+      const closeAt = performance.now()
+      await runtime.close()
+      console.log(JSON.stringify({ mode, openMs, usableMs, settledAfterOpenMs: background.afterOpenMs, compactions, compactionWaitMs,
+        peakRssMiB: peakRssAtView, peakRssSettledMiB: peakRssSettled, peakRssCompactedMiB: peakRssCompacted, closeMs: performance.now() - closeAt,
+        savedBytes, bytesAfterClose: await bytes(join(directory, 'repo')), loadBefore, loadAfter: load() }))
+      return
+    }
+
     // The first acknowledged edits after reopen, once nothing else is running: the save bookkeeping is all that differs.
     stage = 'edit'
     const edits = []
@@ -235,7 +262,7 @@ async function openWorker({ directory, mode, project, checkout, upstream }) {
     const closeAt = performance.now()
     await runtime.close()
     const closeMs = performance.now() - closeAt
-    console.log(JSON.stringify({ mode, initMs, openMs, viewMs, usableMs, importsMs, init, spans, stored, background, edits, closeMs,
+    console.log(JSON.stringify({ mode, initMs, openMs, viewMs, usableMs, importsMs, init, spans, stored, background, edits, closeMs, compactions,
       savedBytes, bytesAfterClose: await bytes(join(directory, 'repo')),
       tasks: Object.keys(snapshot.tasks).length, operations: Object.keys(snapshot.operations).length, boardHeads: snapshot.heads, peakRssMiB: peakRssAtView, peakRssSettledMiB: peakRssSettled, peakRssEndMiB: rss(),
       loadBefore, loadAtView, loadAfter: load(), uptimeBefore, uptimeAtView, uptimeAfter: uptime() }))
@@ -294,6 +321,9 @@ function summarize(samples) {
     firstEditMs: s => s.edits[0].ms, secondEditMs: s => s.edits[1].ms, thirdEditMs: s => s.edits[2].ms, closeMs: s => s.closeMs,
     savedBytes: s => s.savedBytes, bytesAfterFirstEdit: s => s.edits[0].repoBytes, bytesAfterSecondEdit: s => s.edits[1].repoBytes,
     bytesAfterThirdEdit: s => s.edits[2].repoBytes, bytesAfterClose: s => s.bytesAfterClose, verifications: s => s.background.verifications,
+    prepassOpenMs: s => s.prepass?.openMs, prepassCompactionSaveMs: s => s.prepass?.compactions.reduce((sum, c) => sum + c.saveMs, 0),
+    prepassCompactionWaitMs: s => s.prepass?.compactionWaitMs, prepassPeakRssCompactedMiB: s => s.prepass?.peakRssCompactedMiB,
+    prepassBytesAfterClose: s => s.prepass?.bytesAfterClose,
   }
   const phases = samples.map(phasesOf)
   return {
@@ -339,6 +369,7 @@ async function main() {
   if (modes.some(mode => !MODES.includes(mode))) throw new Error(`modes are ${MODES.join(', ')}`)
   const maxLoad = option('--max-load') === null ? null : Number(option('--max-load'))
   const loadWait = Number(option('--load-wait', 3600))
+  const compactFirst = args.includes('--compact-first')
   const jsonFile = option('--json')
   const baseline = option('--baseline') ? resolve(option('--baseline')) : null
   const extra = args.flatMap((arg, index) => (arg === '--arm' ? [args[index + 1]] : [])).map(spec => ({ name: spec.slice(0, spec.indexOf('=')), checkout: resolve(spec.slice(spec.indexOf('=') + 1)) }))
@@ -372,8 +403,10 @@ async function main() {
             const directory = join(scratch, `open-${size}-${mode}-${arm.name}-${run}`)
             await cp(hub, directory, { recursive: true })
             try {
-              const output = await child(['--open', directory, '--mode', mode, '--project', join(fixture, 'project.json'), '--checkout', arm.checkout, ...(arm.upstream ? ['--upstream-loader'] : [])])
-              const sample = { size, run: run + 1, arm: arm.name, gate, ...JSON.parse(output) }
+              const params = ['--open', directory, '--mode', mode, '--project', join(fixture, 'project.json'), '--checkout', arm.checkout, ...(arm.upstream ? ['--upstream-loader'] : [])]
+              const prepass = compactFirst ? JSON.parse(await child([...params, '--prepass'])) : undefined
+              const output = await child(params)
+              const sample = { size, run: run + 1, arm: arm.name, gate, ...JSON.parse(output), prepass }
               entry.samples.push(sample)
               if (jsonFile) await appendFile(`${jsonFile}.samples.jsonl`, `${JSON.stringify(sample)}\n`)
               console.error(`${size} ${mode} ${arm.name} run ${run + 1}: open ${(sample.openMs / 1000).toFixed(3)} s, view ${(sample.usableMs / 1000).toFixed(3)} s, load ${sample.loadBefore[0]}→${sample.loadAtView[0]}`)
@@ -388,7 +421,7 @@ async function main() {
     results.finished = new Date().toISOString()
     // The summaries and one line per sample; every sample in full is in the .samples.jsonl file beside it.
     const row = s => ({ mode: s.mode, arm: s.arm, run: s.run, openMs: s.openMs, usableMs: s.usableMs, peakRssMiB: s.peakRssMiB, settledAfterOpenMs: s.background.afterOpenMs,
-      firstEditMs: s.edits[0].ms, bytesAfterFirstEdit: s.edits[0].repoBytes, loadBefore: s.loadBefore, loadAtView: s.loadAtView, waitedForLoadMs: Math.round(s.gate.waitedMs), uptimeBefore: s.uptimeBefore })
+      firstEditMs: s.edits[0].ms, bytesAfterFirstEdit: s.edits[0].repoBytes, compactions: s.compactions, prepass: s.prepass, loadBefore: s.loadBefore, loadAtView: s.loadAtView, waitedForLoadMs: Math.round(s.gate.waitedMs), uptimeBefore: s.uptimeBefore })
     const compact = { ...results, sizes: Object.fromEntries(Object.entries(results.sizes).map(([size, entry]) => [size, { ...entry, samples: entry.samples.map(row) }])) }
     if (jsonFile) await writeFile(jsonFile, `${JSON.stringify(compact, null, 2)}\n`)
     process.stdout.write(`${report(results)}\n`)
@@ -399,5 +432,5 @@ async function main() {
 }
 
 if (args[0] === '--build') await buildFixture(args[1], Number(args[2]))
-else if (args[0] === '--open') await openWorker({ directory: args[1], mode: option('--mode'), project: option('--project'), checkout: option('--checkout', here), upstream: args.includes('--upstream-loader') })
+else if (args[0] === '--open') await openWorker({ directory: args[1], mode: option('--mode'), project: option('--project'), checkout: option('--checkout', here), upstream: args.includes('--upstream-loader'), prepass: args.includes('--prepass') })
 else await main()
