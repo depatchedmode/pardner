@@ -16,8 +16,11 @@ export class StateLimitExceeded extends Error {}
 
 /**
  * Nodes hold only the serialized state (the Map key), the parent link and the
- * outgoing edges; states are re-parsed on demand. Invariants are checked as
- * each state is discovered so a violation stops exploration early.
+ * outgoing edges; states are re-parsed on demand. Every edge refers to its
+ * target by the node's own key string, never by the copy serialized for the
+ * lookup, so each state's serialization is held once however many edges reach
+ * it. Invariants are checked as each state is discovered so a violation stops
+ * exploration early.
  */
 export function explore(model, { maxStates = Infinity } = {}) {
   const key = state => JSON.stringify(state)
@@ -27,14 +30,17 @@ export function explore(model, { maxStates = Infinity } = {}) {
   const intern = label => { if (!labels.has(label)) labels.set(label, label); return labels.get(label) }
   const witnesses = Object.fromEntries((model.witnesses ?? []).map(witness => [witness.name, 0]))
   const root = key(model.initial())
-  nodes.set(root, { parent: null, via: null, edges: [] })
+  nodes.set(root, { key: root, parent: null, via: null, edges: [] })
   order.push(root)
   let violation = null
+  /** The interned key of `target`, admitting it as a new state first if it is one. */
   const admit = (target, parent, via) => {
-    if (nodes.has(target)) return
+    const known = nodes.get(target)
+    if (known) return known.key
     if (nodes.size >= maxStates) throw new StateLimitExceeded(`More than ${maxStates} states; tighten the bounds or raise --max-states`)
-    nodes.set(target, { parent, via, edges: [] })
+    nodes.set(target, { key: target, parent, via, edges: [] })
     order.push(target)
+    return target
   }
   for (let cursor = 0; cursor < order.length && !violation; cursor++) {
     const current = order[cursor]
@@ -47,10 +53,9 @@ export function explore(model, { maxStates = Infinity } = {}) {
     for (const witness of model.witnesses ?? []) if (witness.holds(state)) witnesses[witness.name]++
     for (const action of model.actions) {
       for (const { label, next } of action.apply(state)) {
-        const target = key(next)
         const via = intern(label ?? action.name)
-        admit(target, current, via)
-        node.edges.push({ action: action.name, label: via, to: target })
+        const to = admit(key(next), current, via)
+        node.edges.push({ action: action.name, label: via, to })
       }
     }
   }
