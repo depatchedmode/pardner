@@ -545,6 +545,64 @@ describe('idle snapshot compaction', () => {
     })
   })
 
+  it('saves soft-due edits as loose chunks without packing, and leaves them to idle compaction', async () => {
+    await withStorage(async directory => {
+      const { url, documentId, snapshotBytes } = await seedSoftDueStore(directory)
+      const adapter = new NodeFSStorageAdapter(directory)
+      const incrementals = list => list.filter(chunk => chunk.startsWith('incremental/'))
+      // An idle window longer than the test, so only the save path writes.
+      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: 60_000 })
+      try {
+        const handle = await repo.find(url)
+        await repo.flush()
+        let chunks = await storedChunks(directory, documentId)
+        // Enough loose chunks that a packing save would merge them (PACK_MIN_CHUNKS is 8).
+        for (let edit = 1; incrementals(chunks).length < 12; edit++) {
+          const before = chunks
+          handle.change(doc => { doc.edits.push(`small soft-due edit ${edit}`) })
+          await repo.flush()
+          chunks = await storedChunks(directory, documentId)
+          const added = chunks.filter(chunk => !before.includes(chunk))
+          assert.equal(added.length, 1, `soft-due edit ${edit} must add exactly one chunk`)
+          assert.match(added[0], /^incremental\//)
+          assert.ok(Number(added[0].split(':')[1]) < 512, `soft-due edit ${edit} wrote ${added[0]}`)
+          assert.deepEqual(before.filter(chunk => !chunks.includes(chunk)), [], `soft-due edit ${edit} removed a stored chunk`)
+          assert.equal(await adapter.load([documentId, 'incremental-compaction']), undefined, 'a soft-due save must not journal a pack')
+          const loose = chunks.filter(chunk => chunk.startsWith('incremental/')).reduce((sum, chunk) => sum + Number(chunk.split(':')[1]), 0)
+          assert.ok(loose < snapshotBytes * SNAPSHOT_BACKSTOP_RATIO, 'the store must stay below the backstop')
+          assert.ok(edit < 40)
+        }
+      } finally {
+        await repo.shutdown()
+      }
+
+      const idleMs = 40
+      const compacting = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: idleMs })
+      try {
+        const handle = await compacting.find(url)
+        await compacting.flush()
+        handle.change(doc => { doc.edits.push('arm idle after loose chunks') })
+        await compacting.flush()
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('timed out waiting for idle compaction')), idleMs + 2000)
+          const onMetric = metric => {
+            if (metric.type !== 'doc-compacted') return
+            clearTimeout(timer)
+            compacting.off('doc-metrics', onMetric)
+            resolve()
+          }
+          compacting.on('doc-metrics', onMetric)
+        })
+        await compacting.persistenceQueue
+        const compacted = await storedChunks(directory, documentId)
+        assert.equal(compacted.length, 1)
+        assert.match(compacted[0], /^snapshot\//)
+      } finally {
+        await compacting.shutdown()
+      }
+    })
+  })
+
   it('postpones idle compaction when another save arrives during the idle window', async () => {
     await withStorage(async directory => {
       const { url, documentId } = await seedSoftDueStore(directory)
