@@ -2109,5 +2109,34 @@
     "witnessesReached": 10,
     "violation": null,
     "review": "Socket admission checks stopping before upgrade, and the channel checks live membership before native dispatch. Signed acknowledgements still require both head checks and the local flush. Durable removal stops native and HTTP retries and prevents an in-flight acknowledgement from advancing the saved snapshot. The model abstracts admitted membership and retains its existing bounds and actions. HTTP session setup requires both signed success responses before acknowledgement requests can start. The restore prompt omits project records and still gates admission on membership and the restore checkpoint. Diagnostic changes do not change lifecycle guards, actions or bounds."
+  },
+  "idleCompactArmingsReview": {
+    "issue": 209,
+    "recorded": "2026-11-28",
+    "node": "v24.11.1",
+    "command": "npm run verify:model",
+    "bounds": {
+      "replicaEdits": 2,
+      "hubOps": 1,
+      "ackAttempts": 1,
+      "storageFailures": 1,
+      "idleArmings": 2
+    },
+    "idleCompactionBound": "optional PersistRun arming; idleArmings=2; IdleCompactEnqueue may fire while a flush is queued; re-arm while a fired compact remains on the persistence queue is a coverage witness; StoreCloseBegin drops pending timers and IdleCompactRun still drains queued jobs",
+    "states": 1199138,
+    "transitions": 5438107,
+    "durationMs": 38006,
+    "peakRssMiB": 5469.6,
+    "witnessesReached": 13,
+    "violation": null,
+    "heap": "node --max-old-space-size=8192 in verify:model and verify:model:mutations (and mutations.js model mutate child)",
+    "mutationDemonstration": {
+      "command": "npm run verify:model:mutations",
+      "ok": true,
+      "note": "all 9 mutations caught / drift reported / model counterexample, including idle-compact-after-close and no-idle-reclaim"
+    },
+    "rebaseOnto": "27e5e323 (#321 authenticated machine keys)",
+    "interactionCheck": "expectedHubId discovery still runs before parallel board/signature repo.find; idle compaction remains DurableRepo-local and does not share admission paths with #321 handshake or membership gates",
+    "review": "Forced one-arming at 61b05c45 dropped the no-arm sibling and re-arm-while-queued coverage. Restoring optional arming with idleArmings=2 keeps IdleCompactSettledOnShutdown and reaches the re-arm witness without a hand-set NODE_OPTIONS."
   }
 }

@@ -12,7 +12,7 @@
  * mapped files match formal/lifecycle/mapping.json.
  */
 
-export const DEFAULT_BOUNDS = { replicaEdits: 2, hubOps: 1, ackAttempts: 1, storageFailures: 1 }
+export const DEFAULT_BOUNDS = { replicaEdits: 2, hubOps: 1, ackAttempts: 1, storageFailures: 1, idleArmings: 2 }
 
 export const MUTATIONS = {
   'receipt-before-persist': 'workspace.apply returns savedLocally before awaiting repo.flush',
@@ -43,11 +43,13 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
   for (let i = 0; i < bounds.ackAttempts; i++) requests.push({ id: `ack${i + 1}`, kind: 'ack' })
   requests.push({ id: 'ws1', kind: 'upgrade' })
 
+  const idleArmings = bounds.idleArmings ?? DEFAULT_BOUNDS.idleArmings
   const initial = () => ({
     stopping: false, listener: 'open', repoClosing: false, storeOpen: true, done: false,
     hub: { r: 0, h: 0 }, disk: { r: 0, h: 0 }, queue: [], failuresLeft: bounds.storageFailures,
-    // Soft-due snapshot rewrite: pending = idle timer armed (dropped on close, or run when the queue is idle).
-    idleCompact: 'none', idleCompacted: false,
+    // Soft-due snapshot rewrite: pending = idle timer armed (dropped on close). A fired timer enqueues
+    // { kind: 'idleCompact' } on the persistence queue; that job still drains after shutdown begins.
+    idleCompact: 'none', idleCompacted: false, idleArmingsLeft: idleArmings,
     replica: { r: 0, h: 0 }, acked: null, inflight: null,
     flags: { admittedWhileStopping: false, upgradeWhileStopping: false },
     requests: requests.map(({ id, kind }) => ({
@@ -258,23 +260,23 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     apply: state => {
       if (state.done || !state.queue.length) return []
       const [job, ...rest] = state.queue
+      // Idle compaction jobs share the persistence queue; IdleCompactRun drains them.
+      if (job.kind === 'idleCompact') return []
       const finish = (base, result) => {
         const request = base.requests[job.req]
         if (job.kind !== 'flush' || request.state !== 'flushing') return base
         return patchRequest(base, job.req, { state: 'responding', result, ...(request.kind === 'ack' ? { hubHeads: base.disk } : {}) })
       }
       const succeeded = finish({ ...state, queue: rest, disk: { ...state.hub } }, 'ok')
-      // Soft-due is storage-layout detail. Bound idle-compaction to one arming per exploration: the first
-      // successful PersistRun while open arms the timer (no optional sibling, no re-arm after IdleCompactRun).
-      // That keeps IdleCompactSettledOnShutdown and the pending/completed witnesses without the ~3× blow-up
-      // from optional arming on every flush.
-      let nextSuccess = succeeded
-      let successLabel = 'PersistRun succeeds'
-      if (succeeded.idleCompact === 'none' && !succeeded.repoClosing && !succeeded.idleCompacted) {
-        nextSuccess = { ...succeeded, idleCompact: 'pending' }
-        successLabel = 'PersistRun succeeds and arms idle compact'
+      // Soft-due is storage-layout detail; over-approx by optionally arming after a successful barrier.
+      // `idleArmings` bounds how many times the timer may arm (including re-arm after a fired compact is queued).
+      const outcomes = [{ label: 'PersistRun succeeds', next: succeeded }]
+      if (succeeded.idleCompact === 'none' && !succeeded.repoClosing && succeeded.idleArmingsLeft > 0) {
+        outcomes.push({
+          label: 'PersistRun succeeds and arms idle compact',
+          next: { ...succeeded, idleCompact: 'pending', idleArmingsLeft: succeeded.idleArmingsLeft - 1 },
+        })
       }
-      const outcomes = [{ label: successLabel, next: nextSuccess }]
       if (state.failuresLeft > 0) {
         outcomes.push({ label: 'PersistRun fails', next: finish({ ...state, queue: rest, failuresLeft: state.failuresLeft - 1 }, 'fail') })
       }
@@ -282,16 +284,28 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     },
   })
 
-  action('IdleCompactRun', {
+  action('IdleCompactEnqueue', {
     fair: true,
     maps: [
       { file: REPO, anchor: 'this.background(() => this.compactDocument(documentId))', note: 'idle timer enqueues compaction on the persistence queue so it never overlaps a save' },
+    ],
+    apply: state => {
+      // The timer may fire while a flush is still queued; the compact job lands behind it.
+      if (state.done || !state.storeOpen || state.repoClosing || state.idleCompact !== 'pending') return []
+      return [{ next: { ...state, idleCompact: 'none', queue: [...state.queue, { kind: 'idleCompact' }] } }]
+    },
+  })
+
+  action('IdleCompactRun', {
+    fair: true,
+    maps: [
       { file: REPO, anchor: 'await publishSnapshot(documentId, entry, doc, heads, performance.now())', note: 'same snapshot/journal/publish path as an inline backstop compact; heads unchanged' },
     ],
     apply: state => {
-      // Serialize with PersistRun by requiring an empty queue; the real path uses the same persistenceQueue.
-      if (state.done || !state.storeOpen || state.repoClosing || state.idleCompact !== 'pending' || state.queue.length) return []
-      return [{ next: { ...state, idleCompact: 'none', idleCompacted: true } }]
+      // Serialize with PersistRun via the shared FIFO queue. Shutdown still drains a job already enqueued.
+      if (state.done || !state.storeOpen || state.queue[0]?.kind !== 'idleCompact') return []
+      const [, ...rest] = state.queue
+      return [{ next: { ...state, queue: rest, idleCompacted: true } }]
     },
   })
 
@@ -350,7 +364,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
       if (state.done || !state.stopping || !state.storeOpen || state.repoClosing) return []
       if (state.listener !== 'closed' && mutation !== 'close-store-before-drain') return []
       const dropPending = mutation !== 'idle-compact-after-close'
-      // Pending timers are dropped; a compaction already on the queue would still drain (IdleCompactRun requires an empty queue first).
+      // Pending timers are dropped; a compaction already on the queue still drains via IdleCompactRun.
       const idleCompact = dropPending && state.idleCompact === 'pending' ? 'none' : state.idleCompact
       return [{ next: { ...state, repoClosing: true, idleCompact } }]
     },
@@ -469,6 +483,8 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
       holds: state => state.idleCompact === 'pending' && state.storeOpen && !state.repoClosing },
     { name: 'idle compaction completed while the store is open',
       holds: state => state.idleCompacted && state.storeOpen && !state.repoClosing },
+    { name: 'idle compaction re-armed while a fired compaction is still queued',
+      holds: state => state.idleCompact === 'pending' && state.queue.some(job => job.kind === 'idleCompact') },
   ]
 
   return { bounds, mutation, requests, initial, actions, invariants, progress, witnesses }
@@ -481,10 +497,14 @@ export function describeState(state) {
     const result = request.result ? ` ${request.result}` : ''
     return `${request.id}:${request.state}/${request.conn}${request.keepAlive ? '+ka' : ''}${heads}${edit}${result}`
   }).join(' ')
-  const queue = state.queue.map(job => (job.kind === 'bg' ? 'bg' : `flush(${state.requests[job.req].id})`)).join(',') || '-'
+  const queue = state.queue.map(job => {
+    if (job.kind === 'bg') return 'bg'
+    if (job.kind === 'idleCompact') return 'idleCompact'
+    return `flush(${state.requests[job.req].id})`
+  }).join(',') || '-'
   const acked = state.acked ? `${state.acked.r}/${state.acked.h}` : '-'
   const inflight = state.inflight ? `${state.requests[state.inflight.req].id}@${state.inflight.phase}` : '-'
   return `stopping=${state.stopping} listener=${state.listener} repoClosing=${state.repoClosing} storeOpen=${state.storeOpen} done=${state.done}`
-    + ` | hub=${state.hub.r}/${state.hub.h} disk=${state.disk.r}/${state.disk.h} queue=[${queue}] failuresLeft=${state.failuresLeft} idleCompact=${state.idleCompact}`
+    + ` | hub=${state.hub.r}/${state.hub.h} disk=${state.disk.r}/${state.disk.h} queue=[${queue}] failuresLeft=${state.failuresLeft} idleCompact=${state.idleCompact} idleArmingsLeft=${state.idleArmingsLeft}`
     + ` | replica=${state.replica.r}/${state.replica.h} acked=${acked} inflight=${inflight} | ${requests}`
 }

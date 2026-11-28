@@ -660,6 +660,90 @@ describe('idle snapshot compaction', () => {
     })
   })
 
+  it('re-arms idle compaction while a fired compact is queued, drops the pending timer on shutdown, and reopens', async () => {
+    const A = await import('@automerge/automerge')
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueStore(directory)
+      const idleMs = 40
+      let holdNextIncremental = false
+      let releaseIncremental
+      const incrementalGate = new Promise(resolve => { releaseIncremental = resolve })
+      let heldIncremental = false
+      let releaseSnapshot
+      const snapshotGate = new Promise(resolve => { releaseSnapshot = resolve })
+      let snapshotSaves = 0
+      let compactAfterShutdown = 0
+      const storage = new NodeFSStorageAdapter(directory)
+      const save = storage.save.bind(storage)
+      storage.save = async (key, data) => {
+        if (key[1] === 'incremental' && holdNextIncremental) {
+          holdNextIncremental = false
+          heldIncremental = true
+          await incrementalGate
+        }
+        if (key[1] === 'snapshot') {
+          snapshotSaves += 1
+          await snapshotGate
+        }
+        return save(key, data)
+      }
+      const repo = new DurableRepo({ storage, compactionIdleMs: idleMs })
+      const handle = await repo.find(seeded.url)
+      await repo.flush()
+      // Arm the idle timer with a fast soft-due save (no hold yet).
+      handle.change(doc => { doc.edits.push('arm first idle') })
+      await repo.flush()
+      assert.equal(repo.idleCompactionTimers.has(seeded.documentId), true)
+      // Start a second soft-due flush and hold its incremental save so the idle timer can fire first.
+      holdNextIncremental = true
+      handle.change(doc => { doc.edits.push('re-arm while compact queued') })
+      const secondFlush = repo.flush()
+      const started = Date.now()
+      while (!heldIncremental && Date.now() - started < 1000) {
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      assert.equal(heldIncremental, true, 'second flush must reach its incremental save')
+      // Wait for the first idle timer to fire and enqueue compactDocument behind the held flush.
+      await new Promise(resolve => setTimeout(resolve, idleMs + 30))
+      assert.equal(repo.idleCompactionTimers.has(seeded.documentId), false, 'fired timer clears before compact runs')
+      // Completing the held flush re-arms while the fired compact is still queued behind it.
+      const dropped = once(repo.storageSubsystem, 'doc-compaction-dropped', { signal: AbortSignal.timeout(2000) })
+      releaseIncremental()
+      await secondFlush
+      assert.equal(repo.idleCompactionTimers.has(seeded.documentId), true, 'soft-due flush must re-arm while compact remains queued')
+      // Hold the compact's snapshot so shutdown observes a pending timer with a fired job still draining.
+      const waitCompact = Date.now()
+      while (snapshotSaves === 0 && Date.now() - waitCompact < 1000) {
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      assert.equal(snapshotSaves, 1, 'fired compact must still run from the queue after the re-arming flush')
+      assert.equal(repo.idleCompactionTimers.has(seeded.documentId), true, 're-armed timer must remain while compact drains')
+      const heads = A.getHeads(handle.doc())
+      const shuttingDown = repo.shutdown()
+      const [event] = await dropped
+      assert.equal(event.documentId, seeded.documentId)
+      assert.equal(event.reason, 'shutdown')
+      releaseSnapshot()
+      await shuttingDown
+      repo.on('doc-metrics', metric => {
+        if (metric.type === 'doc-compacted') compactAfterShutdown += 1
+      })
+      await new Promise(resolve => setTimeout(resolve, idleMs + 50))
+      assert.equal(compactAfterShutdown, 0, 'no compaction may run after the store closes')
+      assert.equal(repo.idleCompactionTimers.size, 0)
+
+      const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+      try {
+        const found = await reader.find(seeded.url)
+        await reader.flush()
+        assert.deepEqual(A.getHeads(found.doc()), heads)
+        assert.ok(found.doc().edits.includes('re-arm while compact queued'))
+      } finally {
+        await reader.shutdown()
+      }
+    })
+  })
+
   it('drops a pending idle compaction on shutdown and reopens the soft-due store', async () => {
     const A = await import('@automerge/automerge')
     await withStorage(async directory => {

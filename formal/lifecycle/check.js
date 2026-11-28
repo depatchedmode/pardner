@@ -25,7 +25,13 @@ export const mappingPath = join(here, 'mapping.json')
 
 export function parseArguments(argv) {
   const options = { root: repositoryRoot, bounds: { ...DEFAULT_BOUNDS }, mutation: null, json: false, driftOnly: false, acceptDrift: false, skipDrift: false, maxStates: 1500000 }
-  const boundNames = { '--replica-edits': 'replicaEdits', '--hub-ops': 'hubOps', '--ack-attempts': 'ackAttempts', '--storage-failures': 'storageFailures' }
+  const boundNames = {
+    '--replica-edits': 'replicaEdits',
+    '--hub-ops': 'hubOps',
+    '--ack-attempts': 'ackAttempts',
+    '--storage-failures': 'storageFailures',
+    '--idle-armings': 'idleArmings',
+  }
   for (let i = 0; i < argv.length; i++) {
     const argument = argv[i]
     if (argument in boundNames) {

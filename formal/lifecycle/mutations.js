@@ -247,7 +247,8 @@ export function runMutations({ only = null, keep = false, log = () => {} } = {})
         const drift = run(process.execPath, ['formal/lifecycle/check.js', '--drift-only', '--root', copy, '--json'], root)
         const driftReport = drift.exitCode === 2 ? JSON.parse(drift.output).drift : null
         entry.drift = { exitCode: drift.exitCode, drifted: driftReport?.drifted ?? [], outcome: driftReport?.drifted.includes(mutation.file) ? 'reported' : 'missed' }
-        const model = run(process.execPath, ['formal/lifecycle/check.js', '--skip-drift', '--mutate', mutation.name, '--json'], root)
+        // Same heap as `npm run verify:model`: optional arming + idleArmings expands the mutated exploration.
+        const model = run(process.execPath, ['--max-old-space-size=8192', 'formal/lifecycle/check.js', '--skip-drift', '--mutate', mutation.name, '--json'], root)
         const modelReport = model.exitCode === 1 ? JSON.parse(model.output) : null
         entry.model = { exitCode: model.exitCode, violation: modelReport?.violation ?? null, states: modelReport?.states ?? null,
           outcome: modelReport?.violation?.property === mutation.property ? 'counterexample' : 'missed' }
