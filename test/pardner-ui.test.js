@@ -696,6 +696,7 @@ for (const engine of [chromium, webkit]) it(`keeps the app frame in the viewport
       await assertFrame(`after scrolling ${at('Activity')}`)
       if (width === 1024) {
         await page.getByRole('button', { name: 'Show older activity', exact: true }).click()
+        await page.locator('.activity article').nth(100).waitFor()
         assert.ok(await page.locator('.activity article').count() > 100)
         assert.ok(await scrollMain() > 0, `the activity region still scrolls ${at('Activity')}`)
         await assertFrame(`after paging ${at('Activity')}`)
@@ -725,6 +726,7 @@ for (const engine of [chromium, webkit]) it(`keeps the app frame in the viewport
     await page.getByText('A request is awaiting confirmation.').waitFor()
     for (const view of ['Tasks', 'Goals', 'Activity']) {
       await nav(view).click()
+      if (view === 'Activity') await page.locator('.activity article').first().waitFor()
       await assertFrame(`with the pending notice on ${view} at 1024×700`)
       if (view !== 'Tasks') assert.ok(await scrollMain() > 0)
       await assertFrame(`after scrolling with the pending notice on ${view} at 1024×700`)
@@ -1529,6 +1531,143 @@ it('filters, groups and pages the Activity feed', { timeout: 120000 }, async () 
     await page.waitForFunction(count => document.querySelectorAll('.activity article').length > count, before)
     await page.keyboard.press('Escape')
     await page.waitForFunction(element => document.activeElement === element, opener)
+  })
+})
+
+it('refreshes expanded Activity after more than a page of comments arrives', async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Activity catch-up' })
+    const comment = text => operate('comment.add', { taskId, text })
+    for (const text of ['Original A', 'Original B', 'Original C', 'Original D']) await comment(text)
+    await page.route(url => url.pathname.endsWith('/automerge/activity'), route => {
+      const url = new URL(route.request().url())
+      url.searchParams.set('limit', '2')
+      return route.continue({ url: url.href })
+    })
+    await open()
+    const tab = name => page.getByRole('tab', { name, exact: true })
+    const activity = page.locator('.activity')
+    const older = activity.getByRole('button', { name: 'Show older activity' })
+    await tab('Activity').click()
+    await older.click()
+    await activity.locator('article').nth(3).waitFor()
+    await tab('Tasks').click()
+    for (const text of ['Arrived A', 'Arrived B', 'Arrived C']) await comment(text)
+    await tab('Activity').click()
+    for (const text of ['Arrived A', 'Arrived B', 'Arrived C']) await activity.getByText(text, { exact: false }).waitFor()
+    assert.equal(await activity.locator('article').count(), 4, 'the loaded depth is preserved')
+    await older.click()
+    await activity.locator('article').nth(5).waitFor()
+    const rows = await activity.locator('article').evaluateAll(items => items.map(item => item.dataset.operationId))
+    assert.equal(new Set(rows).size, rows.length, 'the fresh continuation has no duplicates')
+  })
+})
+
+for (const engine of [chromium, webkit]) it(`shows stale and unknown authorship without clearing saved warnings in ${engine.name()}`, { timeout: 45_000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, open, operate }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Authorship during recovery' })
+    const { result: { commentId } } = await operate('comment.add', { taskId, text: 'A comment with an authorship check' })
+    let status = 'stale'
+    await page.routeWebSocket(/\/projects\/[^/]+\/ws\?/, socket => {
+      const server = socket.connectToServer()
+      server.onMessage(message => {
+        const packet = JSON.parse(message)
+        const attribution = packet.doc?.attribution
+        if (!attribution) return socket.send(message)
+        attribution.authorshipStatus = status
+        attribution.summary.activityRefreshing = true
+        attribution.summary.review = status === 'unknown' ? null : status === 'earlier' ? 2 : 1
+        attribution.comments = status === 'unknown' ? undefined : { [commentId]: { changedBy: [{ change: 'fixture' }] } }
+        packet.doc.unreadable = [
+          { kind: 'root', id: 'goals', authorshipStatus: status, writers: status === 'unknown' ? null : [{ state: 'signed', machineId: attribution.machineId }] },
+          { kind: 'root', id: 'veins', concurrent: true, authorshipStatus: 'unknown', writers: null },
+        ]
+        socket.send(JSON.stringify(packet))
+      })
+    })
+
+    await open()
+    const notice = page.getByText('At the last check, one change needed review.', { exact: true })
+    await notice.waitFor()
+    const rootNotice = page.locator('.unreadable-notice p')
+    await rootNotice.filter({ hasText: /goals\. At the last check, writes were attributed to .*this computer/ }).waitFor()
+    await rootNotice.filter({ hasText: /veins\. Authorship is still being checked\./ }).waitFor()
+    await page.getByRole('button', { name: /Authorship during recovery/ }).click()
+    const comment = page.locator('article.comment').filter({ hasText: 'A comment with an authorship check' })
+    const warning = comment.getByText(/At the last check, this was flagged as changed by someone other than its author/)
+    await warning.waitFor()
+
+    status = 'earlier'
+    await operate('task.create', { title: 'Refresh the review count' })
+    await comment.getByText(/At an earlier check, this was flagged as changed by someone other than its author/).waitFor()
+    const newerNotice = page.getByText('At the last check, 2 changes needed review.', { exact: true })
+    await newerNotice.waitFor()
+
+    status = 'unknown'
+    await operate('task.create', { title: 'Refresh the visible board packet' })
+    await comment.getByText('Authorship is still being checked.', { exact: true }).waitFor()
+    await warning.waitFor({ state: 'hidden' })
+    await newerNotice.waitFor({ state: 'hidden' })
+    await page.getByText('Checking changes for review…', { exact: true }).waitFor()
+  })
+})
+
+for (const engine of [chromium, webkit]) it(`finishes Show older when a new Activity version arrives in ${engine.name()}`, { timeout: 45_000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, open, operate }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Paging through writes' })
+    const comment = text => operate('comment.add', { taskId, text })
+    for (const text of ['Earlier A', 'Earlier B', 'Earlier C', 'Earlier D', 'Earlier E']) await comment(text)
+    const requested = Promise.withResolvers(), release = Promise.withResolvers()
+    const firstVersion = Promise.withResolvers(), update = Promise.withResolvers()
+    let version, writing = false, nextCursor = 'hold'
+    page.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
+      const received = JSON.parse(payload.toString()).doc?.activityPage?.version
+      if (!received) return
+      if (writing && received !== version) update.resolve()
+      version = received
+      firstVersion.resolve()
+    }))
+    await page.route(url => url.pathname.endsWith('/automerge/activity'), async route => {
+      const url = new URL(route.request().url())
+      url.searchParams.set('limit', '2')
+      if (url.searchParams.has('cursor') && nextCursor === 'hold') {
+        nextCursor = null
+        requested.resolve()
+        await release.promise
+      } else if (url.searchParams.has('cursor') && nextCursor === 'expire') {
+        nextCursor = null
+        return route.fulfill({ status: 409, json: { code: 'ACTIVITY_CURSOR_EXPIRED', error: 'The cursor expired' } })
+      }
+      return route.continue({ url: url.href })
+    })
+    await open()
+    await firstVersion.promise
+    await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+    const activity = page.locator('.activity')
+    const older = activity.getByRole('button', { name: 'Show older activity' })
+    const rows = activity.locator('article')
+    await older.click()
+    await requested.promise
+    try {
+      writing = true
+      await comment('Written while the older page was loading')
+      await update.promise
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    } finally { release.resolve() }
+    await rows.nth(3).waitFor()
+    await activity.getByText('Written while the older page was loading', { exact: false }).waitFor()
+    assert.equal(await rows.count(), 4, 'the original click still expands the feed')
+
+    nextCursor = 'expire'
+    await older.click()
+    await rows.nth(5).waitFor()
+    assert.equal(await activity.getByRole('alert').count(), 0, 'an expired cursor refreshes the loaded depth and adds the requested page')
+
+    nextCursor = 'expire'
+    await comment('Written before a depth refill expired')
+    await activity.getByText('Written before a depth refill expired', { exact: false }).waitFor()
+    assert.equal(await rows.count(), 6, 'an expired refill restarts its chain and keeps the loaded depth')
+    assert.equal(await activity.getByRole('alert').count(), 0)
   })
 })
 

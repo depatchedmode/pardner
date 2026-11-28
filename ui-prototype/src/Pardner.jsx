@@ -16,10 +16,11 @@ import { BoardStatus, PendingReplication } from './BoardStatus.jsx'
 import { isNewComment } from './comments.js'
 import { mentionHint, remarkMentionChips, unmatchedHandles } from './mentions.js'
 import { presenceOf } from './presence.js'
-import { describeEvent, eventGroup, sortEvents } from './events.js'
+import { describeEvent, sortEvents } from './events.js'
 import { boardData, dictionary } from './board-data.js'
 import { emptyFields, unreadableLines } from './unreadable.js'
-import { activityRows, alternativeChangedBySomeoneElse, changedBySomeoneElse, describeChange, describeRecord, emptyReview, needsReview, newerAuthors, reviewNotice, signerLine, taskRows, waitingLong } from './attribution.js'
+import { useActivityPages } from './activity-pages.js'
+import { activityRows, alternativeChangedBySomeoneElse, authorshipNote, changedBySomeoneElse, describeChange, describeRecord, emptyReview, needsReview, newerAuthors, reviewNotice, rootAuthorshipNote, signerLine } from './attribution.js'
 
 const OutcomeOptions = () => <><option value="">No outcome</option>{OUTCOMES.map(value =>
   <option key={value} value={value}>{LABELS[value]}</option>)}</>
@@ -38,12 +39,6 @@ function dayHeading(date, now = new Date()) {
   return date.toLocaleDateString(undefined, {
     weekday: 'long', month: 'long', day: 'numeric', ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
   })
-}
-// True when `event` sorts at or after `cutoff` in newest-first order.
-const atOrAfter = (event, cutoff) => {
-  const a = Date.parse(event.timestamp) || 0
-  const b = Date.parse(cutoff.timestamp) || 0
-  return a !== b ? a > b : String(event.operationId) >= String(cutoff.operationId)
 }
 function hasTypedText(target) {
   const typed = target?.tagName === 'TEXTAREA' ||
@@ -220,6 +215,11 @@ function renderParts(parts, handlers = {}) {
   })
 }
 
+function AuthorshipNote({ attribution, changed, author, link }) {
+  const note = authorshipNote(attribution, changed, author, link)
+  return note && <p className={changed ? 'comment-changed' : 'muted small'} role="note">{note}</p>
+}
+
 // One Activity entry as a plain sentence, derived from the change that wrote it (lib/activity.js on the service):
 // what it shows is what that change wrote, and its signer line is that change's own verdict. Names and titles are
 // looked up now and marked so. Activity passes handlers so subjects become buttons; History passes none and stays
@@ -331,8 +331,6 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const [filtersExpanded, setFiltersExpanded] = useState(false)
   const [activityActor, setActivityActor] = useState('')
   const [activityShow, setActivityShow] = useState('changes')
-  // { timestamp, operationId } of the oldest rendered row; rows at or after it always render.
-  const [activityCutoff, setActivityCutoff] = useState(null)
   const [error, setError] = useState(null)
   // { type, taskId } of the operation that failed, so its message renders beside that form.
   const [errorOrigin, setErrorOrigin] = useState(null)
@@ -548,29 +546,17 @@ export function Workspace({ config, reloadConfiguration, session }) {
     })
     return () => cancelAnimationFrame(frame)
   })
-  const activityEvents = useMemo(() => {
-    const actorId = doc?.actors?.[activityActor] ? activityActor : ''
-    // Every entry is derived from one change; sorting, grouping and filtering use what that change signed.
-    return sortEvents(activityRows(doc).filter(row => {
-      if (actorId && row.actorId !== actorId) return false
-      // Changes that have waited long for a signature are listed too, as pending.
-      if (activityShow === 'review') return needsReview(row) || waitingLong(row)
-      const group = row.entry.kind === 'record' ? 'members' : row.entry.kind === 'unrecognised' ? 'other' : eventGroup(row)
-      return activityShow === 'changes' ? group !== 'reads' : group === activityShow
-    }))
-  }, [doc?.activity, doc?.actors, doc?.attribution, activityActor, activityShow])
   const activityFocus = useRef(null)
-  useEffect(() => {
-    if (!activityCutoff && activityEvents.length) {
-      const last = activityEvents[Math.min(ACTIVITY_PAGE, activityEvents.length) - 1]
-      setActivityCutoff({ timestamp: last.timestamp, operationId: last.operationId })
-    }
-  }, [activityCutoff, activityEvents])
+  const filteredActivityActor = doc?.actors?.[activityActor] ? activityActor : ''
+  const activityQuery = new URLSearchParams({ limit: ACTIVITY_PAGE, order: 'chronological', show: activityShow,
+    ...(filteredActivityActor ? { performer: filteredActivityActor } : {}) }).toString()
+  const feed = useActivityPages(request, { query: activityQuery, version: doc?.activityPage?.version, active: Boolean(doc && view === 'activity') })
   useEffect(() => {
     const id = activityFocus.current
+    if (!id) return
     activityFocus.current = null
-    if (id) document.querySelector(`.event[data-operation-id="${CSS.escape(id)}"]`)?.focus()
-  }, [activityCutoff])
+    document.querySelector(`.event[data-operation-id="${CSS.escape(id)}"]`)?.focus()
+  }, [feed.entries, feed.loadingOlder])
   // A subject that switches views asks for focus once the new view has rendered.
   const focusAfterView = useRef(null)
   useEffect(() => {
@@ -696,26 +682,20 @@ export function Workspace({ config, reloadConfiguration, session }) {
   )
   const showVein = (veinId) => showBoard({ vein: veinId })
   const shownActivityActor = actors[activityActor] ? activityActor : ''
-  const visibleCount = activityCutoff
-    ? activityEvents.filter(event => atOrAfter(event, activityCutoff)).length
-    : Math.min(ACTIVITY_PAGE, activityEvents.length)
-  const visibleEvents = activityEvents.slice(0, visibleCount)
-  const showOlder = () => {
-    const next = activityEvents[Math.min(visibleCount + ACTIVITY_PAGE, activityEvents.length) - 1]
-    activityFocus.current = activityEvents[visibleCount].operationId
-    setActivityCutoff({ timestamp: next.timestamp, operationId: next.operationId })
-  }
+  const visibleEvents = sortEvents(activityRows({ activity: feed.entries, attribution: doc.attribution }))
+  const visibleCount = visibleEvents.length
+  const showOlder = () => feed.older(id => { activityFocus.current = id })
   const lookups = { actors, tasks: doc.tasks, veins, goals, comments: doc.comments, attribution: doc.attribution ?? null, deletions: doc.attribution?.deletions ?? null,
-    activity: doc.activity ?? [] }
+    activityVersion: doc.activityPage?.version, activityRefreshing: doc.activityPage?.refreshing || doc.attribution?.summary?.activityRefreshing }
   // Changes whose signer couldn't be confirmed, or that came from a removed machine, are announced on every view.
   const review = reviewNotice(doc.attribution)
   // Records the board could not read: each is listed instead of stopping the whole board (lib/workspace.js snapshot).
   const unreadableItems = Array.isArray(doc.unreadable) ? doc.unreadable : []
   // A top-level part of the board a change rewrote (its tasks, say) is named, and so is each other record and field.
-  const rootIds = concurrent => [...new Set(unreadableItems.filter(item => item?.kind === 'root' && typeof item.id === 'string' && Boolean(item.concurrent) === concurrent).map(item => item.id))]
-  const unreadableParts = rootIds(false)
-  // A part holding values written concurrently is shown as the one Automerge picks.
-  const concurrentParts = rootIds(true).filter(id => !unreadableParts.includes(id))
+  const rootParts = new Map()
+  for (const item of unreadableItems) {
+    if (item?.kind === 'root' && typeof item.id === 'string' && (!rootParts.has(item.id) || !item.concurrent)) rootParts.set(item.id, item)
+  }
   const unreadableRecords = unreadableLines(unreadableItems, { tasks: doc.tasks, goals, veins })
   const openVein = (_element, veinId) => {
     focusAfterView.current = () => viewNav.current?.querySelector('[aria-selected="true"]')?.focus()
@@ -793,17 +773,19 @@ export function Workspace({ config, reloadConfiguration, session }) {
       {connectionError && <div className="notice" role="status"><p>{connectionError.message}</p>
         <button onClick={retryConnection}>Retry connection</button>
       </div>}
-      {(unreadableRecords.length > 0 || unreadableParts.length > 0 || concurrentParts.length > 0) && <div className="notice warning unreadable-notice" role="status">
-        {unreadableParts.length > 0 && <p>Part of this board can’t be read, so what it holds isn’t shown: {unreadableParts.join(', ')}. Activity lists the changes that wrote it.</p>}
-        {concurrentParts.length > 0 && <p>Part of this board was written twice at once, and only one version of it is shown: {concurrentParts.join(', ')}. Activity lists the changes that wrote it.</p>}
+      {(unreadableRecords.length > 0 || rootParts.size > 0) && <div className="notice warning unreadable-notice" role="status">
+        {[...rootParts.values()].map(item => <p key={item.id}>{item.concurrent
+          ? 'Part of this board was written twice at once, and only one version of it is shown'
+          : 'Part of this board can’t be read, so what it holds isn’t shown'}: {item.id}. {rootAuthorshipNote(doc.attribution, item)}</p>)}
         {unreadableRecords.length > 0 && <p>Some records on this board can’t be read. {unreadableRecords.join(' ')} Activity lists every change and who signed it.</p>}
       </div>}
       {review && <div className="notice warning review-notice" role="status">
         {review.map(line => <p key={line}>{line}</p>)}
-        {!(view === 'activity' && activityShow === 'review') && <button onClick={() => { setView('activity'); setActivityShow('review'); setActivityCutoff(null) }}>
+        {!(view === 'activity' && activityShow === 'review') && <button onClick={() => { setView('activity'); setActivityShow('review') }}>
           Review changes
         </button>}
       </div>}
+      {(doc.attribution?.summary?.activityRefreshing || doc.attribution?.summary?.review === null) && <p className="muted" role="status">Checking changes for review…</p>}
       <nav aria-label="Workspace views" data-view={view} ref={viewNav}>
         <TabsList className="workspace-tabs" aria-label="Workspace views">
           <TabsTab value="board">Tasks</TabsTab>
@@ -850,10 +832,10 @@ export function Workspace({ config, reloadConfiguration, session }) {
           emptyLabel="Any Actor"
           actors={actors}
           value={shownActivityActor}
-          onChange={value => { setActivityActor(value); setActivityCutoff(null) }}
+          onChange={value => { setActivityActor(value) }}
           optional
         />
-        <label>Show<BoardSelect aria-label="Show" value={activityShow} onChange={event => { setActivityShow(event.target.value); setActivityCutoff(null) }}>
+        <label>Show<BoardSelect aria-label="Show" value={activityShow} onChange={event => { setActivityShow(event.target.value) }}>
           {ACTIVITY_SHOWS.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
         </BoardSelect></label>
         </>}
@@ -952,11 +934,13 @@ export function Workspace({ config, reloadConfiguration, session }) {
           <section className="activity">
             <div className="activity-heading">
               <h2>Activity</h2>
-              <span className="muted">Showing {visibleCount.toLocaleString()} of {activityEvents.length.toLocaleString()}</span>
+              <span className="muted">Showing {visibleCount.toLocaleString()} of {feed.total.toLocaleString()}</span>
             </div>
-            {activityEvents.length > 0 && <CurrentLegend />}
+            {visibleCount > 0 && <CurrentLegend />}
+            {(feed.loading || feed.refreshing || doc.activityPage?.refreshing) && <p role="status">Reading Activity…</p>}
+            {feed.failure && <div role="alert"><p>{feed.failure.message}</p><button type="button" onClick={feed.retry}>Reload Activity</button></div>}
             {doc.attribution?.summary?.notDerived > 0 && <p className="muted" role="status">Reading {doc.attribution.summary.notDerived.toLocaleString()} more changes…</p>}
-            {!activityEvents.length && <p className="empty">
+            {!visibleCount && !feed.loading && !feed.refreshing && !doc.activityPage?.refreshing && !feed.failure && <p className="empty">
               {activityShow === 'review' ? emptyReview(doc.attribution)
                 : (doc.activity ?? []).length ? 'No activity matches these filters.' : 'No activity yet.'}
             </p>}
@@ -980,8 +964,8 @@ export function Workspace({ config, reloadConfiguration, session }) {
                 </Fragment>
               )
             })}
-            {activityEvents.length > 0 && (visibleCount < activityEvents.length
-              ? <button type="button" onClick={showOlder}>Show older activity</button>
+            {visibleCount > 0 && (feed.cursor
+              ? <button type="button" onClick={showOlder} disabled={feed.loadingOlder}>Show older activity</button>
               : <p className="muted">Start of activity</p>)}
           </section>
           )}
@@ -1125,7 +1109,8 @@ function Goals({ goals, veins, openTodos, showVein, actor, actors, attribution =
     <RecordConflicts
       kind={kind} record={record} actors={actors} goals={goals} labels={LABELS} labelActor={labelActor}
       submit={submit} disabled={!actor || disabled} onDone={keptRecord}
-      changedBy={(field, operationId) => alternativeChangedBySomeoneElse(attribution, `${kind}Fields`, `${record.id}:${field}`, operationId)}
+      authorship={(field, operationIds, authors) => authorshipNote(attribution,
+        operationIds.some(id => alternativeChangedBySomeoneElse(attribution, `${kind}Fields`, `${record.id}:${field}`, id)), authors)}
     />
   )
   // The notice sits by its record: under a goal's heading, or in the first row that lists a vein.
@@ -1532,7 +1517,9 @@ function TaskDetail({
     return () => {
       stale = true
     }
-  }, [taskId, actor, heads, request, contextAttempt])
+  }, [taskId, actor, heads, lookups.activityVersion, request, contextAttempt])
+  const taskActivity = useActivityPages(request, { query: new URLSearchParams({ subject: taskId, omit: 'comment.add', limit: ACTIVITY_PAGE, order: 'chronological' }).toString(),
+    version: lookups.activityVersion, active: Boolean(context) })
   const panelHeading = (
     <div className="panel-heading task-panel-heading">
       <h2 className={context ? 'task-title' : undefined} tabIndex={0} ref={heading} onKeyDown={event => {
@@ -1574,7 +1561,7 @@ function TaskDetail({
   const confirmedTodo = confirmedOperation?.type === 'todo.complete' && todos.some(comment =>
     comment.id === confirmedOperation.payload.commentId && comment.todo.completion)
   // History is the task's Activity entries, each derived from the change that wrote it, newest first.
-  const historyRows = sortEvents(taskRows({ activity: lookups.activity, attribution: lookups.attribution }, taskId).filter(row => row.type !== 'comment.add'))
+  const historyRows = sortEvents(activityRows({ activity: taskActivity.entries, attribution: lookups.attribution }))
   const canWrite = Boolean(actor) && !busy
   const newCount = actor ? comments.filter(comment => isNewComment(comment, actor)).length : 0
   // Lowercase handle -> "Name · kind" for Actors a comment actually notified.
@@ -1607,7 +1594,7 @@ function TaskDetail({
         (!Object.hasOwn(previousRevisions, field) || observed !== JSON.stringify(previousRevisions[field]))
     })
     : []
-  const newerGroups = newerAuthors({ fields: newerFields, taskId, revisions, historyRows, attribution: lookups.attribution, activity: lookups.activity })
+  const newerGroups = newerAuthors({ fields: newerFields, taskId, revisions, attribution: lookups.attribution, activity: context.revisionActivity ?? taskActivity.entries })
   const listFields = fields => fields.length < 2 ? fields.join('') : `${fields.slice(0, -1).join(', ')} and ${fields.at(-1)}`
   const newerNotice = newerGroups.map(({ by, unconfirmed, fields }) =>
     `${by ? `${labelActor(actors[by])}${unconfirmed ? ' (unconfirmed, see Activity)' : ''}` : 'Someone'} saved ${fields.length === 1 && fields[0] === 'tags' ? '' : 'a '}newer ${listFields(fields)}`).join('; ')
@@ -1744,6 +1731,7 @@ function TaskDetail({
       {emptyFields(context.unreadable, 'task', taskId).length > 0 && <p className="notice warning" role="status">
         Shown empty, because what this task holds there can’t be read: {emptyFields(context.unreadable, 'task', taskId).join(', ')}.</p>}
       {readError}
+      {lookups.attribution?.summary?.activityRefreshing && <p className="muted" role="status">Checking authorship…</p>}
       {!inlineTodoNotice && !FORM_SLOTS.includes(formSlot) && (todoNotice?.content ?? errorNotice)}
       {(context.integrityConflicts ?? []).map(group => (
         <section className="conflict integrity-conflict" key={group.requestId} aria-label="Operation integrity conflict">
@@ -1764,8 +1752,8 @@ function TaskDetail({
           {choices.map((choice) => (
             <div key={choice.operationId}>
               <strong>{labelActor(actors[choice.actorId])}</strong>
-              {alternativeChangedBySomeoneElse(lookups.attribution, 'taskFields', `${taskId}:${field}`, choice.operationId)
-                && <p className="comment-changed" role="note">Changed by someone other than {labelActor(actors[choice.actorId])}. See Activity.</p>}
+              <AuthorshipNote attribution={lookups.attribution} author={labelActor(actors[choice.actorId])}
+                changed={alternativeChangedBySomeoneElse(lookups.attribution, 'taskFields', `${taskId}:${field}`, choice.operationId)} />
               <p>
                 {field === 'outcome' ? LABELS[choice.value] ?? 'No outcome'
                   : typeof choice.value === 'string' ? choice.value : JSON.stringify(choice.value)}
@@ -1938,7 +1926,8 @@ function TaskDetail({
                 <time dateTime={comment.timestamp} dir="auto">{new Date(comment.timestamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>
               </div>
               {/* The comment as it is now names its recorded author, with no signer line; a change by anyone else to it says so. */}
-              {changedBySomeoneElse(lookups.attribution, comment.id) && <p className="comment-changed" role="note">Changed by someone other than its author. See Activity for who made each change.</p>}
+              <AuthorshipNote attribution={lookups.attribution} author="its author" link="See Activity for who made each change."
+                changed={changedBySomeoneElse(lookups.attribution, comment.id)} />
               {!todo && !hasConflict && (
                 <MarkdownBody extraPlugins={[remarkMentionChips(deliveredFor(comment.id))]}>{comment.content}</MarkdownBody>
               )}
@@ -1962,8 +1951,8 @@ function TaskDetail({
                   {comment.conflicts.map(choice => (
                     <div key={choice.operationId}>
                       {distinctAuthors && <strong><bdi>{labelActor(actors[choice.actorId])}</bdi></strong>}
-                      {alternativeChangedBySomeoneElse(lookups.attribution, 'commentBodies', comment.id, choice.operationId)
-                        && <p className="comment-changed" role="note">Changed by someone other than {labelActor(actors[choice.actorId])}. See Activity.</p>}
+                      <AuthorshipNote attribution={lookups.attribution} author={labelActor(actors[choice.actorId])}
+                        changed={alternativeChangedBySomeoneElse(lookups.attribution, 'commentBodies', comment.id, choice.operationId)} />
                       <MarkdownBody>{choice.value}</MarkdownBody>
                       <button
                         disabled={!canWrite || comment.actorId !== actor}
@@ -2000,6 +1989,8 @@ function TaskDetail({
         </section>}
         <section>
           <h3>History</h3>
+          {(taskActivity.loading || taskActivity.refreshing || lookups.activityRefreshing) && <p role="status">Reading history…</p>}
+          {taskActivity.failure && <div role="alert"><p>{taskActivity.failure.message}</p><button onClick={taskActivity.retry}>Reload History</button></div>}
           {historyRows.length > 0 && <CurrentLegend />}
           {historyRows.map(event => (
             <EventRow
@@ -2010,6 +2001,7 @@ function TaskDetail({
               formatTime={when => when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
             />
           ))}
+          {taskActivity.cursor && <button type="button" disabled={taskActivity.loadingOlder} onClick={() => taskActivity.older()}>Show older history</button>}
         </section>
       </div>
     </div>

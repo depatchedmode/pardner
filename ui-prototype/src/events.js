@@ -101,6 +101,7 @@ function excerptOf(event, lookups) {
   if (typeof body !== 'string' || !commentId) return { excerpt: null, deleted: null }
   const text = collapse(body)
   const excerpt = quote(text.length > EXCERPT_LIMIT ? `${text.slice(0, EXCERPT_LIMIT)}…` : text)
+  if (lookups.attribution?.authorshipStatus && own(lookups.comments, commentId)) return { excerpt, deleted: null }
   const deletions = own(lookups.deletions, commentId)
   if (Array.isArray(deletions) && deletions.length) return { excerpt, deleted: deletions }
   if (lookups.comments && !own(lookups.comments, commentId)) return { excerpt, deleted: [] }
@@ -114,7 +115,8 @@ function excerptOf(event, lookups) {
  * its signer, and points to Activity. Names are as they are now.
  */
 function deletedNote(deletions, lookups) {
-  if (!deletions.length) return [`${DELETED_NOTE}.`]
+  const pending = lookups.attribution?.authorshipStatus
+  if (!deletions.length) return [`${DELETED_NOTE}.${pending ? ' Deletion authorship is still being checked.' : ''}`]
   const machine = id => current(machineLabel(lookups.attribution, id))
   const notes = deletions.slice(0, 3).map(deletion => {
     const confirmed = deletion.type === 'comment.delete' && typeof deletion.actorId === 'string' && deletion.state === 'signed' && deletion.review === false
@@ -127,7 +129,8 @@ function deletedNote(deletions, lookups) {
     }
     return ['A change still being checked later marked this comment deleted. See Activity.']
   })
-  return notes.flatMap((note, index) => (index ? [' ', ...note] : note))
+  const check = pending === 'earlier' ? 'an earlier check' : 'the last check'
+  return [...(pending ? [`Deletion authorship from ${check}. `] : []), ...notes.flatMap((note, index) => (index ? [' ', ...note] : note))]
 }
 
 /** An entry that cannot be put into words, as one entry: its signer line and details are still shown. */
@@ -329,20 +332,6 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
 export function eventText(description) {
   const sentence = description.actor + description.parts.map(part => (typeof part === 'string' ? part : part.label)).join('')
   return [sentence, description.detail, description.excerpt].filter(Boolean).join(' — ')
-}
-
-const changedWork = event => (Array.isArray(event.changes) ? event.changes : []).some(change => change?.field === 'outcome' && !unchanged(change))
-
-export function eventGroup(event) {
-  const type = String(event?.type ?? '')
-  if (['task.handoff', 'todo.add', 'todo.complete'].includes(type)) return 'work'
-  if (['task.update', 'task.resolve', 'task.merge', 'vein.update', 'vein.resolve', 'goal.update', 'goal.resolve'].includes(type) && changedWork(event)) return 'work'
-  if (type.startsWith('comment.')) return 'comments'
-  if (['task.link-commit', 'task.branch', 'task.merge'].includes(type)) return 'commits'
-  if (type.startsWith('goal.') || type.startsWith('vein.') || type === 'task.link-vein' || type === 'task.unlink-vein') return 'plans'
-  if (type === 'actor.register') return 'actors'
-  if (type === 'read.mark') return 'reads'
-  return 'other'
 }
 
 const stamp = event => {

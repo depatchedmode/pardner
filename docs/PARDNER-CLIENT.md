@@ -181,7 +181,7 @@ and what it says about the board then (a field's old value, say) with the board 
 of its change's dependencies; any difference is flagged ("this description does not
 match what the change wrote"), listed for review and said in words, with what the
 entry says and what the change wrote. README lists the few values still exempt. Every peer derives the same entry from the same change, and
-keeps it in `signatures.sqlite` under the change's hash, so a restart derives only
+keeps it in the local Activity index under the change's hash, so a restart derives only
 the changes that are new. A change that wrote neither one well-formed operation
 event nor a membership record is listed for review as unrecognised, under its own
 signer, saying what it altered; a change that wrote another change's key, or wrote

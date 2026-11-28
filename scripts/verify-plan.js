@@ -31,11 +31,11 @@ const groups = [
   {
     name: 'signed-changes', scripts: ['test:runtime', 'test:cli', 'test:ui'],
     qualification: 'Signed changes, the signature document and cache, attribution, and the two-document hub acknowledgement',
-    files: names(`lib/attribution.js lib/change-signatures.js lib/signature-cache.js lib/client-review.js lib/change-log.js lib/activity.js lib/operation-writes.js lib/board-history.js
+    files: names(`lib/attribution.js lib/change-signatures.js lib/signature-cache.js lib/client-review.js lib/change-log.js lib/activity.js lib/activity-index.js shared/activity-group.js lib/operation-writes.js lib/board-history.js
       support/signing-process.js support/unsigned-peer.js support/signed-hub.js support/activity-fixture.js support/change-encoder.js scripts/signing-benchmark.js
-      test/signed-changes-ui.test.js test/attribution-rules.test.js test/change-log.test.js test/activity-property.test.js test/signed-entries.test.js test/cli-activity.test.js
+      test/signed-changes-ui.test.js test/activity-index.test.js test/attribution-rules.test.js test/change-log.test.js test/activity-property.test.js test/signed-entries.test.js test/cli-activity.test.js
       test/automerge-history-reads.test.js test/change-content.test.js test/entry-failures.test.js test/operation-writes.test.js test/document-keys.test.js test/history-checks.test.js test/multi-replica-property.test.js test/board-top-level.test.js test/board-records.test.js test/normalised-entries.test.js`),
-    focused: [{ command: 'node --test test/change-signatures.test.js test/signed-changes.test.js test/attribution-rules.test.js test/change-log.test.js test/activity-property.test.js test/signed-entries.test.js test/automerge-history-reads.test.js test/change-content.test.js test/entry-failures.test.js test/operation-writes.test.js test/document-keys.test.js test/history-checks.test.js test/multi-replica-property.test.js test/board-top-level.test.js test/board-records.test.js test/normalised-entries.test.js test/signed-changes-ui.test.js',
+    focused: [{ command: 'node --test test/activity-index.test.js test/change-signatures.test.js test/signed-changes.test.js test/attribution-rules.test.js test/change-log.test.js test/activity-property.test.js test/signed-entries.test.js test/automerge-history-reads.test.js test/change-content.test.js test/entry-failures.test.js test/operation-writes.test.js test/document-keys.test.js test/history-checks.test.js test/multi-replica-property.test.js test/board-top-level.test.js test/board-records.test.js test/normalised-entries.test.js test/signed-changes-ui.test.js',
       note: 'Machine actors, signing only own writes and checking, each Activity entry derived from its own change and read through Automerge as plain data, each operation entry matching its change\'s writes and the board as of its dependencies, honest work on several replicas (offline, concurrent, retried) never flagged, one change failing on its own, every top-level read and every record read contained, keys from the board read only as data, malformed signature documents, concurrent shards, kept candidates and their bounded verification, repairs and fair polling, pending then unattributed under cut, slow and silent links, removed machines, equivocation proofs saved until kept, kill between saves, and the board' }],
   },
   {
@@ -136,7 +136,7 @@ const groups = [
     focused: [{ command: 'node --test test/selfhost79.test.js test/selfhost79-cloud.test.js', note: 'Offline artifact proof only; live attempts remain owner-gated' }],
   },
   // Browser fixtures: the local client with one or more people's replicas behind the workspace UI.
-  { name: 'ui-fixtures', scripts: ['test:ui'], files: names('support/client-workspace.js') },
+  { name: 'ui-fixtures', scripts: ['test:ui'], files: names('support/client-workspace.js test/event-copy.test.js') },
   { name: 'control-runtime', scripts: ['test:control-runtime'], files: names('scripts/control-runtime.py test/control_runtime_test.py') },
   {
     name: 'lifecycle-model', scripts: ['test:runtime'],

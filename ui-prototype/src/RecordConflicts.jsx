@@ -2,7 +2,7 @@ import { FIELD_LABELS, conflictGroups } from './record-conflicts.js'
 
 // The closed-by-default disclosure for a goal or vein with competing edits.
 // Every distinct value gets one Keep button; nothing is dropped until one is chosen.
-export default function RecordConflicts({ kind, record, actors, goals, labels, labelActor, submit, disabled, onDone, changedBy = () => false }) {
+export default function RecordConflicts({ kind, record, actors, goals, labels, labelActor, submit, disabled, onDone, authorship }) {
   const fields = Object.keys(record.conflicts)
   const valueText = (field, value) => field === 'outcome' ? (labels[value] ?? 'No outcome')
     : field === 'goalId' ? (goals[value]?.title ?? 'Unknown goal') : String(value ?? '')
@@ -24,13 +24,14 @@ export default function RecordConflicts({ kind, record, actors, goals, labels, l
             <p>{label[0].toUpperCase() + label.slice(1)}: both edits are kept until you choose one.</p>
             {conflictGroups(record.conflicts[field]).map(group => {
               const authors = group.actorIds.map(id => labelActor(actors[id])).join(' and ')
+              const note = authorship(field, group.operationIds, authors)
               const value = valueText(field, group.value)
               const visible = field === 'outcome' || field === 'goalId' ? `Keep ${value}` : `Keep ${authors}'s ${label}`
               return (
                 <div className="record-choice" key={group.operationIds[0]}>
                   <strong>{authors}</strong>
                   <span className="record-choice-value" data-field={field}>{value}</span>
-                  {group.operationIds.some(id => changedBy(field, id)) && <span className="comment-changed" role="note">Changed by someone other than {authors}. See Activity.</span>}
+                  {note && <span className="comment-changed" role="note">{note}</span>}
                   <button
                     type="button"
                     aria-label={`${visible} for ${kind} ${record.title}`}

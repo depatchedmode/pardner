@@ -78,11 +78,6 @@ export function activityRows(doc) {
 const UNDESCRIBED = { actor: 'Someone', actorCurrent: false, parts: [' made a change whose content can’t be put into words'], detail: null, excerpt: null }
 const safely = (describe, fallback) => (...args) => { try { return describe(...args) } catch { return fallback } }
 
-/** The rows of one task's History: entries whose signed event names the task. */
-export function taskRows(doc, taskId) {
-  return activityRows(doc).filter(row => row.entry.kind === 'operation' && (row.taskId === taskId || (Array.isArray(row.recordIds) && row.recordIds.includes(taskId))))
-}
-
 /** One change's verdict as words and a tone: `signed`, `pending` or `flag`. */
 function changeLine(attribution, change) {
   const machine = own(attribution?.machines, change.machineId)
@@ -149,6 +144,7 @@ export const waitingLong = row => !needsReview(row) && (Array.isArray(row?.entry
 /** What an empty review list says: that every change is signed only when none is still waiting for a signature or being checked. */
 export function emptyReview(attribution) {
   if (!attribution) return 'This service checks no signatures.'
+  if (attribution.summary?.activityRefreshing || attribution.summary?.review === null) return 'Changes are still being checked for review.'
   // `pending` counts the changes still being checked as well.
   const outstanding = attribution.summary?.pending ?? 0
   if (!outstanding) return 'Every change here is signed by a member machine.'
@@ -208,6 +204,8 @@ function describeChangeOf(row, attribution) {
   return { actor, actorCurrent: true, parts: [' made a change that left no Activity entry'], detail: null, excerpt: null }
 }
 
+const priorCheck = earlier => earlier ? 'At an earlier check' : 'At the last check'
+
 /** The board's notice: how many changes need review, and any equivocation, in plain words; null when there is nothing. */
 export function reviewNotice(attribution) {
   const count = attribution?.summary?.review ?? 0
@@ -216,10 +214,16 @@ export function reviewNotice(attribution) {
   const ownActor = attribution?.summary?.ownActor ?? 0
   if (!count && !waiting && !equivocations.length) return null
   const lines = []
-  if (count) lines.push(`${count === 1 ? 'One change needs' : `${count} changes need`} review: ${count === 1 ? 'its' : 'their'} signer couldn’t be confirmed, ${count === 1 ? 'it was' : 'they were'} made by a removed machine, ${count === 1 ? 'it claims' : 'they claim'} an Actor ${count === 1 ? 'its' : 'their'} machine isn’t allowed to act as, or ${count === 1 ? 'it wrote' : 'they wrote'} something other than one Activity entry of ${count === 1 ? 'its' : 'their'} own.`)
+  const refreshing = attribution?.summary?.activityRefreshing
+  const check = priorCheck(attribution?.summary?.reviewFromEarlierCheck)
+  if (count) lines.push(refreshing
+    ? `${check}, ${count === 1 ? 'one change' : `${count} changes`} needed review.`
+    : `${count === 1 ? 'One change needs' : `${count} changes need`} review: ${count === 1 ? 'its' : 'their'} signer couldn’t be confirmed, ${count === 1 ? 'it was' : 'they were'} made by a removed machine, ${count === 1 ? 'it claims' : 'they claim'} an Actor ${count === 1 ? 'its' : 'their'} machine isn’t allowed to act as, or ${count === 1 ? 'it wrote' : 'they wrote'} something other than one Activity entry of ${count === 1 ? 'its' : 'their'} own.`)
   // Not proof that another machine used the actor: this computer may have stopped before its signature was saved.
   if (ownActor) lines.push(`${ownActor === 1 ? 'One change carries' : `${ownActor} changes carry`} this computer’s actor but ${ownActor === 1 ? 'has' : 'have'} no signature here: this computer may have lost power or stopped before saving ${ownActor === 1 ? 'its signature' : 'their signatures'}, or another machine used its actor.`)
-  if (waiting) lines.push(`${waiting === 1 ? 'One change has' : `${waiting} changes have`} waited a while for ${waiting === 1 ? 'its signature' : 'their signatures'}, which may only mean the machine that sent ${waiting === 1 ? 'it' : 'them'} is offline. ${waiting === 1 ? 'It’s' : 'They’re'} listed under review as pending.`)
+  if (waiting) lines.push(refreshing
+    ? `${check}, ${waiting === 1 ? 'one change was waiting for its signature' : `${waiting} changes were waiting for their signatures`}.`
+    : `${waiting === 1 ? 'One change has' : `${waiting} changes have`} waited a while for ${waiting === 1 ? 'its signature' : 'their signatures'}, which may only mean the machine that sent ${waiting === 1 ? 'it' : 'them'} is offline. ${waiting === 1 ? 'It’s' : 'They’re'} listed under review as pending.`)
   for (const report of equivocations) {
     const relayer = machineLabel(attribution, report.relayedBy)
     lines.push(report.proven
@@ -244,6 +248,22 @@ export const changedBySomeoneElse = (attribution, commentId) => Boolean(own(attr
 export const alternativeChangedBySomeoneElse = (attribution, map, key, operationId) =>
   Boolean(own(own(attribution?.registers, `${map}:${key}`), operationId)?.changedBy?.length)
 
+export function authorshipNote(attribution, changed, author, link = 'See Activity.') {
+  if (attribution?.authorshipStatus) {
+    return changed
+      ? `${priorCheck(attribution.authorshipStatus === 'earlier')}, this was flagged as changed by someone other than ${author}. Authorship is being rechecked.`
+      : 'Authorship is still being checked.'
+  }
+  return changed ? `Changed by someone other than ${author}. ${link}` : null
+}
+
+export function rootAuthorshipNote(attribution, { authorshipStatus, writers }) {
+  if (!authorshipStatus) return 'Activity lists the changes that wrote it.'
+  if (authorshipStatus === 'unknown' || !writers?.length) return 'Authorship is still being checked.'
+  const labels = [...new Set(writers.map(writer => changeLabel(attribution, writer)))]
+  return `${priorCheck(authorshipStatus === 'earlier')}, writes were attributed to ${labels.slice(0, 3).join(', ')}${labels.length > 3 ? ', and others' : ''}. Authorship is being rechecked.`
+}
+
 /**
  * For the edit form's "X saved a newer …": who to credit for each field that changed since the form opened, grouped
  * as `{ by, unconfirmed, fields }`, from the change that wrote the field's current value, not from the newest entry
@@ -253,7 +273,7 @@ export const alternativeChangedBySomeoneElse = (attribution, map, key, operation
  * credited to the Actor of the change that did write it where that change names one, else to no one.
  */
 export function newerAuthors({ fields, taskId, revisions = {}, activity = [], attribution = null }) {
-  const reading = Boolean(attribution) && ((attribution.summary?.notDerived ?? 0) > 0 || (attribution.summary?.checking ?? 0) > 0)
+  const reading = Boolean(attribution) && (attribution.summary?.activityRefreshing || (attribution.summary?.notDerived ?? 0) > 0 || (attribution.summary?.checking ?? 0) > 0)
   const groups = []
   const credit = (by, unconfirmed, field) => {
     const group = groups.find(candidate => candidate.by === by && candidate.unconfirmed === unconfirmed)
