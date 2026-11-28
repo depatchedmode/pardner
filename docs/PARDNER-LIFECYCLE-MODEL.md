@@ -938,3 +938,21 @@ The model retains its existing actions, guards and bounds. The checked mapping
 covers 174,614 states and 679,456 transitions, with four invariants, the shutdown
 progress property and ten reachable witnesses. See `authenticatedChannelReview`
 in the [evidence record](evidence/lifecycle-model.json).
+
+## Soft-due packing mapping review (#209)
+
+The mapping records source revision `1a2a16964ce5b12d5436f05fc06e229f21781dff`.
+The only mapped change is in `lib/durable-repo.js`: a delta save packs loose
+incremental chunks only past the backstop ratio or over the snapshot byte
+budget, as it did before the soft ratio existed. A soft-due save writes its
+delta as one loose chunk and leaves the merge to the idle snapshot. Packing is
+a storage-layout detail the model already abstracts. The save still
+acknowledges after the same publication barrier, and the arming anchor, the
+idle enqueue, the shutdown drop and the drain are unchanged. No action guard,
+effect, atomicity note, invariant, witness or mutation text changed.
+
+Fresh default check: 1,199,138 states and 5,438,107 transitions. All five
+invariants and `ShutdownCompletes` hold, with the same bounds
+(`idleArmings` 2). The mutation demonstration was rerun: all nine mutations
+were caught, reported as drift and reproduced as a model counterexample. See
+`softDuePackingReview` in the [evidence record](evidence/lifecycle-model.json).
