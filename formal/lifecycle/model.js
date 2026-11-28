@@ -25,6 +25,7 @@ export const MUTATIONS = {
   'lease-before-drain': 'closeResources releases the lease before the persistence queue drains',
   'no-idle-reclaim': 'listen() no longer reclaims a connection that becomes idle after stop() began',
   'idle-compact-after-close': 'shutdown leaves a pending idle compaction armed instead of dropping it',
+  'open-arm-outside-timer-map': 'the open-time arming sets its own timer, which shutdown does not drop',
 }
 
 const SERVER = 'automerge-sync-server.js'
@@ -284,6 +285,23 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     },
   })
 
+  action('OpenArmIdleCompact', {
+    fair: false,
+    maps: [
+      { file: RUNTIME, anchor: 'void (this.attribution?.firstPass ?? this.changeLogPass).then(() => this.compactOpenedDocuments())', note: 'after initialized and the first background pass; whether the stored chunks are worth compacting is storage layout, so the arming is optional (unfair) and may happen at any point the store is open' },
+      { file: RUNTIME, anchor: 'if (this.closed || this.stopController.signal.aborted) return\n    for (const documentId of this.workspace.documents()) this.repo.compactWhenIdle(documentId)', note: 'nothing is armed once closeResources began' },
+      { file: REPO, anchor: 'if (this.closing || !handle?.isReady() || !entry || entry.compaction || idleCompaction.has(documentId)) return false', note: 'refused while closing or while a timer is already armed' },
+      { file: REPO, anchor: 'if (!sameHeads(entry.heads, heads) || !worthCompacting(entry, doc, heads)) return false\n      scheduleIdleCompaction(documentId)', note: 'only with no unsaved change (hub == disk), through the same timer a save arms' },
+    ],
+    apply: state => {
+      if (state.done || !state.storeOpen || state.repoClosing || state.idleCompact !== 'none' || state.idleArmingsLeft === 0) return []
+      if (!sameHeads(state.hub, state.disk)) return []
+      // The mutation's timer is not in the map that shutdown clears.
+      const idleCompact = mutation === 'open-arm-outside-timer-map' ? 'unmapped' : 'pending'
+      return [{ next: { ...state, idleCompact, idleArmingsLeft: state.idleArmingsLeft - 1 } }]
+    },
+  })
+
   action('IdleCompactEnqueue', {
     fair: true,
     maps: [
@@ -291,7 +309,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     ],
     apply: state => {
       // The timer may fire while a flush is still queued; the compact job lands behind it.
-      if (state.done || !state.storeOpen || state.repoClosing || state.idleCompact !== 'pending') return []
+      if (state.done || !state.storeOpen || state.repoClosing || !['pending', 'unmapped'].includes(state.idleCompact)) return []
       return [{ next: { ...state, idleCompact: 'none', queue: [...state.queue, { kind: 'idleCompact' }] } }]
     },
   })
@@ -485,6 +503,9 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
       holds: state => state.idleCompacted && state.storeOpen && !state.repoClosing },
     { name: 'idle compaction re-armed while a fired compaction is still queued',
       holds: state => state.idleCompact === 'pending' && state.queue.some(job => job.kind === 'idleCompact') },
+    // No request was admitted and no synced change reached the hub, so no persistence job ever ran: only the open armed it.
+    { name: 'idle compaction armed with no persist',
+      holds: state => state.idleCompact === 'pending' && state.hub.r === 0 && state.hub.h === 0 && state.requests.every(request => request.state === 'new') },
   ]
 
   return { bounds, mutation, requests, initial, actions, invariants, progress, witnesses }

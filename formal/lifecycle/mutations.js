@@ -176,6 +176,17 @@ export const MUTATIONS = [
 `,
     check: { file: 'test/storage-durability.test.js', pattern: 'drops a pending idle compaction on shutdown' },
   },
+  {
+    name: 'open-arm-outside-timer-map', property: 'IdleCompactSettledOnShutdown', file: 'lib/durable-repo.js',
+    description: 'compactWhenIdle sets its own timer instead of arming the idle-compaction timer map',
+    find: `      if (!sameHeads(entry.heads, heads) || !worthCompacting(entry, doc, heads)) return false
+      scheduleIdleCompaction(documentId)
+`,
+    replace: `      if (!sameHeads(entry.heads, heads) || !worthCompacting(entry, doc, heads)) return false
+      setTimeout(() => this.background(() => this.compactDocument(documentId)), this.compactionIdleMs).unref?.()
+`,
+    check: { file: CONFORMANCE, pattern: 'arms idle compaction at open through the save timer' },
+  },
 ]
 
 const STORAGE_TESTS = 'test/storage-durability.test.js'

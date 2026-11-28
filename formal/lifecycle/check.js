@@ -24,7 +24,7 @@ export const repositoryRoot = resolve(here, '..', '..')
 export const mappingPath = join(here, 'mapping.json')
 
 export function parseArguments(argv) {
-  const options = { root: repositoryRoot, bounds: { ...DEFAULT_BOUNDS }, mutation: null, json: false, driftOnly: false, acceptDrift: false, skipDrift: false, maxStates: 1500000 }
+  const options = { root: repositoryRoot, bounds: { ...DEFAULT_BOUNDS }, mutation: null, json: false, driftOnly: false, acceptDrift: false, skipDrift: false, maxStates: 2500000 }
   const boundNames = {
     '--replica-edits': 'replicaEdits',
     '--hub-ops': 'hubOps',

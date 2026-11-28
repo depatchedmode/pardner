@@ -302,3 +302,35 @@ it('drains queued persistence before releasing the storage lease', { timeout: 15
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it('arms idle compaction at open through the save timer once the first background pass is done, and drops it on shutdown', { timeout: 30000 }, async () => {
+  const { openRuntime, seedSoftDueBoard, storedChunks } = await import('../support/soft-due-board.js')
+  const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-open-compaction-'))
+  const directory = join(root, 'hub')
+  const runtime = openRuntime(directory, { compactionIdleMs: 600_000 })
+  try {
+    const seeded = await seedSoftDueBoard(directory)
+    await runtime.init()
+    const compacted = []
+    runtime.repo.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') compacted.push(metric) })
+    await runtime.changeLogPass
+    const timers = runtime.repo.idleCompactionTimers
+    const armed = timers.get(seeded.boardId)
+    assert.ok(armed !== undefined, 'a soft-due board opened without an edit is armed in the idle-compaction timer map')
+    assert.deepEqual([...timers.keys()], [seeded.boardId])
+    // A save during the window re-arms the same entry rather than adding a second timer.
+    await runtime.execute({ operationId: randomUUID(), actorId: 'writer', type: 'task.create', payload: { title: 'Inside the window' } })
+    assert.ok(timers.get(seeded.boardId) !== armed, 'the save re-armed the entry')
+    const before = await storedChunks(directory, seeded.boardId)
+    const dropped = once(runtime.repo.storageSubsystem, 'doc-compaction-dropped', { signal: AbortSignal.timeout(2000) })
+    await runtime.close()
+    const [event] = await dropped
+    assert.deepEqual(event, { documentId: seeded.boardId, reason: 'shutdown' })
+    assert.equal(timers.size, 0)
+    assert.deepEqual(compacted, [])
+    assert.deepEqual(await storedChunks(directory, seeded.boardId), before, 'shutdown ran no compaction')
+  } finally {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
