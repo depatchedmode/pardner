@@ -1,5 +1,5 @@
 {
-  "revision": "8b824a6a875d0144cbc74b5b15dd9051e210748f",
+  "revision": "1dae5b55abdf2d590c1f79595306e8e3dd7f4fec",
   "files": {
     "automerge-sync-server.js": "8671db72e2e720830fbb3208c250db0eb61915241b2e7ce1e9ea1e37f9849b21",
     "lib/durable-repo.js": "45362210a06858e5dfcd982d173cb7af10943cc005fb9dcc77ab1b641c0467f2",
