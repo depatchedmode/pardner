@@ -2297,5 +2297,46 @@
       "ok": true,
       "note": "all 9 mutations caught, reported as drift and reproduced as a model counterexample; 9 controls passed; working tree unchanged"
     }
+  },
+  "reconnectMembershipReuseReview": {
+    "command": "node formal/lifecycle/check.js --json",
+    "node": "v24.11.1",
+    "drift": {
+      "ok": true,
+      "files": {
+        "automerge-sync-server.js": "8671db72e2e720830fbb3208c250db0eb61915241b2e7ce1e9ea1e37f9849b21",
+        "lib/durable-repo.js": "653a755374c4d671272416a4e4f860755e0a22e31079e3b88a941e90c6b42985",
+        "lib/workspace-runtime.js": "d7cd134c6802ecbcc03f921322a25399b18270d462e8980d30535ecd4f012972",
+        "lib/workspace.js": "b342f79e2145364b4ecf9c7e5b1132de49af2e0bcc99934b81e2eafce32203d7"
+      },
+      "drifted": [],
+      "unmapped": [],
+      "missingAnchors": [],
+      "affectedActions": [],
+      "revision": "fff7b1e9c2b83a9ee474e0bfadfbe1312577dcd7"
+    },
+    "bounds": {
+      "replicaEdits": 2,
+      "hubOps": 1,
+      "ackAttempts": 1,
+      "storageFailures": 1
+    },
+    "states": 344898,
+    "transitions": 1578491,
+    "witnesses": {
+      "acknowledgement admitted before stop() is still in flight while the listener drains": 79672,
+      "operation admitted before stop() is still in flight while the listener drains": 116952,
+      "keep-alive connection becomes idle after stop() began": 40898,
+      "request rejected with 503 after stop() began": 2820,
+      "persistence failure reported to a request": 65374,
+      "acknowledgement for older heads pending while the replica has newer edits": 47260,
+      "replica edits acknowledged": 1844,
+      "hub operation acknowledged by the replica": 4190,
+      "synced change still unpersisted when shutdown completes (never acknowledged)": 3248,
+      "shutdown completed with every persisted head acknowledged": 168,
+      "idle compaction queued before any change reached the hub": 2776,
+      "idle compaction still queued when the store begins closing": 228
+    },
+    "review": "The HTTP session and native handshake can reuse the saved membership result when offered record envelopes match. Novel or changed records use the original evaluation. Admission, membership write-back, background compaction scheduling, both acknowledgement guards, and shutdown ordering are unchanged. The existing action guards, effects, anchors, bounds, witnesses, and mutations remain applicable."
   }
 }
