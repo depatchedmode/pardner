@@ -431,7 +431,8 @@ it('saves a reopened document\'s edits as small chunks, schedules idle compactio
     const snapshotBytes = Number(saved[0].split(':')[1])
     assert.ok(snapshotBytes >= 1024, 'the fixture must be large enough not to compact on every save')
 
-    const idleMs = 40
+    // Long enough that the compaction armed by the save reaching the ratio cannot start before the loop reads its chunks.
+    const idleMs = 300
     const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: idleMs })
     let expected
     try {
@@ -452,19 +453,20 @@ it('saves a reopened document\'s edits as small chunks, schedules idle compactio
 
       // Soft-due saves acknowledge an incremental; idle compaction rewrites the snapshot afterwards.
       const incrementalBytes = list => list.slice(1).reduce((sum, chunk) => sum + Number(chunk.split(':')[1]), 0)
-      let edits = 0, chunks = afterFirst, softDueSeen = false
-      while (!softDueSeen) {
-        const due = incrementalBytes(chunks) >= snapshotBytes * SNAPSHOT_INCREMENTAL_RATIO
+      const compacted = new Promise(resolve => reader.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') resolve(metric) }))
+      let edits = 0, chunks = afterFirst
+      while (incrementalBytes(chunks) < snapshotBytes * SNAPSHOT_INCREMENTAL_RATIO) {
         handle.change(doc => { doc.edits.push(noise(3000, ++edits)) })
         await reader.flush()
         chunks = await storedChunks(directory, documentId)
         assert.ok(chunks.length > 1, `soft-due edit ${edits} must not snapshot on the acknowledgement path`)
-        softDueSeen = due
         assert.ok(edits < 20)
       }
-      assert.ok(edits > 2, 'the fixture must write incremental chunks before it is soft-due')
-      const [metric] = await once(reader, 'doc-metrics', { signal: AbortSignal.timeout(idleMs + 2000) })
-      assert.equal(metric.type, 'doc-compacted')
+      // One save before the one that reaches the ratio (the arming save no longer lags a save behind).
+      assert.ok(edits > 1, 'the fixture must write incremental chunks before it is soft-due')
+      // The save that reached the ratio armed the compaction; no further edit is needed.
+      const metric = await Promise.race([compacted, new Promise((_, reject) => setTimeout(() => reject(new Error('never compacted')), idleMs + 5000).unref())])
+      assert.deepEqual(metric.savedHeads, A.getHeads(handle.doc()))
       // doc-compacted is emitted before publish finishes; wait for the queue barrier.
       await reader.persistenceQueue
       chunks = await storedChunks(directory, documentId)
@@ -518,6 +520,48 @@ describe('idle snapshot compaction', () => {
     assert.ok((await storedChunks(directory, documentId)).length > 1)
     return { url, documentId, snapshotBytes, heads, editCount }
   }
+
+  it('arms idle compaction on the save that reaches SNAPSHOT_INCREMENTAL_RATIO, and compacts with no further edit', async () => {
+    const A = await import('@automerge/automerge')
+    const { createHash } = await import('node:crypto')
+    await withStorage(async directory => {
+      const idleMs = 300
+      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: idleMs })
+      try {
+        const handle = repo.create({ padding: noise(48000), edits: [] })
+        const { documentId } = handle
+        await repo.flush()
+        const [snapshot] = await storedChunks(directory, documentId)
+        const snapshotBytes = Number(snapshot.split(':')[1])
+        assert.ok(snapshotBytes >= 1024)
+        const compacted = []
+        repo.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') compacted.push(metric) })
+        let edits = 0, chunks = [snapshot]
+        while (incrementalBytes(chunks) < snapshotBytes * SNAPSHOT_INCREMENTAL_RATIO) {
+          assert.equal(repo.idleCompactionTimers.has(documentId), false, `armed below the soft-due ratio after edit ${edits}`)
+          handle.change(doc => { doc.edits.push(noise(3000, ++edits)) })
+          await repo.flush()
+          assert.deepEqual(compacted, [], `soft-due edit ${edits} snapshotted on the acknowledgement path`)
+          chunks = await storedChunks(directory, documentId)
+          assert.ok(edits < 20)
+        }
+        assert.ok(edits > 2, 'the fixture must write incremental chunks before it is soft-due')
+        assert.equal(repo.idleCompactionTimers.has(documentId), true, 'the save that reached the ratio did not arm idle compaction')
+        const heads = A.getHeads(handle.doc())
+        const deadline = Date.now() + idleMs + 5000
+        while (!compacted.length) {
+          assert.ok(Date.now() < deadline, 'the store was never compacted')
+          await new Promise(resolve => setTimeout(resolve, 10))
+        }
+        await repo.persistenceQueue
+        assert.deepEqual(compacted.map(metric => metric.savedHeads), [heads])
+        const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+        assert.deepEqual((await storedChunks(directory, documentId)).map(chunk => chunk.split(':')[0]), [`snapshot/${sha256(heads.join(''))}`])
+      } finally {
+        await repo.shutdown()
+      }
+    })
+  })
 
   it('acknowledges a soft-due save without writing a snapshot, then compacts after idle', async () => {
     await withStorage(async directory => {
