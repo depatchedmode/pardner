@@ -1328,6 +1328,79 @@ it('does not start a board whose stored chunk is damaged, leaves its stored docu
   })
 })
 
+it('does not start a signed board whose signature document has a damaged chunk, and starts it once the chunk is restored', { timeout: 30000 }, async () => {
+  const { openRuntime, SOFT_DUE_ACTORS } = await import('../support/soft-due-board.js')
+  await withStorage(async directory => {
+    const runtime = await openRuntime(directory, { signed: true }).init()
+    let signaturesId
+    try {
+      for (let index = 0; index < 3; index++) {
+        await runtime.execute({ operationId: `signed-${index}`, actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: `Task ${index}` } })
+      }
+      signaturesId = runtime.workspace.signatures.documentId
+    } finally { await runtime.close() }
+    const adapter = new NodeFSStorageAdapter(join(directory, 'repo'))
+    const chunks = [...await adapter.loadRange([signaturesId, 'snapshot']), ...await adapter.loadRange([signaturesId, 'incremental'])]
+    const file = adapter.getFilePath(chunks.at(-1).key)
+    const intact = await fs.readFile(file)
+    const damaged = Buffer.from(intact)
+    damaged[damaged.length - 3] ^= 0xff
+    await fs.writeFile(file, damaged)
+    const before = await fileHashes(join(directory, 'repo'))
+
+    await assert.rejects(openRuntime(directory, { signed: true }).init(), error => {
+      assert.equal(error.code, 'DAMAGED_STORAGE')
+      assert.match(error.message, new RegExp(`^Stored document ${signaturesId} failed validation and was not opened`))
+      return true
+    })
+    assert.deepEqual(await fileHashes(join(directory, 'repo')), before)
+
+    // The failed open released the directory's lease: the same directory opens once the chunk is restored.
+    await fs.writeFile(file, intact)
+    const restored = await openRuntime(directory, { signed: true }).init()
+    try {
+      assert.equal(Object.keys(restored.getDoc().tasks).length, 3)
+      assert.equal(restored.status().savedLocally, true)
+    } finally { await restored.close() }
+  })
+})
+
+it('gives the board and its signature document one shared deadline, so a slow board decode does not use up the second\'s', { timeout: 30000 }, async () => {
+  const { openRuntime, SOFT_DUE_ACTORS } = await import('../support/soft-due-board.js')
+  await withStorage(async directory => {
+    const runtime = await openRuntime(directory, { signed: true }).init()
+    let boardId
+    try {
+      await runtime.execute({ operationId: 'deadline', actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: 'Deadline' } })
+      boardId = runtime.workspace.handle.documentId
+    } finally { await runtime.close() }
+    // Time runs twenty times faster for the open's deadlines: 8 seconds is 400 ms, 16 seconds 800 ms. The board's
+    // load blocks the thread for 600 ms, as a large board's synchronous decode does, before its disk read even starts.
+    const timeout = AbortSignal.timeout
+    const loadRange = NodeFSStorageAdapter.prototype.loadRange
+    let blocked = false
+    AbortSignal.timeout = ms => timeout.call(AbortSignal, ms / 20)
+    NodeFSStorageAdapter.prototype.loadRange = function (prefix) {
+      if (prefix[0] === boardId && !blocked) {
+        blocked = true
+        const until = performance.now() + 600
+        while (performance.now() < until) { /* a synchronous decode */ }
+      }
+      return loadRange.call(this, prefix)
+    }
+    const reopened = openRuntime(directory, { signed: true })
+    try {
+      await reopened.init()
+      assert.equal(blocked, true)
+      assert.equal(Object.keys(reopened.getDoc().tasks).length, 1)
+    } finally {
+      AbortSignal.timeout = timeout
+      NodeFSStorageAdapter.prototype.loadRange = loadRange
+      await reopened.close()
+    }
+  })
+})
+
 describe('idle compaction of a store opened soft-due', () => {
   const idleMs = 40
   const settle = ms => new Promise(resolve => setTimeout(resolve, ms))
