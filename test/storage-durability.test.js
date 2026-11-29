@@ -1600,6 +1600,51 @@ describe('idle compaction of a store opened soft-due', () => {
     })
   })
 
+  it('settles the first change-log pass, and arms, when a local change completes the log while a background slice is pending', { timeout: 30000 }, async () => {
+    const { ChangeLog } = await import('../lib/change-log.js')
+    const { openRuntime, SOFT_DUE_ACTORS } = await support()
+    await withStorage(async directory => {
+      // More operations than one slice derives (about a hundred a task), so the open leaves the log to background slices.
+      const seed = await openRuntime(directory).init()
+      try {
+        for (let index = 0; index < 30; index++) {
+          await seed.execute({ operationId: `seed-${index}`, actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: `Task ${index}` } })
+        }
+      } finally { await seed.close() }
+      // Background slices derive one change each and then hold the last one, as a slice still pending would.
+      const slice = ChangeLog.prototype.slice
+      ChangeLog.prototype.slice = function (options = {}) {
+        if (options.ms === Infinity) return slice.call(this, options)
+        return this.remaining > 1 ? slice.call(this, { ...options, ops: 0 }) : 0
+      }
+      const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
+      try {
+        await runtime.init()
+        const log = runtime.changeLog
+        const deadline = Date.now() + 10_000
+        while (log.remaining > 1) {
+          assert.ok(Date.now() < deadline, 'the background slices did not reach the last change')
+          await settle(5)
+        }
+        assert.equal(log.complete, false, 'the open derived every change inline')
+        assert.ok(runtime.changeLogTimer, 'a background slice is pending')
+        assert.ok(log.pendingOps <= log.opsPerSlice)
+        let armed = 0
+        const compact = runtime.compactOpenedDocuments.bind(runtime)
+        runtime.compactOpenedDocuments = () => { armed++; return compact() }
+        // This change and the held one fit in one slice, so the change derives both inline and completes the log.
+        await runtime.execute({ operationId: 'inline', actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: 'Inline' } })
+        assert.equal(log.complete, true)
+        await Promise.race([runtime.changeLogPass, settle(5000).then(() => { throw new Error('the first change-log pass never settled') })])
+        await settle(0)
+        assert.equal(armed, 1, 'the open-time arming did not run')
+      } finally {
+        ChangeLog.prototype.slice = slice
+        await runtime.close()
+      }
+    })
+  })
+
   it('arms nothing when a soft-due board with a damaged chunk refuses to open', { timeout: 30000 }, async () => {
     const { openRuntime, seedSoftDueBoard } = await support()
     await withStorage(async directory => {
