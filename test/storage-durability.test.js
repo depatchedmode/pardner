@@ -879,6 +879,92 @@ describe('idle snapshot compaction', () => {
     })
   })
 
+  it('compacts only saved heads: an edit unsaved when the idle timer fires waits for its own save to arm again', async () => {
+    const A = await import('@automerge/automerge')
+    const { createHash } = await import('node:crypto')
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueStore(directory)
+      const idleMs = 40
+      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: idleMs })
+      const storage = repo.storageSubsystem
+      const saveDoc = storage.saveDoc
+      try {
+        const handle = await repo.find(seeded.url)
+        await repo.flush()
+        handle.change(doc => { doc.edits.push('arm idle') })
+        await repo.flush()
+        assert.equal(repo.idleCompactionTimers.has(seeded.documentId), true)
+        const before = await storedChunks(directory, seeded.documentId)
+        const compacted = []
+        repo.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') compacted.push(metric) })
+        // Repo's own background save of the next edit does nothing, so the edit is unsaved when the timer fires.
+        storage.saveDoc = () => Promise.resolve()
+        handle.change(doc => { doc.edits.push('unsaved when the timer fires') })
+        const unsaved = A.getHeads(handle.doc())
+        await new Promise(resolve => setTimeout(resolve, idleMs * 3 + 50))
+        await repo.persistenceQueue
+        assert.equal(repo.idleCompactionTimers.has(seeded.documentId), false, 'the idle timer fired')
+        assert.deepEqual(compacted, [], 'the idle compaction wrote heads that no save had written')
+        assert.deepEqual(await storedChunks(directory, seeded.documentId), before)
+        storage.saveDoc = saveDoc
+        // The edit's own save writes it and arms the compaction again, which then snapshots the saved heads.
+        await repo.flush()
+        assert.equal(repo.idleCompactionTimers.has(seeded.documentId), true, 'the save did not arm again')
+        const deadline = Date.now() + idleMs + 5000
+        while (!compacted.length) {
+          assert.ok(Date.now() < deadline, 'the saved edit was never compacted')
+          await new Promise(resolve => setTimeout(resolve, 10))
+        }
+        await repo.persistenceQueue
+        assert.deepEqual(compacted.map(metric => metric.savedHeads), [unsaved])
+        const name = createHash('sha256').update(unsaved.join('')).digest('hex')
+        assert.deepEqual((await storedChunks(directory, seeded.documentId)).map(chunk => chunk.split(':')[0]), [`snapshot/${name}`])
+      } finally {
+        storage.saveDoc = saveDoc
+        await repo.shutdown()
+      }
+    })
+  })
+
+  it('writes nothing for an idle compaction still queued when shutdown begins, and reopens the store soft-due', async () => {
+    const A = await import('@automerge/automerge')
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueStore(directory)
+      const idleMs = 40
+      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: idleMs })
+      const handle = await repo.find(seeded.url)
+      await repo.flush()
+      handle.change(doc => { doc.edits.push('arm idle before shutdown') })
+      await repo.flush()
+      const before = await storedChunks(directory, seeded.documentId)
+      const heads = A.getHeads(handle.doc())
+      const compacted = []
+      repo.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') compacted.push(metric) })
+      // Hold the persistence queue, so the fired timer's compaction is still queued when shutdown begins.
+      let release
+      const held = repo.enqueue(() => new Promise(resolve => { release = resolve }))
+      await new Promise(resolve => setTimeout(resolve, idleMs * 3 + 50))
+      assert.equal(repo.idleCompactionTimers.has(seeded.documentId), false, 'the idle timer fired and queued its compaction')
+      const shuttingDown = repo.shutdown()
+      release()
+      await held
+      await shuttingDown
+      assert.deepEqual(compacted, [], 'a compaction queued before shutdown wrote a snapshot while the store closed')
+      assert.deepEqual(await storedChunks(directory, seeded.documentId), before)
+
+      const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: 600_000 })
+      try {
+        const found = await reader.find(seeded.url)
+        await reader.flush()
+        assert.deepEqual(A.getHeads(found.doc()), heads)
+        assert.deepEqual(await storedChunks(directory, seeded.documentId), before)
+        assert.equal(reader.compactWhenIdle(seeded.documentId), true, 'the reopened store is no longer soft-due')
+      } finally {
+        await reader.shutdown()
+      }
+    })
+  })
+
   it('recovers through the journal when idle compaction is interrupted during cleanup', async () => {
     const A = await import('@automerge/automerge')
     await withStorage(async directory => {
