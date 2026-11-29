@@ -134,6 +134,7 @@ export const MUTATIONS = [
       this.closed = true
       this.deliveryLedger?.close()
       this.records?.close()
+      this.activityIndex?.close()
       this.signatureCache?.close()
       this.lease?.close()
       this.lease = null
@@ -154,6 +155,7 @@ export const MUTATIONS = [
       this.closed = true
       this.deliveryLedger?.close()
       this.records?.close()
+      this.activityIndex?.close()
       this.signatureCache?.close()
     }`,
     check: { file: CONFORMANCE, pattern: 'drains queued persistence before releasing the storage lease' },
