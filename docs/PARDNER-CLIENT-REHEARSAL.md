@@ -36,7 +36,7 @@ transport arrangement; do not silently strip that control or claim native suppor
    node bin/pardner.js client serve --data /private/path/alice-client \
      --harness openai-codex --name Alpha --managed-by T3
    # Another terminal; add --public-url to serve when using a remote gateway.
-   node bin/pardner.js client open --data /private/path/alice-client
+   node bin/pardner.js client up --data /private/path/alice-client
    ```
 
    Supply the actual model when known. Alice confirms the Git-derived identity
