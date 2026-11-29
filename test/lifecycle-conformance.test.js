@@ -302,3 +302,64 @@ it('drains queued persistence before releasing the storage lease', { timeout: 15
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it('arms idle compaction at open through the save timer once the first background pass is done, and drops it on shutdown', { timeout: 30000 }, async () => {
+  const { openRuntime, seedSoftDueBoard, storedChunks } = await import('../support/soft-due-board.js')
+  const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-open-compaction-'))
+  const directory = join(root, 'hub')
+  const runtime = openRuntime(directory, { compactionIdleMs: 600_000 })
+  try {
+    const seeded = await seedSoftDueBoard(directory)
+    await runtime.init()
+    const compacted = []
+    runtime.repo.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') compacted.push(metric) })
+    await runtime.changeLogPass
+    const timers = runtime.repo.idleCompactionTimers
+    const armed = timers.get(seeded.boardId)
+    assert.ok(armed !== undefined, 'a soft-due board opened without an edit is armed in the idle-compaction timer map')
+    assert.deepEqual([...timers.keys()], [seeded.boardId])
+    // A save during the window re-arms the same entry rather than adding a second timer.
+    await runtime.execute({ operationId: randomUUID(), actorId: 'writer', type: 'task.create', payload: { title: 'Inside the window' } })
+    assert.ok(timers.get(seeded.boardId) !== armed, 'the save re-armed the entry')
+    const before = await storedChunks(directory, seeded.boardId)
+    const dropped = once(runtime.repo.storageSubsystem, 'doc-compaction-dropped', { signal: AbortSignal.timeout(2000) })
+    await runtime.close()
+    const [event] = await dropped
+    assert.deepEqual(event, { documentId: seeded.boardId, reason: 'shutdown' })
+    assert.equal(timers.size, 0)
+    assert.deepEqual(compacted, [])
+    assert.deepEqual(await storedChunks(directory, seeded.boardId), before, 'shutdown ran no compaction')
+  } finally {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('drops background storage work requested after the store closed, so nothing is written without the lease', { timeout: 15000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-late-background-'))
+  const directory = join(root, 'hub')
+  const runtime = hubRuntime(directory)
+  try {
+    await runtime.init()
+    const { documentId } = runtime.workspace.handle
+    await runtime.close()
+    const storage = instrumentStorage(runtime)
+    // A change made once the store closed, and the background save Repo asks for, as a late write-back or a
+    // sync-state timer would; the explicit request stands in for Repo's throttled one.
+    runtime.workspace.handle.change(doc => { doc.name = 'Changed after close' })
+    await runtime.repo.storageSubsystem.saveDoc(documentId)
+    await delay(300)
+    await runtime.repo.persistenceQueue
+    assert.deepEqual(storage.writes, [], 'a background save ran after the store closed')
+    const reopened = hubRuntime(directory)
+    try {
+      await reopened.init()
+      assert.notEqual(reopened.workspace.handle.doc().name, 'Changed after close')
+    } finally {
+      await reopened.close()
+    }
+  } finally {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})

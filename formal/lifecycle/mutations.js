@@ -32,6 +32,7 @@ const root = resolve(here, '..', '..')
 const SERVER = 'automerge-sync-server.js'
 const RUNTIME = 'lib/workspace-runtime.js'
 const WORKSPACE = 'lib/workspace.js'
+const REPO = 'lib/durable-repo.js'
 const CONFORMANCE = 'test/lifecycle-conformance.test.js'
 const RUNTIME_TESTS = 'test/workspace-runtime.test.js'
 
@@ -163,6 +164,13 @@ export const MUTATIONS = [
     find: '        if (this.stopping) setImmediate(() => server.closeIdleConnections())\n',
     replace: '',
     check: { file: RUNTIME_TESTS, pattern: 'keep-alive socket that goes idle after stop' },
+  },
+  {
+    name: 'background-after-close', property: 'StorageAvailableWhileAdmitted', file: REPO,
+    description: 'background() no longer drops work requested once the store is closing',
+    find: '    if (this.closing) return Promise.resolve()\n',
+    replace: '',
+    check: { file: CONFORMANCE, pattern: 'drops background storage work requested after the store closed' },
   },
 ]
 

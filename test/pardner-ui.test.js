@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { chromium, webkit } from 'playwright'
-import { showTaskActions, withClientReplicas, withClientWorkspace } from '../support/client-workspace.js'
+import { eventually, showTaskActions, withClientReplicas, withClientWorkspace } from '../support/client-workspace.js'
 import { startCliService } from '../support/cli-resources.js'
 
 for (const engine of [chromium, webkit]) it(`switches board views by keyboard in ${engine.name()}`,
@@ -2045,6 +2045,54 @@ for (const engine of [chromium, webkit]) it(`explains an oversized description i
     assert.equal(await panel.getByRole('button', { name: 'Retry saved request', exact: true }).count(), 0, 'a definitive rejection offers no Retry')
     assert.equal(await panel.getByLabel('Title', { exact: true }).getAttribute('readonly'), null)
     assert.equal(await panel.locator('textarea').getAttribute('readonly'), null, 'the draft stays editable')
+  })
+})
+
+for (const engine of [chromium, webkit]) it(`keeps typing live while a submit receipt is delayed in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, open, operate, task }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Type while saving' })
+    await open()
+    await page.getByRole('button', { name: /Type while saving/ }).click()
+    const panel = page.getByRole('dialog', { name: 'Task details' })
+    await showTaskActions(panel)
+    await panel.getByRole('button', { name: 'Edit task', exact: true }).click()
+    const title = panel.getByLabel('Title', { exact: true })
+
+    // Hold the operations request so post-submit typing is observable while the
+    // client is waiting on its receipt (busy).
+    let releaseReceipt
+    const receiptGate = new Promise(resolve => { releaseReceipt = resolve })
+    await page.route('**/automerge/operations', async route => {
+      await receiptGate
+      await route.continue()
+    })
+
+    const submitted = 'Saved while the receipt waits'
+    await title.fill(submitted)
+    await panel.getByRole('button', { name: 'Save changes', exact: true }).click()
+    // Edit keeps the "Save changes" label while busy; return to the still-editable title and append.
+    await title.focus()
+    await title.evaluate(input => {
+      const end = input.value.length
+      input.setSelectionRange(end, end)
+    })
+
+    const afterSubmit = 'abcdefghijklmnopqrstuvwxyzabcdefghijklmn'
+    assert.equal(afterSubmit.length, 40)
+    let soFar = submitted
+    for (const char of afterSubmit) {
+      await title.pressSequentially(char, { delay: 0 })
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      soFar += char
+      assert.equal(await title.inputValue(), soFar, `keystroke '${char}' after submit must appear within one frame`)
+      assert.equal(await title.evaluate(input => input.readOnly), false, 'edit title must never be readOnly while typing after submit')
+    }
+
+    releaseReceipt()
+    await eventually(async () => (await task(taskId)).task.title === submitted, 'submit receipt must land with the submitted title; nothing submitted was lost')
+    // Post-submit typing dirties the draft, so edit mode stays open with those keystrokes kept.
+    assert.equal(await title.inputValue(), soFar, 'every character typed after submit remains after the receipt')
+    assert.equal(await title.evaluate(input => input.readOnly), false, 'the field stays editable after the receipt')
   })
 })
 

@@ -2109,5 +2109,193 @@
     "witnessesReached": 10,
     "violation": null,
     "review": "Socket admission checks stopping before upgrade, and the channel checks live membership before native dispatch. Signed acknowledgements still require both head checks and the local flush. Durable removal stops native and HTTP retries and prevents an in-flight acknowledgement from advancing the saved snapshot. The model abstracts admitted membership and retains its existing bounds and actions. HTTP session setup requires both signed success responses before acknowledgement requests can start. The restore prompt omits project records and still gates admission on membership and the restore checkpoint. Diagnostic changes do not change lifecycle guards, actions or bounds."
+  },
+  "idleCompactArmingsReview": {
+    "issue": 209,
+    "recorded": "2026-11-28",
+    "node": "v24.11.1",
+    "command": "npm run verify:model",
+    "bounds": {
+      "replicaEdits": 2,
+      "hubOps": 1,
+      "ackAttempts": 1,
+      "storageFailures": 1,
+      "idleArmings": 2
+    },
+    "idleCompactionBound": "optional PersistRun arming; idleArmings=2; IdleCompactEnqueue may fire while a flush is queued; re-arm while a fired compact remains on the persistence queue is a coverage witness; StoreCloseBegin drops pending timers and IdleCompactRun still drains queued jobs",
+    "states": 1199138,
+    "transitions": 5438107,
+    "durationMs": 38006,
+    "peakRssMiB": 5469.6,
+    "witnessesReached": 13,
+    "violation": null,
+    "heap": "node --max-old-space-size=8192 in verify:model and verify:model:mutations (and mutations.js model mutate child)",
+    "mutationDemonstration": {
+      "command": "npm run verify:model:mutations",
+      "ok": true,
+      "note": "all 9 mutations caught / drift reported / model counterexample, including idle-compact-after-close and no-idle-reclaim"
+    },
+    "rebaseOnto": "27e5e323 (#321 authenticated machine keys)",
+    "interactionCheck": "expectedHubId discovery still runs before parallel board/signature repo.find; idle compaction remains DurableRepo-local and does not share admission paths with #321 handshake or membership gates",
+    "review": "Forced one-arming at 61b05c45 dropped the no-arm sibling and re-arm-while-queued coverage. Restoring optional arming with idleArmings=2 keeps IdleCompactSettledOnShutdown and reaches the re-arm witness without a hand-set NODE_OPTIONS."
+  },
+  "softDuePackingReview": {
+    "issue": 209,
+    "recorded": "2026-11-28",
+    "node": "v24.11.1",
+    "command": "npm run verify:model",
+    "mappingRevision": "1a2a16964ce5b12d5436f05fc06e229f21781dff",
+    "changed": [
+      "lib/durable-repo.js"
+    ],
+    "bounds": {
+      "replicaEdits": 2,
+      "hubOps": 1,
+      "ackAttempts": 1,
+      "storageFailures": 1,
+      "idleArmings": 2
+    },
+    "states": 1199138,
+    "transitions": 5438107,
+    "peakRssMiB": 5488,
+    "violation": null,
+    "review": "Delta saves pack loose incremental chunks only when hardDue or over the snapshot byte budget, restoring the pre-#209 packing condition. Soft-due saves write one loose chunk and leave merging to idle compaction. Packing is abstracted by the model; PersistRun barrier, arming, IdleCompactEnqueue, IdleCompactRun and StoreCloseBegin are unchanged.",
+    "mutationDemonstration": {
+      "command": "npm run verify:model:mutations",
+      "ok": true,
+      "note": "all 9 mutations caught, reported as drift and reproduced as a model counterexample; working tree unchanged"
+    }
+  },
+  "openTimeCompactionReview": {
+    "issue": 209,
+    "recorded": "2026-11-28",
+    "node": "v24.11.1",
+    "command": "npm run verify:model",
+    "mappingRevision": "45fdf925fab65e3045200d2a08ad483fab03ce65",
+    "changed": [
+      "lib/durable-repo.js",
+      "lib/workspace-runtime.js"
+    ],
+    "bounds": {
+      "replicaEdits": 2,
+      "hubOps": 1,
+      "ackAttempts": 1,
+      "storageFailures": 1,
+      "idleArmings": 2
+    },
+    "maxStates": 2500000,
+    "states": 1958212,
+    "transitions": 9057077,
+    "durationMs": 60469,
+    "peakRssMiB": 3284,
+    "violation": null,
+    "newAction": "OpenArmIdleCompact",
+    "newWitness": {
+      "name": "idle compaction armed with no persist",
+      "states": 27
+    },
+    "wider": {
+      "idleArmings": 3,
+      "states": 3608022,
+      "exploreSeconds": 100,
+      "peakRssMiB": 5057,
+      "note": "exploration only, no new witness; not the default"
+    },
+    "checker": "edges refer to each node's own key, so a state's serialization is held once; heap after exploring the default bounds fell from 7.9 GiB to 2.5 GiB, states and transitions unchanged",
+    "review": "compactWhenIdle arms the existing idle timer for a loaded document with no unsaved change whose chunks are worth compacting (loose chunks, no snapshot at the current heads, soft ratio, both budgets). WorkspaceRuntime calls it for both documents after initialized, once the first background pass settles, and not after closeResources began. OpenArmIdleCompact (unfair) arms whenever the store is open and not closing with hub == disk and no timer armed, counting toward idleArmings. PersistRun, IdleCompactEnqueue, IdleCompactRun and StoreCloseBegin are unchanged; the new mutation's unmapped timer is the only state StoreCloseBegin leaves.",
+    "mutationDemonstration": {
+      "command": "npm run verify:model:mutations",
+      "ok": true,
+      "note": "all 10 mutations caught, reported as drift and reproduced as a model counterexample, including open-arm-outside-timer-map; working tree unchanged"
+    }
+  },
+  "idleCompactionRestructureReview": {
+    "issue": 209,
+    "recorded": "2026-11-28",
+    "node": "v24.11.1",
+    "command": "npm run verify:model",
+    "mappingRevision": "bb00389c071fe84174ff86f654d2ef24a25f2984",
+    "changed": [
+      "lib/durable-repo.js",
+      "lib/workspace-runtime.js"
+    ],
+    "sourceChanges": [
+      "saveDocument arms the idle timer after publication, with the same worthCompacting predicate as compactWhenIdle, so the save that reaches the soft ratio arms",
+      "compactDocument returns once closing, and unless the saved heads are the document's: a snapshot never moves disk past what a save wrote",
+      "the idle timer enqueues its compaction directly and reports a failure as storage-compaction-error, not storageError",
+      "the first change-log pass settles wherever the log completes, including inline for a local change; the open-time arming has a catch",
+      "the board and signature document share one 16 s open deadline; the unreachable signature-document fallback is removed"
+    ],
+    "bounds": {
+      "replicaEdits": 2,
+      "hubOps": 1,
+      "ackAttempts": 1,
+      "storageFailures": 1
+    },
+    "maxStates": 1500000,
+    "states": 344898,
+    "transitions": 1578491,
+    "durationMs": 9660,
+    "peakRssMiB": 682,
+    "violation": null,
+    "invariants": [
+      "ReceiptAfterBarrier",
+      "StorageAvailableWhileAdmitted",
+      "NoAdmissionWhileStopping",
+      "AckedHeadsPersisted"
+    ],
+    "progress": "ShutdownCompletes",
+    "witnesses": {
+      "acknowledgement admitted before stop() is still in flight while the listener drains": 79672,
+      "operation admitted before stop() is still in flight while the listener drains": 116952,
+      "keep-alive connection becomes idle after stop() began": 40898,
+      "request rejected with 503 after stop() began": 2820,
+      "persistence failure reported to a request": 65374,
+      "acknowledgement for older heads pending while the replica has newer edits": 47260,
+      "replica edits acknowledged": 1844,
+      "hub operation acknowledged by the replica": 4190,
+      "synced change still unpersisted when shutdown completes (never acknowledged)": 3248,
+      "shutdown completed with every persisted head acknowledged": 168,
+      "idle compaction queued before any change reached the hub": 2776,
+      "idle compaction still queued when the store begins closing": 228
+    },
+    "removed": {
+      "state": [
+        "idleCompact",
+        "idleCompacted",
+        "idleArmingsLeft"
+      ],
+      "actions": [
+        "OpenArmIdleCompact",
+        "IdleCompactEnqueue",
+        "IdleCompactRun",
+        "PersistRun's arming outcome"
+      ],
+      "bound": "idleArmings",
+      "invariant": "IdleCompactSettledOnShutdown",
+      "mutations": [
+        "idle-compact-after-close",
+        "open-arm-outside-timer-map"
+      ]
+    },
+    "newAction": "BackgroundEnqueue",
+    "newMutation": {
+      "name": "background-after-close",
+      "property": "StorageAvailableWhileAdmitted",
+      "steps": 5
+    },
+    "previous": {
+      "states": 1958212,
+      "transitions": 9057077,
+      "durationMs": 60469,
+      "peakRssMiB": 3284,
+      "heapFlag": "--max-old-space-size=8192"
+    },
+    "review": "An idle compaction is one more background job: BackgroundEnqueue (unfair) appends a bg job while the store is open and not closing, mapping compactWhenIdle, the open-time arming, the timer's closing check, the compaction's enqueue and a sync-state save. StoreCloseBegin maps the shutdown drop of pending timers; StoreCloseComplete drains a queued compaction, now a no-op once closing. The bg job persists the hub's heads, an over-approximation of a snapshot that covers only saved heads. Timer bookkeeping stays as conformance tests in lifecycle-conformance and storage-durability.",
+    "mutationDemonstration": {
+      "command": "npm run verify:model:mutations",
+      "ok": true,
+      "note": "all 9 mutations caught, reported as drift and reproduced as a model counterexample; 9 controls passed; working tree unchanged"
+    }
   }
 }

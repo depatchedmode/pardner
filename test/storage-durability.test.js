@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
-import { DurableRepo } from '../lib/durable-repo.js'
+import { DurableRepo, SNAPSHOT_INCREMENTAL_RATIO, SNAPSHOT_BACKSTOP_RATIO, COMPACTION_IDLE_MS } from '../lib/durable-repo.js'
+import { STORAGE_LOCK_PREFIX } from '../lib/storage-lease.js'
 
 // Automerge names snapshot chunks by a SHA-256 hex hash.
 const key = ['abcdef', 'snapshot', 'a1'.repeat(32)]
@@ -403,7 +404,7 @@ it('opens a stored document without announcing every patch, and computes any lat
   })
 })
 
-it('saves a reopened document\'s edits as small chunks, compacts them as Repo does, and stays readable by Repo', async () => {
+it('saves a reopened document\'s edits as small chunks, schedules idle compaction at SNAPSHOT_INCREMENTAL_RATIO, and stays readable by Repo', async () => {
   const A = await import('@automerge/automerge')
   const { createHash } = await import('node:crypto')
   const { Repo } = await import('@automerge/automerge-repo')
@@ -413,7 +414,9 @@ it('saves a reopened document\'s edits as small chunks, compacts them as Repo do
     let url, documentId
     try {
       // A document made in this process is saved by Repo itself: this is the layout the reopened one must keep.
-      const handle = writer.create({ padding: noise(8000), edits: [] });
+      // Padding sized so several ~3 KiB edits are required before incremental bytes hit
+      // SNAPSHOT_INCREMENTAL_RATIO of the snapshot — same reopen/incremental/compact shape.
+      const handle = writer.create({ padding: noise(48000), edits: [] });
       ({ url, documentId } = handle)
       await writer.flush()
       const [snapshot] = await storedChunks(directory, documentId)
@@ -428,7 +431,9 @@ it('saves a reopened document\'s edits as small chunks, compacts them as Repo do
     const snapshotBytes = Number(saved[0].split(':')[1])
     assert.ok(snapshotBytes >= 1024, 'the fixture must be large enough not to compact on every save')
 
-    const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+    // Long enough that the compaction armed by the save reaching the ratio cannot start before the loop reads its chunks.
+    const idleMs = 300
+    const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: idleMs })
     let expected
     try {
       const handle = await reader.find(url)
@@ -446,18 +451,26 @@ it('saves a reopened document\'s edits as small chunks, compacts them as Repo do
       const written = (await new NodeFSStorageAdapter(directory).loadRange([documentId, 'incremental'])).find(chunk => chunk.key[2] === addedHash)
       assert.equal(addedHash, sha256(written.data))
 
-      // Repo's rule: a save compacts once the incremental chunks have reached the snapshot's size, and not before.
+      // Soft-due saves acknowledge an incremental; idle compaction rewrites the snapshot afterwards.
       const incrementalBytes = list => list.slice(1).reduce((sum, chunk) => sum + Number(chunk.split(':')[1]), 0)
+      const compacted = new Promise(resolve => reader.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') resolve(metric) }))
       let edits = 0, chunks = afterFirst
-      while (chunks.length > 1) {
-        const due = incrementalBytes(chunks) >= snapshotBytes
+      while (incrementalBytes(chunks) < snapshotBytes * SNAPSHOT_INCREMENTAL_RATIO) {
         handle.change(doc => { doc.edits.push(noise(3000, ++edits)) })
         await reader.flush()
         chunks = await storedChunks(directory, documentId)
-        assert.equal(chunks.length === 1, due, `after edit ${edits}: ${chunks.map(chunk => chunk.replace(/\/[0-9a-f]+/, '')).join(' ')}`)
+        assert.ok(chunks.length > 1, `soft-due edit ${edits} must not snapshot on the acknowledgement path`)
         assert.ok(edits < 20)
       }
-      assert.ok(edits > 2, 'the fixture must write incremental chunks before it compacts')
+      // One save before the one that reaches the ratio (the arming save no longer lags a save behind).
+      assert.ok(edits > 1, 'the fixture must write incremental chunks before it is soft-due')
+      // The save that reached the ratio armed the compaction; no further edit is needed.
+      const metric = await Promise.race([compacted, new Promise((_, reject) => setTimeout(() => reject(new Error('never compacted')), idleMs + 5000).unref())])
+      assert.deepEqual(metric.savedHeads, A.getHeads(handle.doc()))
+      // doc-compacted is emitted before publish finishes; wait for the queue barrier.
+      await reader.persistenceQueue
+      chunks = await storedChunks(directory, documentId)
+      assert.equal(chunks.length, 1)
       const heads = A.getHeads(handle.doc())
       assert.match(chunks[0], new RegExp(`^snapshot/${sha256(heads.join(''))}:`))
 
@@ -474,6 +487,572 @@ it('saves a reopened document\'s edits as small chunks, compacts them as Repo do
       assert.deepEqual(A.getHeads(handle.doc()), A.getHeads(expected))
       assert.deepEqual(handle.doc(), expected)
     } finally { await upstream.shutdown() }
+  })
+})
+
+describe('idle snapshot compaction', () => {
+  const incrementalBytes = list => list.slice(1).reduce((sum, chunk) => sum + Number(chunk.split(':')[1]), 0)
+
+  /** Grow a board past the soft-due ratio with idle compaction disabled, then shut down. */
+  async function seedSoftDueStore(directory) {
+    const writer = new DurableRepo({
+      storage: new NodeFSStorageAdapter(directory),
+      compactionIdleMs: 60_000,
+    })
+    const handle = writer.create({ padding: noise(48000), edits: [] })
+    const { url, documentId } = handle
+    await writer.flush()
+    const [snapshot] = await storedChunks(directory, documentId)
+    const snapshotBytes = Number(snapshot.split(':')[1])
+    assert.ok(snapshotBytes >= 1024)
+    let edits = 0
+    let chunks = await storedChunks(directory, documentId)
+    while (incrementalBytes(chunks) < snapshotBytes * SNAPSHOT_INCREMENTAL_RATIO) {
+      handle.change(doc => { doc.edits.push(noise(3000, ++edits)) })
+      await writer.flush()
+      chunks = await storedChunks(directory, documentId)
+      assert.ok(chunks.length > 1, 'soft-due growth must stay on the incremental path')
+      assert.ok(edits < 30)
+    }
+    const heads = (await import('@automerge/automerge')).getHeads(handle.doc())
+    const editCount = handle.doc().edits.length
+    await writer.shutdown()
+    assert.ok((await storedChunks(directory, documentId)).length > 1)
+    return { url, documentId, snapshotBytes, heads, editCount }
+  }
+
+  it('arms idle compaction on the save that reaches SNAPSHOT_INCREMENTAL_RATIO, and compacts with no further edit', async () => {
+    const A = await import('@automerge/automerge')
+    const { createHash } = await import('node:crypto')
+    await withStorage(async directory => {
+      const idleMs = 300
+      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: idleMs })
+      try {
+        const handle = repo.create({ padding: noise(48000), edits: [] })
+        const { documentId } = handle
+        await repo.flush()
+        const [snapshot] = await storedChunks(directory, documentId)
+        const snapshotBytes = Number(snapshot.split(':')[1])
+        assert.ok(snapshotBytes >= 1024)
+        const compacted = []
+        repo.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') compacted.push(metric) })
+        let edits = 0, chunks = [snapshot]
+        while (incrementalBytes(chunks) < snapshotBytes * SNAPSHOT_INCREMENTAL_RATIO) {
+          assert.equal(repo.idleCompactionTimers.has(documentId), false, `armed below the soft-due ratio after edit ${edits}`)
+          handle.change(doc => { doc.edits.push(noise(3000, ++edits)) })
+          await repo.flush()
+          assert.deepEqual(compacted, [], `soft-due edit ${edits} snapshotted on the acknowledgement path`)
+          chunks = await storedChunks(directory, documentId)
+          assert.ok(edits < 20)
+        }
+        assert.ok(edits > 2, 'the fixture must write incremental chunks before it is soft-due')
+        assert.equal(repo.idleCompactionTimers.has(documentId), true, 'the save that reached the ratio did not arm idle compaction')
+        const heads = A.getHeads(handle.doc())
+        const deadline = Date.now() + idleMs + 5000
+        while (!compacted.length) {
+          assert.ok(Date.now() < deadline, 'the store was never compacted')
+          await new Promise(resolve => setTimeout(resolve, 10))
+        }
+        await repo.persistenceQueue
+        assert.deepEqual(compacted.map(metric => metric.savedHeads), [heads])
+        const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+        assert.deepEqual((await storedChunks(directory, documentId)).map(chunk => chunk.split(':')[0]), [`snapshot/${sha256(heads.join(''))}`])
+      } finally {
+        await repo.shutdown()
+      }
+    })
+  })
+
+  it('acknowledges a soft-due save without writing a snapshot, then compacts after idle', async () => {
+    await withStorage(async directory => {
+      const { url, documentId } = await seedSoftDueStore(directory)
+      const idleMs = 40
+      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: idleMs })
+      try {
+        const handle = await repo.find(url)
+        await repo.flush()
+        const snapshotBefore = (await storedChunks(directory, documentId)).filter(chunk => chunk.startsWith('snapshot/'))
+        handle.change(doc => { doc.edits.push('soft-due ack') })
+        const saved = once(repo, 'doc-metrics', { signal: AbortSignal.timeout(2000) })
+        await repo.flush()
+        assert.equal((await saved)[0].type, 'doc-saved')
+        const afterSave = await storedChunks(directory, documentId)
+        assert.ok(afterSave.length > 1, 'soft-due acknowledgement must not replace the snapshot')
+        assert.deepEqual(afterSave.filter(chunk => chunk.startsWith('snapshot/')), snapshotBefore)
+        assert.equal((await once(repo, 'doc-metrics', { signal: AbortSignal.timeout(idleMs + 2000) }))[0].type, 'doc-compacted')
+        await repo.persistenceQueue
+        const afterIdle = await storedChunks(directory, documentId)
+        assert.equal(afterIdle.length, 1)
+        assert.match(afterIdle[0], /^snapshot\//)
+      } finally {
+        await repo.shutdown()
+      }
+    })
+  })
+
+  it('saves soft-due edits as loose chunks without packing, and leaves them to idle compaction', async () => {
+    await withStorage(async directory => {
+      const { url, documentId, snapshotBytes } = await seedSoftDueStore(directory)
+      const adapter = new NodeFSStorageAdapter(directory)
+      const incrementals = list => list.filter(chunk => chunk.startsWith('incremental/'))
+      // An idle window longer than the test, so only the save path writes.
+      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: 60_000 })
+      try {
+        const handle = await repo.find(url)
+        await repo.flush()
+        let chunks = await storedChunks(directory, documentId)
+        // Enough loose chunks that a packing save would merge them (PACK_MIN_CHUNKS is 8).
+        for (let edit = 1; incrementals(chunks).length < 12; edit++) {
+          const before = chunks
+          handle.change(doc => { doc.edits.push(`small soft-due edit ${edit}`) })
+          await repo.flush()
+          chunks = await storedChunks(directory, documentId)
+          const added = chunks.filter(chunk => !before.includes(chunk))
+          assert.equal(added.length, 1, `soft-due edit ${edit} must add exactly one chunk`)
+          assert.match(added[0], /^incremental\//)
+          assert.ok(Number(added[0].split(':')[1]) < 512, `soft-due edit ${edit} wrote ${added[0]}`)
+          assert.deepEqual(before.filter(chunk => !chunks.includes(chunk)), [], `soft-due edit ${edit} removed a stored chunk`)
+          assert.equal(await adapter.load([documentId, 'incremental-compaction']), undefined, 'a soft-due save must not journal a pack')
+          const loose = chunks.filter(chunk => chunk.startsWith('incremental/')).reduce((sum, chunk) => sum + Number(chunk.split(':')[1]), 0)
+          assert.ok(loose < snapshotBytes * SNAPSHOT_BACKSTOP_RATIO, 'the store must stay below the backstop')
+          assert.ok(edit < 40)
+        }
+      } finally {
+        await repo.shutdown()
+      }
+
+      const idleMs = 40
+      const compacting = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: idleMs })
+      try {
+        const handle = await compacting.find(url)
+        await compacting.flush()
+        handle.change(doc => { doc.edits.push('arm idle after loose chunks') })
+        await compacting.flush()
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('timed out waiting for idle compaction')), idleMs + 2000)
+          const onMetric = metric => {
+            if (metric.type !== 'doc-compacted') return
+            clearTimeout(timer)
+            compacting.off('doc-metrics', onMetric)
+            resolve()
+          }
+          compacting.on('doc-metrics', onMetric)
+        })
+        await compacting.persistenceQueue
+        const compacted = await storedChunks(directory, documentId)
+        assert.equal(compacted.length, 1)
+        assert.match(compacted[0], /^snapshot\//)
+      } finally {
+        await compacting.shutdown()
+      }
+    })
+  })
+
+  it('postpones idle compaction when another save arrives during the idle window', async () => {
+    await withStorage(async directory => {
+      const { url, documentId } = await seedSoftDueStore(directory)
+      const idleMs = 80
+      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: idleMs })
+      try {
+        const handle = await repo.find(url)
+        await repo.flush()
+        let compactedAt = 0
+        repo.on('doc-metrics', metric => {
+          if (metric.type === 'doc-compacted') compactedAt = Date.now()
+        })
+        handle.change(doc => { doc.edits.push('arm idle') })
+        await repo.flush()
+        const armedAt = Date.now()
+        await new Promise(resolve => setTimeout(resolve, idleMs / 2))
+        handle.change(doc => { doc.edits.push('postpone idle') })
+        await repo.flush()
+        assert.equal(compactedAt, 0, 'compaction must not run during the postponed window')
+        assert.ok((await storedChunks(directory, documentId)).length > 1)
+        await new Promise(resolve => setTimeout(resolve, idleMs + 50))
+        await repo.persistenceQueue
+        assert.ok(compactedAt > 0, 'compaction must run after the reset idle window')
+        assert.ok(compactedAt - armedAt >= idleMs, 'the postponed window must wait a full idle interval after the later save')
+        assert.equal((await storedChunks(directory, documentId)).length, 1)
+      } finally {
+        await repo.shutdown()
+      }
+    })
+  })
+
+  it('compacts inline at the SNAPSHOT_BACKSTOP_RATIO save', async () => {
+    await withStorage(async directory => {
+      const writer = new DurableRepo({
+        storage: new NodeFSStorageAdapter(directory),
+        compactionIdleMs: 60_000,
+      })
+      try {
+        const handle = writer.create({ padding: noise(12000), edits: [] })
+        const { documentId } = handle
+        await writer.flush()
+        let snapshotBytes = Number((await storedChunks(directory, documentId))[0].split(':')[1])
+        assert.ok(snapshotBytes >= 1024)
+        let edits = 0, chunks = await storedChunks(directory, documentId), sawInline = false
+        while (!sawInline) {
+          handle.change(doc => { doc.edits.push(noise(4000, ++edits)) })
+          const metrics = []
+          const onMetric = metric => metrics.push(metric.type)
+          writer.on('doc-metrics', onMetric)
+          await writer.flush()
+          writer.off('doc-metrics', onMetric)
+          chunks = await storedChunks(directory, documentId)
+          if (chunks.length === 1) {
+            assert.ok(metrics.includes('doc-compacted'), 'backstop save must compact on the acknowledgement path')
+            sawInline = true
+            break
+          }
+          assert.ok(!metrics.includes('doc-compacted'))
+          assert.ok(edits < 80)
+        }
+        assert.ok(edits > 2)
+      } finally {
+        await writer.shutdown()
+      }
+    })
+  })
+
+  it('lets a later flush wait behind a slow idle compaction snapshot save', async () => {
+    await withStorage(async directory => {
+      const { url, documentId } = await seedSoftDueStore(directory)
+      const idleMs = 40
+      let releaseSnapshot
+      const snapshotGate = new Promise(resolve => { releaseSnapshot = resolve })
+      let snapshotSaves = 0
+      const storage = new NodeFSStorageAdapter(directory)
+      const save = storage.save.bind(storage)
+      storage.save = async (key, data) => {
+        if (key[1] === 'snapshot') {
+          snapshotSaves += 1
+          await snapshotGate
+        }
+        return save(key, data)
+      }
+      const repo = new DurableRepo({ storage, compactionIdleMs: idleMs })
+      try {
+        const handle = await repo.find(url)
+        await repo.flush()
+        assert.equal(snapshotSaves, 0, 'reopen must not write a snapshot')
+        handle.change(doc => { doc.edits.push('arm slow idle') })
+        await repo.flush()
+        assert.equal((await once(repo, 'doc-metrics', { signal: AbortSignal.timeout(idleMs + 2000) }))[0].type, 'doc-compacted')
+        // doc-compacted is emitted before adapter.save; wait until the wrap holds it.
+        const started = Date.now()
+        while (snapshotSaves === 0 && Date.now() - started < 1000) {
+          await new Promise(resolve => setTimeout(resolve, 5))
+        }
+        assert.equal(snapshotSaves, 1, 'idle compaction must reach the snapshot save')
+        handle.change(doc => { doc.edits.push('queued behind compact') })
+        let flushed = false
+        const flushWhileCompacted = repo.flush().then(() => { flushed = true })
+        await new Promise(resolve => setTimeout(resolve, 50))
+        assert.equal(flushed, false, 'a flush must wait while the snapshot save is held')
+        releaseSnapshot()
+        await flushWhileCompacted
+        await repo.persistenceQueue
+        const chunks = await storedChunks(directory, documentId)
+        assert.ok(chunks.some(chunk => chunk.startsWith('snapshot/')))
+        assert.ok(chunks.some(chunk => chunk.startsWith('incremental/')), 'the queued edit must land after compaction')
+      } finally {
+        releaseSnapshot()
+        await repo.shutdown()
+      }
+    })
+  })
+
+  it('re-arms idle compaction while a fired compact is queued, drops the pending timer on shutdown, and reopens', async () => {
+    const A = await import('@automerge/automerge')
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueStore(directory)
+      const idleMs = 40
+      let holdNextIncremental = false
+      let releaseIncremental
+      const incrementalGate = new Promise(resolve => { releaseIncremental = resolve })
+      let heldIncremental = false
+      let releaseSnapshot
+      const snapshotGate = new Promise(resolve => { releaseSnapshot = resolve })
+      let snapshotSaves = 0
+      let compactAfterShutdown = 0
+      const storage = new NodeFSStorageAdapter(directory)
+      const save = storage.save.bind(storage)
+      storage.save = async (key, data) => {
+        if (key[1] === 'incremental' && holdNextIncremental) {
+          holdNextIncremental = false
+          heldIncremental = true
+          await incrementalGate
+        }
+        if (key[1] === 'snapshot') {
+          snapshotSaves += 1
+          await snapshotGate
+        }
+        return save(key, data)
+      }
+      const repo = new DurableRepo({ storage, compactionIdleMs: idleMs })
+      const handle = await repo.find(seeded.url)
+      await repo.flush()
+      // Arm the idle timer with a fast soft-due save (no hold yet).
+      handle.change(doc => { doc.edits.push('arm first idle') })
+      await repo.flush()
+      assert.equal(repo.idleCompactionTimers.has(seeded.documentId), true)
+      // Start a second soft-due flush and hold its incremental save so the idle timer can fire first.
+      holdNextIncremental = true
+      handle.change(doc => { doc.edits.push('re-arm while compact queued') })
+      const secondFlush = repo.flush()
+      const started = Date.now()
+      while (!heldIncremental && Date.now() - started < 1000) {
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      assert.equal(heldIncremental, true, 'second flush must reach its incremental save')
+      // Wait for the first idle timer to fire and enqueue compactDocument behind the held flush.
+      await new Promise(resolve => setTimeout(resolve, idleMs + 30))
+      assert.equal(repo.idleCompactionTimers.has(seeded.documentId), false, 'fired timer clears before compact runs')
+      // Completing the held flush re-arms while the fired compact is still queued behind it.
+      const dropped = once(repo.storageSubsystem, 'doc-compaction-dropped', { signal: AbortSignal.timeout(2000) })
+      releaseIncremental()
+      await secondFlush
+      assert.equal(repo.idleCompactionTimers.has(seeded.documentId), true, 'soft-due flush must re-arm while compact remains queued')
+      // Hold the compact's snapshot so shutdown observes a pending timer with a fired job still draining.
+      const waitCompact = Date.now()
+      while (snapshotSaves === 0 && Date.now() - waitCompact < 1000) {
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      assert.equal(snapshotSaves, 1, 'fired compact must still run from the queue after the re-arming flush')
+      assert.equal(repo.idleCompactionTimers.has(seeded.documentId), true, 're-armed timer must remain while compact drains')
+      const heads = A.getHeads(handle.doc())
+      const shuttingDown = repo.shutdown()
+      const [event] = await dropped
+      assert.equal(event.documentId, seeded.documentId)
+      assert.equal(event.reason, 'shutdown')
+      releaseSnapshot()
+      await shuttingDown
+      repo.on('doc-metrics', metric => {
+        if (metric.type === 'doc-compacted') compactAfterShutdown += 1
+      })
+      await new Promise(resolve => setTimeout(resolve, idleMs + 50))
+      assert.equal(compactAfterShutdown, 0, 'no compaction may run after the store closes')
+      assert.equal(repo.idleCompactionTimers.size, 0)
+
+      const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+      try {
+        const found = await reader.find(seeded.url)
+        await reader.flush()
+        assert.deepEqual(A.getHeads(found.doc()), heads)
+        assert.ok(found.doc().edits.includes('re-arm while compact queued'))
+      } finally {
+        await reader.shutdown()
+      }
+    })
+  })
+
+  it('drops a pending idle compaction on shutdown and reopens the soft-due store', async () => {
+    const A = await import('@automerge/automerge')
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueStore(directory)
+      const idleMs = 500
+      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: idleMs })
+      const handle = await repo.find(seeded.url)
+      await repo.flush()
+      handle.change(doc => { doc.edits.push('arm pending idle') })
+      await repo.flush()
+      const before = await storedChunks(directory, seeded.documentId)
+      assert.ok(before.length > 1)
+      const heads = A.getHeads(handle.doc())
+      const dropped = once(repo.storageSubsystem, 'doc-compaction-dropped', { signal: AbortSignal.timeout(2000) })
+      await repo.shutdown()
+      const [event] = await dropped
+      assert.equal(event.documentId, seeded.documentId)
+      assert.equal(event.reason, 'shutdown')
+      assert.deepEqual(await storedChunks(directory, seeded.documentId), before, 'shutdown must not run the pending compaction')
+
+      const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+      try {
+        const found = await reader.find(seeded.url)
+        await reader.flush()
+        assert.deepEqual(A.getHeads(found.doc()), heads)
+        assert.deepEqual(await storedChunks(directory, seeded.documentId), before, 'a read-only reopen must not compact')
+      } finally {
+        await reader.shutdown()
+      }
+    })
+  })
+
+  it('compacts only saved heads: an edit unsaved when the idle timer fires waits for its own save to arm again', async () => {
+    const A = await import('@automerge/automerge')
+    const { createHash } = await import('node:crypto')
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueStore(directory)
+      const idleMs = 40
+      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: idleMs })
+      const storage = repo.storageSubsystem
+      const saveDoc = storage.saveDoc
+      try {
+        const handle = await repo.find(seeded.url)
+        await repo.flush()
+        handle.change(doc => { doc.edits.push('arm idle') })
+        await repo.flush()
+        assert.equal(repo.idleCompactionTimers.has(seeded.documentId), true)
+        const before = await storedChunks(directory, seeded.documentId)
+        const compacted = []
+        repo.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') compacted.push(metric) })
+        // Repo's own background save of the next edit does nothing, so the edit is unsaved when the timer fires.
+        storage.saveDoc = () => Promise.resolve()
+        handle.change(doc => { doc.edits.push('unsaved when the timer fires') })
+        const unsaved = A.getHeads(handle.doc())
+        await new Promise(resolve => setTimeout(resolve, idleMs * 3 + 50))
+        await repo.persistenceQueue
+        assert.equal(repo.idleCompactionTimers.has(seeded.documentId), false, 'the idle timer fired')
+        assert.deepEqual(compacted, [], 'the idle compaction wrote heads that no save had written')
+        assert.deepEqual(await storedChunks(directory, seeded.documentId), before)
+        storage.saveDoc = saveDoc
+        // The edit's own save writes it and arms the compaction again, which then snapshots the saved heads.
+        await repo.flush()
+        assert.equal(repo.idleCompactionTimers.has(seeded.documentId), true, 'the save did not arm again')
+        const deadline = Date.now() + idleMs + 5000
+        while (!compacted.length) {
+          assert.ok(Date.now() < deadline, 'the saved edit was never compacted')
+          await new Promise(resolve => setTimeout(resolve, 10))
+        }
+        await repo.persistenceQueue
+        assert.deepEqual(compacted.map(metric => metric.savedHeads), [unsaved])
+        const name = createHash('sha256').update(unsaved.join('')).digest('hex')
+        assert.deepEqual((await storedChunks(directory, seeded.documentId)).map(chunk => chunk.split(':')[0]), [`snapshot/${name}`])
+      } finally {
+        storage.saveDoc = saveDoc
+        await repo.shutdown()
+      }
+    })
+  })
+
+  it('writes nothing for an idle compaction still queued when shutdown begins, and reopens the store soft-due', async () => {
+    const A = await import('@automerge/automerge')
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueStore(directory)
+      const idleMs = 40
+      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: idleMs })
+      const handle = await repo.find(seeded.url)
+      await repo.flush()
+      handle.change(doc => { doc.edits.push('arm idle before shutdown') })
+      await repo.flush()
+      const before = await storedChunks(directory, seeded.documentId)
+      const heads = A.getHeads(handle.doc())
+      const compacted = []
+      repo.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') compacted.push(metric) })
+      // Hold the persistence queue, so the fired timer's compaction is still queued when shutdown begins.
+      let release
+      const held = repo.enqueue(() => new Promise(resolve => { release = resolve }))
+      await new Promise(resolve => setTimeout(resolve, idleMs * 3 + 50))
+      assert.equal(repo.idleCompactionTimers.has(seeded.documentId), false, 'the idle timer fired and queued its compaction')
+      const shuttingDown = repo.shutdown()
+      release()
+      await held
+      await shuttingDown
+      assert.deepEqual(compacted, [], 'a compaction queued before shutdown wrote a snapshot while the store closed')
+      assert.deepEqual(await storedChunks(directory, seeded.documentId), before)
+
+      const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: 600_000 })
+      try {
+        const found = await reader.find(seeded.url)
+        await reader.flush()
+        assert.deepEqual(A.getHeads(found.doc()), heads)
+        assert.deepEqual(await storedChunks(directory, seeded.documentId), before)
+        assert.equal(reader.compactWhenIdle(seeded.documentId), true, 'the reopened store is no longer soft-due')
+      } finally {
+        await reader.shutdown()
+      }
+    })
+  })
+
+  it('recovers through the journal when idle compaction is interrupted during cleanup', async () => {
+    const A = await import('@automerge/automerge')
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueStore(directory)
+      const idleMs = 30
+      const storage = new NodeFSStorageAdapter(directory)
+      const remove = storage.remove.bind(storage)
+      let removed = 0
+      storage.remove = async key => {
+        // Fail only while replacing a snapshot so soft-due packing cleanup is undisturbed.
+        if (key[1] === 'snapshot' && removed++ === 0) {
+          throw Object.assign(new Error('injected idle compaction cleanup failure'), { code: 'EIO' })
+        }
+        return remove(key)
+      }
+      const repo = new DurableRepo({ storage, compactionIdleMs: idleMs })
+      let expectedHeads
+      let expectedCount
+      try {
+        const found = await repo.find(seeded.url)
+        await repo.flush()
+        found.change(doc => { doc.edits.push('arm idle crash') })
+        const cleanupFailed = once(repo, 'storage-cleanup-error', { signal: AbortSignal.timeout(idleMs + 2000) })
+        await repo.flush()
+        expectedHeads = A.getHeads(found.doc())
+        expectedCount = found.doc().edits.length
+        // Wait specifically for idle compaction; the arming flush already emitted doc-saved.
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('timed out waiting for idle compaction')), idleMs + 2000)
+          const onMetric = metric => {
+            if (metric.type !== 'doc-compacted') return
+            clearTimeout(timer)
+            repo.off('doc-metrics', onMetric)
+            resolve(metric)
+          }
+          repo.on('doc-metrics', onMetric)
+        })
+        // Cleanup failure is reported on the repo; the published snapshot and journal remain.
+        const [cleanupError] = await cleanupFailed
+        assert.equal(cleanupError.error.code, 'EIO')
+        assert.ok(await new NodeFSStorageAdapter(directory).load([seeded.documentId, 'incremental-compaction']))
+        assert.ok((await storedChunks(directory, seeded.documentId)).some(chunk => chunk.startsWith('snapshot/')))
+      } finally {
+        await repo.shutdown()
+      }
+
+      const recovered = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+      try {
+        const found = await recovered.find(seeded.url)
+        await recovered.flush()
+        assert.equal(found.doc().edits.length, expectedCount)
+        assert.deepEqual(A.getHeads(found.doc()), expectedHeads)
+        assert.deepEqual(recovered.persistedHeads.get(seeded.documentId), expectedHeads)
+        assert.equal(await new NodeFSStorageAdapter(directory).load([seeded.documentId, 'incremental-compaction']), undefined)
+      } finally {
+        await recovered.shutdown()
+      }
+    })
+  })
+
+  it('does not snapshot a document again at the heads its snapshot already covers', async () => {
+    await withStorage(async directory => {
+      const writer = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+      const handle = writer.create({ count: 0 })
+      try {
+        await writer.flush()
+        const [snapshot, ...rest] = await storedChunks(directory, handle.documentId)
+        assert.deepEqual(rest, [])
+        assert.ok(Number(snapshot.split(':')[1]) < 1024)
+        const file = new NodeFSStorageAdapter(directory).getFilePath([handle.documentId, 'snapshot', snapshot.split('/')[1].split(':')[0]])
+        const { ino } = await fs.stat(file)
+        const seen = []
+        writer.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') seen.push(metric) })
+        await writer.enqueue(() => writer.compactDocument(handle.documentId))
+        assert.deepEqual(seen, [], 'a snapshot under 1 KiB with nothing loose was written again')
+        assert.equal((await fs.stat(file)).ino, ino)
+        // The entry still counts that one snapshot once: the next edit of a tiny document snapshots inline.
+        handle.change(doc => { doc.count++ })
+        await writer.flush()
+        assert.deepEqual((await storedChunks(directory, handle.documentId)).map(chunk => chunk.split('/')[0]), ['snapshot'])
+      } finally { await writer.shutdown() }
+    })
+  })
+
+  it('exports the idle and backstop policy constants used by the soft-due path', () => {
+    assert.equal(SNAPSHOT_INCREMENTAL_RATIO, 0.25)
+    assert.equal(SNAPSHOT_BACKSTOP_RATIO, 1)
+    assert.equal(COMPACTION_IDLE_MS, 2000)
   })
 })
 
@@ -746,5 +1325,415 @@ it('does not start a board whose stored chunk is damaged, leaves its stored docu
       assert.equal(Object.keys(restored.getDoc().tasks).length, 12)
       assert.equal(restored.status().savedLocally, true)
     } finally { await restored.close() }
+  })
+})
+
+it('does not start a signed board whose signature document has a damaged chunk, and starts it once the chunk is restored', { timeout: 30000 }, async () => {
+  const { openRuntime, SOFT_DUE_ACTORS } = await import('../support/soft-due-board.js')
+  await withStorage(async directory => {
+    const runtime = await openRuntime(directory, { signed: true }).init()
+    let signaturesId
+    try {
+      for (let index = 0; index < 3; index++) {
+        await runtime.execute({ operationId: `signed-${index}`, actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: `Task ${index}` } })
+      }
+      signaturesId = runtime.workspace.signatures.documentId
+    } finally { await runtime.close() }
+    const adapter = new NodeFSStorageAdapter(join(directory, 'repo'))
+    const chunks = [...await adapter.loadRange([signaturesId, 'snapshot']), ...await adapter.loadRange([signaturesId, 'incremental'])]
+    const file = adapter.getFilePath(chunks.at(-1).key)
+    const intact = await fs.readFile(file)
+    const damaged = Buffer.from(intact)
+    damaged[damaged.length - 3] ^= 0xff
+    await fs.writeFile(file, damaged)
+    const before = await fileHashes(join(directory, 'repo'))
+
+    await assert.rejects(openRuntime(directory, { signed: true }).init(), error => {
+      assert.equal(error.code, 'DAMAGED_STORAGE')
+      assert.match(error.message, new RegExp(`^Stored document ${signaturesId} failed validation and was not opened`))
+      return true
+    })
+    assert.deepEqual(await fileHashes(join(directory, 'repo')), before)
+
+    // The failed open released the directory's lease: the same directory opens once the chunk is restored.
+    await fs.writeFile(file, intact)
+    const restored = await openRuntime(directory, { signed: true }).init()
+    try {
+      assert.equal(Object.keys(restored.getDoc().tasks).length, 3)
+      assert.equal(restored.status().savedLocally, true)
+    } finally { await restored.close() }
+  })
+})
+
+it('gives the board and its signature document one shared deadline, so a slow board decode does not use up the second\'s', { timeout: 30000 }, async () => {
+  const { openRuntime, SOFT_DUE_ACTORS } = await import('../support/soft-due-board.js')
+  await withStorage(async directory => {
+    const runtime = await openRuntime(directory, { signed: true }).init()
+    let boardId
+    try {
+      await runtime.execute({ operationId: 'deadline', actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: 'Deadline' } })
+      boardId = runtime.workspace.handle.documentId
+    } finally { await runtime.close() }
+    // Time runs twenty times faster for the open's deadlines: 8 seconds is 400 ms, 16 seconds 800 ms. The board's
+    // load blocks the thread for 600 ms, as a large board's synchronous decode does, before its disk read even starts.
+    const timeout = AbortSignal.timeout
+    const loadRange = NodeFSStorageAdapter.prototype.loadRange
+    let blocked = false
+    AbortSignal.timeout = ms => timeout.call(AbortSignal, ms / 20)
+    NodeFSStorageAdapter.prototype.loadRange = function (prefix) {
+      if (prefix[0] === boardId && !blocked) {
+        blocked = true
+        const until = performance.now() + 600
+        while (performance.now() < until) { /* a synchronous decode */ }
+      }
+      return loadRange.call(this, prefix)
+    }
+    const reopened = openRuntime(directory, { signed: true })
+    try {
+      await reopened.init()
+      assert.equal(blocked, true)
+      assert.equal(Object.keys(reopened.getDoc().tasks).length, 1)
+    } finally {
+      AbortSignal.timeout = timeout
+      NodeFSStorageAdapter.prototype.loadRange = loadRange
+      await reopened.close()
+    }
+  })
+})
+
+describe('idle compaction of a store opened soft-due', () => {
+  const idleMs = 40
+  const settle = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const support = () => import('../support/soft-due-board.js')
+  /** Every doc-compacted event the runtime's repo reports, from now on. */
+  const compactions = repo => {
+    const seen = []
+    repo.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') seen.push(metric) })
+    return seen
+  }
+  async function untilCompacted(runtime, seen, documentId) {
+    const deadline = Date.now() + 10_000
+    while (!seen.some(metric => metric.documentId === documentId)) {
+      assert.ok(Date.now() < deadline, 'the opened store was never compacted')
+      await settle(10)
+    }
+    // doc-compacted is emitted before publication finishes; the queue barrier covers the rest.
+    await runtime.repo.persistenceQueue
+  }
+  /** The first background pass, after which the runtime arms what is worth compacting. */
+  const firstPass = runtime => Promise.resolve(runtime.attribution?.firstPass ?? runtime.changeLogPass)
+  /** The first background pass, then two idle windows: an armed compaction has fired and drained by then. */
+  async function pastIdle(runtime) {
+    await firstPass(runtime)
+    await settle(idleMs * 2 + 100)
+    await runtime.repo.persistenceQueue
+  }
+
+  for (const signed of [false, true]) {
+    it(`compacts a soft-due board opened without an edit once idle${signed ? ', after the first signature check' : ''}, and reopens it unchanged`, { timeout: 30000 }, async () => {
+      const A = await import('@automerge/automerge')
+      const { createHash } = await import('node:crypto')
+      const { openRuntime, seedSoftDueBoard, storedChunks } = await support()
+      await withStorage(async directory => {
+        const seeded = await seedSoftDueBoard(directory, { signed })
+        const others = await Promise.all(seeded.documents.filter(id => id !== seeded.boardId).map(id => storedChunks(directory, id)))
+        const runtime = openRuntime(directory, { signed, compactionIdleMs: idleMs })
+        let firstPassAt = null
+        try {
+          await runtime.init()
+          const seen = compactions(runtime.repo)
+          void firstPass(runtime).then(() => { firstPassAt = performance.now() })
+          await untilCompacted(runtime, seen, seeded.boardId)
+          assert.ok(firstPassAt !== null, 'compaction was armed before the first background pass settled')
+          assert.deepEqual(seen.map(metric => metric.documentId), [seeded.boardId], 'only the soft-due board is compacted')
+          assert.deepEqual(seen[0].savedHeads, seeded.heads)
+          const chunks = await storedChunks(directory, seeded.boardId)
+          assert.deepEqual(chunks.map(chunk => chunk.split(':')[0]), [`snapshot/${createHash('sha256').update(seeded.heads.join('')).digest('hex')}`])
+          assert.deepEqual(A.getHeads(runtime.workspace.handle.doc()), seeded.heads)
+          assert.equal(runtime.status().savedLocally, true)
+          // The signature document is a lone snapshot: nothing to fold in, so it is left as it was.
+          assert.deepEqual(await Promise.all(seeded.documents.filter(id => id !== seeded.boardId).map(id => storedChunks(directory, id))), others)
+          assert.equal(await new NodeFSStorageAdapter(join(directory, 'repo')).load([seeded.boardId, 'incremental-compaction']), undefined)
+        } finally { await runtime.close() }
+
+        const reopened = await openRuntime(directory, { signed }).init()
+        try {
+          assert.deepEqual(A.getHeads(reopened.workspace.handle.doc()), seeded.heads)
+          assert.equal(Object.keys(reopened.getDoc().tasks).length, seeded.tasks)
+        } finally { await reopened.close() }
+      })
+    })
+  }
+
+  it('does not rewrite the compacted store on a second open', { timeout: 30000 }, async () => {
+    const { openRuntime, seedSoftDueBoard } = await support()
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueBoard(directory)
+      const first = openRuntime(directory, { compactionIdleMs: idleMs })
+      try {
+        await first.init()
+        await untilCompacted(first, compactions(first.repo), seeded.boardId)
+      } finally { await first.close() }
+      const before = await fileHashes(join(directory, 'repo'))
+      const second = openRuntime(directory, { compactionIdleMs: idleMs })
+      try {
+        await second.init()
+        const seen = compactions(second.repo)
+        await pastIdle(second)
+        assert.equal(second.repo.idleCompactionTimers.size, 0)
+        assert.deepEqual(seen, [])
+      } finally { await second.close() }
+      assert.deepEqual(await fileHashes(join(directory, 'repo')), before)
+    })
+  })
+
+  for (const shape of ['tiny', 'not-due']) {
+    it(`leaves a ${shape === 'tiny' ? 'board stored as one snapshot under 1 KiB' : 'board below the soft-due ratio'} byte-identical when opened read-only`, { timeout: 30000 }, async () => {
+      const { openRuntime, seedSoftDueBoard, storedChunks } = await support()
+      await withStorage(async directory => {
+        let boardId
+        if (shape === 'tiny') {
+          const fresh = await openRuntime(directory).init()
+          try { boardId = fresh.workspace.handle.documentId } finally { await fresh.close() }
+          const [snapshot, ...rest] = await storedChunks(directory, boardId)
+          assert.deepEqual(rest, [])
+          assert.ok(Number(snapshot.split(':')[1]) < 1024, 'the fixture must be under the 1 KiB snapshot floor')
+        } else {
+          ({ boardId } = await seedSoftDueBoard(directory, { due: false }))
+          assert.ok((await storedChunks(directory, boardId)).some(chunk => chunk.startsWith('incremental/')))
+        }
+        const before = await fileHashes(join(directory, 'repo'))
+        const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
+        try {
+          await runtime.init()
+          const seen = compactions(runtime.repo)
+          await firstPass(runtime)
+          assert.equal(runtime.repo.idleCompactionTimers.size, 0, 'nothing worth compacting was armed')
+          await pastIdle(runtime)
+          assert.deepEqual(seen, [])
+        } finally { await runtime.close() }
+        assert.deepEqual(await fileHashes(join(directory, 'repo')), before)
+      })
+    })
+  }
+
+  it('recovers a store whose open-time compaction stopped during cleanup', { timeout: 30000 }, async () => {
+    const A = await import('@automerge/automerge')
+    const { openRuntime, seedSoftDueBoard, storedChunks } = await support()
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueBoard(directory)
+      const image = await fs.mkdtemp(join(tmpdir(), 'pardner-crash-image-'))
+      // The first removal of a replaced chunk stops: the journal, the new snapshot and every old chunk are on disk.
+      const remove = NodeFSStorageAdapter.prototype.remove
+      let reached, release
+      const stopped = new Promise(resolve => { reached = resolve })
+      const gate = new Promise(resolve => { release = resolve })
+      NodeFSStorageAdapter.prototype.remove = async function (key) {
+        if (key[0] === seeded.boardId && ['snapshot', 'incremental'].includes(key[1])) {
+          NodeFSStorageAdapter.prototype.remove = remove
+          reached()
+          await gate
+        }
+        return remove.call(this, key)
+      }
+      const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
+      try {
+        await runtime.init()
+        await Promise.race([stopped, settle(10_000).then(() => { throw new Error('the opened store was never compacted') })])
+        // The disk as a crash at this moment leaves it, without this process's storage lock.
+        await fs.cp(directory, image, { recursive: true, filter: source => !source.includes(STORAGE_LOCK_PREFIX) })
+      } finally {
+        NodeFSStorageAdapter.prototype.remove = remove
+        release()
+        await runtime.close()
+      }
+      const crashed = await storedChunks(image, seeded.boardId)
+      assert.ok(crashed.length === seeded.chunks.length + 1 && seeded.chunks.every(chunk => crashed.includes(chunk)), 'both chunk sets are on disk')
+      assert.ok(await new NodeFSStorageAdapter(join(image, 'repo')).load([seeded.boardId, 'incremental-compaction']), 'the journal is on disk')
+
+      const recovered = openRuntime(image, { compactionIdleMs: idleMs })
+      try {
+        await recovered.init()
+        const seen = compactions(recovered.repo)
+        assert.deepEqual(A.getHeads(recovered.workspace.handle.doc()), seeded.heads)
+        assert.equal(Object.keys(recovered.getDoc().tasks).length, seeded.tasks)
+        await pastIdle(recovered)
+        assert.deepEqual(seen, [], 'the published snapshot already covers the heads')
+        assert.deepEqual((await storedChunks(image, seeded.boardId)).map(chunk => chunk.split('/')[0]), ['snapshot'])
+        assert.equal(await new NodeFSStorageAdapter(join(image, 'repo')).load([seeded.boardId, 'incremental-compaction']), undefined)
+      } finally {
+        await recovered.close()
+        await fs.rm(image, { recursive: true, force: true })
+      }
+    })
+  })
+
+  it('does not compact at open while a compaction journal cannot be read', { timeout: 30000 }, async () => {
+    const { openRuntime, seedSoftDueBoard } = await support()
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueBoard(directory)
+      const before = await fileHashes(join(directory, 'repo'))
+      const load = NodeFSStorageAdapter.prototype.load
+      NodeFSStorageAdapter.prototype.load = async function (key) {
+        if (key[1] === 'incremental-compaction') throw Object.assign(new Error('injected journal read failure'), { code: 'EIO' })
+        return load.call(this, key)
+      }
+      const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
+      try {
+        await runtime.init()
+        const seen = compactions(runtime.repo)
+        await firstPass(runtime)
+        assert.equal(runtime.repo.idleCompactionTimers.has(seeded.boardId), false, 'armed while the journal is unread')
+        await pastIdle(runtime)
+        assert.deepEqual(seen, [])
+      } finally {
+        NodeFSStorageAdapter.prototype.load = load
+        await runtime.close()
+      }
+      assert.deepEqual(await fileHashes(join(directory, 'repo')), before)
+    })
+  })
+
+  it('reports a failed idle compaction of a read-only session on its own, with no storage error, and compacts when armed again', { timeout: 30000 }, async () => {
+    const A = await import('@automerge/automerge')
+    const { openRuntime, seedSoftDueBoard, storedChunks } = await support()
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueBoard(directory)
+      const save = NodeFSStorageAdapter.prototype.save
+      let snapshotWrites = 0
+      NodeFSStorageAdapter.prototype.save = async function (key, data) {
+        if (key[0] === seeded.boardId && key[1] === 'snapshot' && snapshotWrites++ === 0) {
+          throw Object.assign(new Error('injected snapshot write failure'), { code: 'EIO' })
+        }
+        return save.call(this, key, data)
+      }
+      const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
+      try {
+        await runtime.init()
+        const failed = once(runtime.repo, 'storage-compaction-error', { signal: AbortSignal.timeout(10_000) })
+        const storageErrors = []
+        runtime.repo.on('storage-error', error => storageErrors.push(error))
+        const [event] = await failed
+        assert.equal(event.documentId, seeded.boardId)
+        assert.equal(event.error.code, 'EIO')
+        await runtime.repo.persistenceQueue
+        assert.deepEqual(storageErrors, [])
+        assert.equal(runtime.repo.storageError, null)
+        // Agents and export read these: nothing saved is at risk, so neither is blocked.
+        assert.equal(runtime.status().storageError, null)
+        assert.equal(runtime.status().savedLocally, true)
+        assert.deepEqual(await storedChunks(directory, seeded.boardId), seeded.chunks)
+        assert.deepEqual(runtime.repo.persistedHeads.get(seeded.boardId), seeded.heads)
+        assert.deepEqual(A.getHeads(runtime.workspace.handle.doc()), seeded.heads)
+
+        const seen = compactions(runtime.repo)
+        runtime.compactOpenedDocuments()
+        await untilCompacted(runtime, seen, seeded.boardId)
+        assert.equal(snapshotWrites, 2)
+        assert.deepEqual((await storedChunks(directory, seeded.boardId)).map(chunk => chunk.split('/')[0]), ['snapshot'])
+        assert.equal(runtime.status().storageError, null)
+      } finally {
+        NodeFSStorageAdapter.prototype.save = save
+        await runtime.close()
+      }
+    })
+  })
+
+  it('compacts once, at the edited heads, when an edit lands in the idle window armed at open', { timeout: 30000 }, async () => {
+    const A = await import('@automerge/automerge')
+    const { createHash } = await import('node:crypto')
+    const { openRuntime, seedSoftDueBoard, storedChunks } = await support()
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueBoard(directory)
+      const windowMs = 400
+      const runtime = openRuntime(directory, { compactionIdleMs: windowMs })
+      try {
+        await runtime.init()
+        const seen = compactions(runtime.repo)
+        const persisted = []
+        runtime.repo.on('document-persisted', event => { if (event.documentId === seeded.boardId) persisted.push(event.heads) })
+        await firstPass(runtime)
+        const armed = runtime.repo.idleCompactionTimers.get(seeded.boardId)
+        assert.ok(armed !== undefined, 'the soft-due store was armed at open')
+        const receipt = await runtime.execute({ operationId: 'inside-window', actorId: 'writer', type: 'task.create', payload: { title: 'Inside the idle window' } })
+        assert.equal(receipt.savedLocally, true)
+        assert.deepEqual(persisted, [receipt.heads])
+        const rearmed = runtime.repo.idleCompactionTimers.get(seeded.boardId)
+        assert.ok(rearmed !== undefined && rearmed !== armed, 'the edit re-arms the same timer')
+        await untilCompacted(runtime, seen, seeded.boardId)
+        await settle(windowMs + 100)
+        await runtime.repo.persistenceQueue
+        assert.equal(seen.length, 1)
+        assert.deepEqual(seen[0].savedHeads, receipt.heads)
+        assert.deepEqual(runtime.repo.persistedHeads.get(seeded.boardId), receipt.heads)
+        assert.deepEqual(A.getHeads(runtime.workspace.handle.doc()), receipt.heads)
+        assert.deepEqual((await storedChunks(directory, seeded.boardId)).map(chunk => chunk.split(':')[0]),
+          [`snapshot/${createHash('sha256').update(receipt.heads.join('')).digest('hex')}`])
+      } finally { await runtime.close() }
+    })
+  })
+
+  it('settles the first change-log pass, and arms, when a local change completes the log while a background slice is pending', { timeout: 30000 }, async () => {
+    const { ChangeLog } = await import('../lib/change-log.js')
+    const { openRuntime, SOFT_DUE_ACTORS } = await support()
+    await withStorage(async directory => {
+      // More operations than one slice derives (about a hundred a task), so the open leaves the log to background slices.
+      const seed = await openRuntime(directory).init()
+      try {
+        for (let index = 0; index < 30; index++) {
+          await seed.execute({ operationId: `seed-${index}`, actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: `Task ${index}` } })
+        }
+      } finally { await seed.close() }
+      // Background slices derive one change each and then hold the last one, as a slice still pending would.
+      const slice = ChangeLog.prototype.slice
+      ChangeLog.prototype.slice = function (options = {}) {
+        if (options.ms === Infinity) return slice.call(this, options)
+        return this.remaining > 1 ? slice.call(this, { ...options, ops: 0 }) : 0
+      }
+      const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
+      try {
+        await runtime.init()
+        const log = runtime.changeLog
+        const deadline = Date.now() + 10_000
+        while (log.remaining > 1) {
+          assert.ok(Date.now() < deadline, 'the background slices did not reach the last change')
+          await settle(5)
+        }
+        assert.equal(log.complete, false, 'the open derived every change inline')
+        assert.ok(runtime.changeLogTimer, 'a background slice is pending')
+        assert.ok(log.pendingOps <= log.opsPerSlice)
+        let armed = 0
+        const compact = runtime.compactOpenedDocuments.bind(runtime)
+        runtime.compactOpenedDocuments = () => { armed++; return compact() }
+        // This change and the held one fit in one slice, so the change derives both inline and completes the log.
+        await runtime.execute({ operationId: 'inline', actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: 'Inline' } })
+        assert.equal(log.complete, true)
+        await Promise.race([runtime.changeLogPass, settle(5000).then(() => { throw new Error('the first change-log pass never settled') })])
+        await settle(0)
+        assert.equal(armed, 1, 'the open-time arming did not run')
+      } finally {
+        ChangeLog.prototype.slice = slice
+        await runtime.close()
+      }
+    })
+  })
+
+  it('arms nothing when a soft-due board with a damaged chunk refuses to open', { timeout: 30000 }, async () => {
+    const { openRuntime, seedSoftDueBoard } = await support()
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueBoard(directory)
+      const adapter = new NodeFSStorageAdapter(join(directory, 'repo'))
+      const [first] = await adapter.loadRange([seeded.boardId, 'incremental'])
+      const file = adapter.getFilePath(first.key)
+      const damaged = Buffer.from(await fs.readFile(file))
+      damaged[damaged.length - 3] ^= 0xff
+      await fs.writeFile(file, damaged)
+      const before = await fileHashes(join(directory, 'repo'))
+      const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
+      await assert.rejects(runtime.init(), /failed validation and was not opened/)
+      assert.equal(runtime.repo.idleCompactionTimers.size, 0)
+      await settle(idleMs * 2 + 100)
+      assert.deepEqual(await fileHashes(join(directory, 'repo')), before)
+    })
   })
 })
