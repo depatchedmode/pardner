@@ -113,7 +113,7 @@ async function buildFixture(root, size) {
 async function openWorker({ directory, mode, project, checkout, upstream, prepass }) {
   const lib = name => import(pathToFileURL(join(checkout, 'lib', name)).href)
   const { WorkspaceRuntime } = await lib('workspace-runtime.js')
-  const { DurableRepo } = await lib('durable-repo.js')
+  const { DurableRepo, SNAPSHOT_INCREMENTAL_RATIO } = await lib('durable-repo.js')
   const { NodeFSStorageAdapter } = await lib('nodefs-storage-adapter.js')
   const { ChangeAttribution } = await lib('attribution.js')
   const { ChangeLog } = await lib('change-log.js')
@@ -225,15 +225,28 @@ async function openWorker({ directory, mode, project, checkout, upstream, prepas
     const peakRssSettled = rss()
 
     if (prepass) {
-      // The runtime arms an open-time compaction once the background pass above settles; it fires after the idle delay.
+      // The runtime arms the compaction of each opened document worth compacting once its first background pass
+      // settles (it did so first: it awaited the same promise during init), and each fires after the idle delay.
       stage = 'compaction'
       const compactionAt = performance.now()
-      await delay(50)
-      while (runtime.repo.idleCompactionTimers?.size) {
-        if (performance.now() - compactionAt > 120000) throw new Error('the open-time compaction did not run in two minutes')
+      await (runtime.attribution?.firstPass ?? runtime.changeLogPass)
+      const armed = [...(runtime.repo.idleCompactionTimers?.keys() ?? [])].map(documentName)
+      const compacted = name => compactions.some(compaction => compaction.document === name)
+      while (!armed.every(compacted)) {
+        if (performance.now() - compactionAt > 120000) throw new Error(`the open-time compaction of the ${armed.filter(name => !compacted(name)).join(' and ')} document did not run in two minutes`)
         await delay(10)
       }
       await runtime.repo.persistenceQueue
+      // A checkout that compacts at open must have compacted a document it read soft-due, or the timed open that
+      // follows measures the same store again.
+      const softDue = name => {
+        const { snapshotBytes, incrementalBytes } = stored[name]
+        return incrementalBytes > 0 && (snapshotBytes < 1024 || incrementalBytes >= snapshotBytes * SNAPSHOT_INCREMENTAL_RATIO)
+      }
+      const missed = runtime.repo.compactWhenIdle && SNAPSHOT_INCREMENTAL_RATIO ? Object.keys(stored).filter(name => softDue(name) && !compacted(name)) : []
+      if (missed.length) {
+        throw new Error(`the ${missed.join(' and ')} document opened soft-due (${missed.map(name => JSON.stringify(stored[name])).join(', ')}) but was not compacted`)
+      }
       const compactionWaitMs = performance.now() - compactionAt
       const peakRssCompacted = rss()
       const closeAt = performance.now()
