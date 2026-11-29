@@ -1521,6 +1521,51 @@ describe('idle compaction of a store opened soft-due', () => {
     })
   })
 
+  it('reports a failed idle compaction of a read-only session on its own, with no storage error, and compacts when armed again', { timeout: 30000 }, async () => {
+    const A = await import('@automerge/automerge')
+    const { openRuntime, seedSoftDueBoard, storedChunks } = await support()
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueBoard(directory)
+      const save = NodeFSStorageAdapter.prototype.save
+      let snapshotWrites = 0
+      NodeFSStorageAdapter.prototype.save = async function (key, data) {
+        if (key[0] === seeded.boardId && key[1] === 'snapshot' && snapshotWrites++ === 0) {
+          throw Object.assign(new Error('injected snapshot write failure'), { code: 'EIO' })
+        }
+        return save.call(this, key, data)
+      }
+      const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
+      try {
+        await runtime.init()
+        const failed = once(runtime.repo, 'storage-compaction-error', { signal: AbortSignal.timeout(10_000) })
+        const storageErrors = []
+        runtime.repo.on('storage-error', error => storageErrors.push(error))
+        const [event] = await failed
+        assert.equal(event.documentId, seeded.boardId)
+        assert.equal(event.error.code, 'EIO')
+        await runtime.repo.persistenceQueue
+        assert.deepEqual(storageErrors, [])
+        assert.equal(runtime.repo.storageError, null)
+        // Agents and export read these: nothing saved is at risk, so neither is blocked.
+        assert.equal(runtime.status().storageError, null)
+        assert.equal(runtime.status().savedLocally, true)
+        assert.deepEqual(await storedChunks(directory, seeded.boardId), seeded.chunks)
+        assert.deepEqual(runtime.repo.persistedHeads.get(seeded.boardId), seeded.heads)
+        assert.deepEqual(A.getHeads(runtime.workspace.handle.doc()), seeded.heads)
+
+        const seen = compactions(runtime.repo)
+        runtime.compactOpenedDocuments()
+        await untilCompacted(runtime, seen, seeded.boardId)
+        assert.equal(snapshotWrites, 2)
+        assert.deepEqual((await storedChunks(directory, seeded.boardId)).map(chunk => chunk.split('/')[0]), ['snapshot'])
+        assert.equal(runtime.status().storageError, null)
+      } finally {
+        NodeFSStorageAdapter.prototype.save = save
+        await runtime.close()
+      }
+    })
+  })
+
   it('compacts once, at the edited heads, when an edit lands in the idle window armed at open', { timeout: 30000 }, async () => {
     const A = await import('@automerge/automerge')
     const { createHash } = await import('node:crypto')
