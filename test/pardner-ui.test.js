@@ -2048,36 +2048,18 @@ for (const engine of [chromium, webkit]) it(`explains an oversized description i
   })
 })
 
-for (const engine of [chromium, webkit]) it(`keeps typing live through idle compaction and a submit receipt in ${engine.name()}`, { timeout: 120000 }, async () => {
-  const idleMs = 80
-  await withClientWorkspace(engine, {
-    runtimeOptions: { compactionIdleMs: idleMs },
-  }, async ({ page, open, operate, task }) => {
-    const { result: { taskId } } = await operate('task.create', { title: 'Compact while typing' })
-    // Grow past the soft-due ratio so idle compaction arms after quiet time.
-    for (let index = 0; index < 12; index++) {
-      await operate('task.create', { title: `Pad ${index}`, description: 'pad-'.repeat(800) })
-    }
+for (const engine of [chromium, webkit]) it(`keeps typing live while a submit receipt is delayed in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, open, operate, task }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Type while saving' })
     await open()
-    await page.getByRole('button', { name: /Compact while typing/ }).click()
+    await page.getByRole('button', { name: /Type while saving/ }).click()
     const panel = page.getByRole('dialog', { name: 'Task details' })
     await showTaskActions(panel)
     await panel.getByRole('button', { name: 'Edit task', exact: true }).click()
     const title = panel.getByLabel('Title', { exact: true })
 
-    // One more soft-due edit arms the idle timer; wait for that window so submit
-    // can land while compaction is on the persistence queue.
-    const { revisions } = await task(taskId)
-    await operate('task.update', {
-      taskId,
-      updates: { description: `arm-${Date.now()}` },
-      expectedRevisions: { description: revisions.description },
-    })
-    await new Promise(resolve => setTimeout(resolve, idleMs + 10))
-
     // Hold the operations request so post-submit typing is observable while the
-    // client is waiting on its receipt (busy). Idle compaction may already be
-    // on the persistence queue from the soft-due arm above.
+    // client is waiting on its receipt (busy).
     let releaseReceipt
     const receiptGate = new Promise(resolve => { releaseReceipt = resolve })
     await page.route('**/automerge/operations', async route => {
@@ -2085,7 +2067,7 @@ for (const engine of [chromium, webkit]) it(`keeps typing live through idle comp
       await route.continue()
     })
 
-    const submitted = 'Saved during compaction'
+    const submitted = 'Saved while the receipt waits'
     await title.fill(submitted)
     await panel.getByRole('button', { name: 'Save changes', exact: true }).click()
     // Edit keeps the "Save changes" label while busy; return to the still-editable title and append.

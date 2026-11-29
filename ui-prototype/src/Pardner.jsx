@@ -1250,8 +1250,8 @@ function TaskForm({
   const set = (field, value) => update({ fields: { ...fields, [field]: value } })
   const setTags = (value) => update({ tags: value })
   // Per control, not <fieldset disabled>: Retry inside the form must stay enabled.
-  // Create (controlled) locks while busy or a pending saved request; edit stays editable so
-  // keystrokes after submit are not dropped while a compaction-delayed receipt is in flight.
+  // Create (controlled) locks while busy or a request is pending; edit stays editable so
+  // keystrokes typed after submit are kept while its receipt is delayed.
   const locked = controlled && (busy || pending)
   const [titleBlank, setTitleBlank] = useState(false)
   const noActor = !editing && !actors[actor]
