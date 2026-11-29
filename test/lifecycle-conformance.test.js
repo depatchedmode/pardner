@@ -334,3 +334,32 @@ it('arms idle compaction at open through the save timer once the first backgroun
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it('drops background storage work requested after the store closed, so nothing is written without the lease', { timeout: 15000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-late-background-'))
+  const directory = join(root, 'hub')
+  const runtime = hubRuntime(directory)
+  try {
+    await runtime.init()
+    const { documentId } = runtime.workspace.handle
+    await runtime.close()
+    const storage = instrumentStorage(runtime)
+    // A change made once the store closed, and the background save Repo asks for, as a late write-back or a
+    // sync-state timer would; the explicit request stands in for Repo's throttled one.
+    runtime.workspace.handle.change(doc => { doc.name = 'Changed after close' })
+    await runtime.repo.storageSubsystem.saveDoc(documentId)
+    await delay(300)
+    await runtime.repo.persistenceQueue
+    assert.deepEqual(storage.writes, [], 'a background save ran after the store closed')
+    const reopened = hubRuntime(directory)
+    try {
+      await reopened.init()
+      assert.notEqual(reopened.workspace.handle.doc().name, 'Changed after close')
+    } finally {
+      await reopened.close()
+    }
+  } finally {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})

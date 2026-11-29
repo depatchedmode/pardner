@@ -32,6 +32,7 @@ const root = resolve(here, '..', '..')
 const SERVER = 'automerge-sync-server.js'
 const RUNTIME = 'lib/workspace-runtime.js'
 const WORKSPACE = 'lib/workspace.js'
+const REPO = 'lib/durable-repo.js'
 const CONFORMANCE = 'test/lifecycle-conformance.test.js'
 const RUNTIME_TESTS = 'test/workspace-runtime.test.js'
 
@@ -165,32 +166,15 @@ export const MUTATIONS = [
     check: { file: RUNTIME_TESTS, pattern: 'keep-alive socket that goes idle after stop' },
   },
   {
-    name: 'idle-compact-after-close', property: 'IdleCompactSettledOnShutdown', file: 'lib/durable-repo.js',
-    description: 'shutdown leaves a pending idle compaction armed instead of dropping it',
-    find: `    for (const documentId of [...this.idleCompactionTimers.keys()]) {
-      this.clearIdleCompaction(documentId, 'shutdown')
-    }
-    this.closing = true
-`,
-    replace: `    this.closing = true
-`,
-    check: { file: 'test/storage-durability.test.js', pattern: 'drops a pending idle compaction on shutdown' },
-  },
-  {
-    name: 'open-arm-outside-timer-map', property: 'IdleCompactSettledOnShutdown', file: 'lib/durable-repo.js',
-    description: 'compactWhenIdle sets its own timer instead of arming the idle-compaction timer map',
-    find: `      if (!sameHeads(entry.heads, heads) || !worthCompacting(entry, doc, heads)) return false
-      scheduleIdleCompaction(documentId)
-`,
-    replace: `      if (!sameHeads(entry.heads, heads) || !worthCompacting(entry, doc, heads)) return false
-      setTimeout(() => this.background(() => this.compactDocument(documentId)), this.compactionIdleMs).unref?.()
-`,
-    check: { file: CONFORMANCE, pattern: 'arms idle compaction at open through the save timer' },
+    name: 'background-after-close', property: 'StorageAvailableWhileAdmitted', file: REPO,
+    description: 'background() no longer drops work requested once the store is closing',
+    find: '    if (this.closing) return Promise.resolve()\n',
+    replace: '',
+    check: { file: CONFORMANCE, pattern: 'drops background storage work requested after the store closed' },
   },
 ]
 
-const STORAGE_TESTS = 'test/storage-durability.test.js'
-const COPIED = [SERVER, 'lib', 'shared', 'support', 'package.json', 'formal', CONFORMANCE, RUNTIME_TESTS, STORAGE_TESTS]
+const COPIED = [SERVER, 'lib', 'shared', 'support', 'package.json', 'formal', CONFORMANCE, RUNTIME_TESTS]
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 const mappedFiles = [...new Set(MUTATIONS.map(mutation => mutation.file))].sort()
 const fingerprint = base => Object.fromEntries(mappedFiles.map(file => [file, sha256(readFileSync(join(base, file)))]))
@@ -258,8 +242,7 @@ export function runMutations({ only = null, keep = false, log = () => {} } = {})
         const drift = run(process.execPath, ['formal/lifecycle/check.js', '--drift-only', '--root', copy, '--json'], root)
         const driftReport = drift.exitCode === 2 ? JSON.parse(drift.output).drift : null
         entry.drift = { exitCode: drift.exitCode, drifted: driftReport?.drifted ?? [], outcome: driftReport?.drifted.includes(mutation.file) ? 'reported' : 'missed' }
-        // Same heap as `npm run verify:model`: optional arming + idleArmings expands the mutated exploration.
-        const model = run(process.execPath, ['--max-old-space-size=8192', 'formal/lifecycle/check.js', '--skip-drift', '--mutate', mutation.name, '--json'], root)
+        const model = run(process.execPath, ['formal/lifecycle/check.js', '--skip-drift', '--mutate', mutation.name, '--json'], root)
         const modelReport = model.exitCode === 1 ? JSON.parse(model.output) : null
         entry.model = { exitCode: model.exitCode, violation: modelReport?.violation ?? null, states: modelReport?.states ?? null,
           outcome: modelReport?.violation?.property === mutation.property ? 'counterexample' : 'missed' }

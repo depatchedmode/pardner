@@ -8,7 +8,7 @@ import { MUTATIONS, createModel } from '../formal/lifecycle/model.js'
 import { checkDrift, parseArguments, readMapping, repositoryRoot } from '../formal/lifecycle/check.js'
 
 // Smaller than the default bounds so the whole file stays fast; the default run is `npm run verify:model`.
-const bounds = { replicaEdits: 1, hubOps: 1, ackAttempts: 1, storageFailures: 1, idleArmings: 2 }
+const bounds = { replicaEdits: 1, hubOps: 1, ackAttempts: 1, storageFailures: 1 }
 
 it('the lifecycle model satisfies every property and reaches every coverage witness', () => {
   const model = createModel({ bounds })
@@ -23,8 +23,7 @@ it('each mirrored source mutation produces a counterexample on its property', ()
     'receipt-before-persist': 'ReceiptAfterBarrier', 'ack-before-persist': 'ReceiptAfterBarrier', 'hub-acks-unknown-heads': 'ReceiptAfterBarrier',
     'stale-ack-accepted': 'AckedHeadsPersisted', 'admit-while-stopping': 'NoAdmissionWhileStopping', 'upgrade-while-stopping': 'NoAdmissionWhileStopping',
     'close-store-before-drain': 'StorageAvailableWhileAdmitted', 'lease-before-drain': 'StorageAvailableWhileAdmitted', 'no-idle-reclaim': 'ShutdownCompletes',
-    'idle-compact-after-close': 'IdleCompactSettledOnShutdown',
-    'open-arm-outside-timer-map': 'IdleCompactSettledOnShutdown',
+    'background-after-close': 'StorageAvailableWhileAdmitted',
   }
   assert.deepEqual(Object.keys(expected).sort(), Object.keys(MUTATIONS).sort(), 'every model mutation has an expected property')
   for (const [mutation, property] of Object.entries(expected)) {
@@ -62,10 +61,7 @@ it('the drift check accepts the mapped sources and reports a changed copy', () =
 })
 
 it('parses bounds and rejects unknown mutations', () => {
-  assert.deepEqual(parseArguments(['--replica-edits', '3', '--storage-failures', '0']).bounds, {
-    replicaEdits: 3, hubOps: 1, ackAttempts: 1, storageFailures: 0, idleArmings: 2,
-  })
-  assert.equal(parseArguments(['--idle-armings', '1']).bounds.idleArmings, 1)
+  assert.deepEqual(parseArguments(['--replica-edits', '3', '--storage-failures', '0']).bounds, { replicaEdits: 3, hubOps: 1, ackAttempts: 1, storageFailures: 0 })
   assert.throws(() => parseArguments(['--mutate', 'nope']), /Unknown mutation/)
   assert.throws(() => parseArguments(['--replica-edits', 'x']), /non-negative integer/)
 })

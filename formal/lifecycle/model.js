@@ -12,7 +12,7 @@
  * mapped files match formal/lifecycle/mapping.json.
  */
 
-export const DEFAULT_BOUNDS = { replicaEdits: 2, hubOps: 1, ackAttempts: 1, storageFailures: 1, idleArmings: 2 }
+export const DEFAULT_BOUNDS = { replicaEdits: 2, hubOps: 1, ackAttempts: 1, storageFailures: 1 }
 
 export const MUTATIONS = {
   'receipt-before-persist': 'workspace.apply returns savedLocally before awaiting repo.flush',
@@ -24,8 +24,7 @@ export const MUTATIONS = {
   'close-store-before-drain': 'stop() closes the store before the listeners have drained',
   'lease-before-drain': 'closeResources releases the lease before the persistence queue drains',
   'no-idle-reclaim': 'listen() no longer reclaims a connection that becomes idle after stop() began',
-  'idle-compact-after-close': 'shutdown leaves a pending idle compaction armed instead of dropping it',
-  'open-arm-outside-timer-map': 'the open-time arming sets its own timer, which shutdown does not drop',
+  'background-after-close': 'background() no longer drops work requested once the store is closing',
 }
 
 const SERVER = 'automerge-sync-server.js'
@@ -44,13 +43,9 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
   for (let i = 0; i < bounds.ackAttempts; i++) requests.push({ id: `ack${i + 1}`, kind: 'ack' })
   requests.push({ id: 'ws1', kind: 'upgrade' })
 
-  const idleArmings = bounds.idleArmings ?? DEFAULT_BOUNDS.idleArmings
   const initial = () => ({
     stopping: false, listener: 'open', repoClosing: false, storeOpen: true, done: false,
     hub: { r: 0, h: 0 }, disk: { r: 0, h: 0 }, queue: [], failuresLeft: bounds.storageFailures,
-    // Soft-due snapshot rewrite: pending = idle timer armed (dropped on close). A fired timer enqueues
-    // { kind: 'idleCompact' } on the persistence queue; that job still drains after shutdown begins.
-    idleCompact: 'none', idleCompacted: false, idleArmingsLeft: idleArmings,
     replica: { r: 0, h: 0 }, acked: null, inflight: null,
     flags: { admittedWhileStopping: false, upgradeWhileStopping: false },
     requests: requests.map(({ id, kind }) => ({
@@ -153,7 +148,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     ],
     apply: state => {
       if (state.done || !state.storeOpen || state.hub.r >= state.replica.r) return []
-      const queue = state.repoClosing ? state.queue : enqueue(state.queue, { kind: 'bg' })
+      const queue = state.repoClosing && mutation !== 'background-after-close' ? state.queue : enqueue(state.queue, { kind: 'bg' })
       return [{ next: { ...state, hub: { ...state.hub, r: state.hub.r + 1 }, queue } }]
     },
   })
@@ -256,28 +251,17 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
       { file: REPO, anchor: 'await this.saveDocument(documentId, doc)', note: 'waits for durable publication; cleanup failures leave the published heads eligible for acknowledgement' },
       { file: REPO, anchor: 'this.persistedHeads.set(documentId, heads)' },
       { file: REPO, anchor: 'this.storageError = error\n        throw error', note: 'flush failure propagates to the caller' },
-      { file: REPO, anchor: 'if (canCompact && softDue && !hardDue && withinByteBudget && withinOpBudget) {\n        scheduleIdleCompaction(documentId)', note: 'soft-due incremental save may arm idle compaction after the acknowledgement barrier' },
+      { file: REPO, anchor: 'if (!entry.compaction && worthCompacting(entry, doc, heads)) scheduleIdleCompaction(documentId)', note: 'a soft-due save arms the idle timer after its publication; the timer itself enqueues nothing until it fires (BackgroundEnqueue)' },
     ],
     apply: state => {
       if (state.done || !state.queue.length) return []
       const [job, ...rest] = state.queue
-      // Idle compaction jobs share the persistence queue; IdleCompactRun drains them.
-      if (job.kind === 'idleCompact') return []
       const finish = (base, result) => {
         const request = base.requests[job.req]
         if (job.kind !== 'flush' || request.state !== 'flushing') return base
         return patchRequest(base, job.req, { state: 'responding', result, ...(request.kind === 'ack' ? { hubHeads: base.disk } : {}) })
       }
-      const succeeded = finish({ ...state, queue: rest, disk: { ...state.hub } }, 'ok')
-      // Soft-due is storage-layout detail; over-approx by optionally arming after a successful barrier.
-      // `idleArmings` bounds how many times the timer may arm (including re-arm after a fired compact is queued).
-      const outcomes = [{ label: 'PersistRun succeeds', next: succeeded }]
-      if (succeeded.idleCompact === 'none' && !succeeded.repoClosing && succeeded.idleArmingsLeft > 0) {
-        outcomes.push({
-          label: 'PersistRun succeeds and arms idle compact',
-          next: { ...succeeded, idleCompact: 'pending', idleArmingsLeft: succeeded.idleArmingsLeft - 1 },
-        })
-      }
+      const outcomes = [{ label: 'PersistRun succeeds', next: finish({ ...state, queue: rest, disk: { ...state.hub } }, 'ok') }]
       if (state.failuresLeft > 0) {
         outcomes.push({ label: 'PersistRun fails', next: finish({ ...state, queue: rest, failuresLeft: state.failuresLeft - 1 }, 'fail') })
       }
@@ -285,45 +269,27 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     },
   })
 
-  action('OpenArmIdleCompact', {
+  // An idle compaction, and any other background job that brings no new change: a bg job on the persistence queue.
+  // Its timer is armed by a soft-due save (PersistRun) or once the opened store's first background pass is done; the
+  // timer is storage layout, so the job is optional (unfair). The snapshot covers only heads a save already wrote, so
+  // it never moves disk past them; running it as a bg job, which persists the hub's heads, over-approximates that.
+  action('BackgroundEnqueue', {
     fair: false,
     maps: [
-      { file: RUNTIME, anchor: 'void (this.attribution?.firstPass ?? this.changeLogPass).then(() => this.compactOpenedDocuments())', note: 'after initialized and the first background pass; whether the stored chunks are worth compacting is storage layout, so the arming is optional (unfair) and may happen at any point the store is open' },
+      { file: RUNTIME, anchor: 'void (this.attribution?.firstPass ?? this.changeLogPass).then(() => this.compactOpenedDocuments())', note: 'the open-time arming, after initialized and the first background pass' },
       { file: RUNTIME, anchor: 'if (this.closed || this.stopController.signal.aborted) return\n    for (const documentId of this.workspace.documents()) this.repo.compactWhenIdle(documentId)', note: 'nothing is armed once closeResources began' },
-      { file: REPO, anchor: 'if (this.closing || !handle?.isReady() || !entry || entry.compaction || idleCompaction.has(documentId)) return false', note: 'refused while closing or while a timer is already armed' },
-      { file: REPO, anchor: 'if (!sameHeads(entry.heads, heads) || !worthCompacting(entry, doc, heads)) return false\n      scheduleIdleCompaction(documentId)', note: 'only with no unsaved change (hub == disk), through the same timer a save arms' },
+      { file: REPO, anchor: 'if (this.closing || !handle?.isReady() || !entry || entry.compaction || idleCompaction.has(documentId)) return false', note: 'compactWhenIdle arms nothing while closing' },
+      { file: REPO, anchor: 'if (!sameHeads(entry.heads, heads) || !worthCompacting(entry, doc, heads)) return false\n      scheduleIdleCompaction(documentId)', note: 'the same timer a save arms, only with no unsaved change' },
+      { file: REPO, anchor: 'idleCompaction.delete(documentId)\n        if (this.closing) return', note: 'a fired timer queues nothing once the store is closing' },
+      { file: REPO, anchor: 'this.enqueue(() => this.compactDocument(documentId))', note: 'the compaction joins the persistence queue, so it never overlaps a save; a failure is storage-compaction-error, not a storage error' },
+      { file: REPO, anchor: 'if (!sameHeads(entry.heads, heads) || !worthCompacting(entry, doc, heads)) return\n      await publishSnapshot(documentId, entry, doc, heads, performance.now())', note: 'a snapshot of the saved heads only: disk heads are unchanged' },
+      { file: REPO, anchor: 'void storage.saveSyncState(documentId, storageId, entry.syncState)', note: 'a sync-state save is another background job with no new change; its timer is not cleared on shutdown, so only background() drops it once closing' },
     ],
     apply: state => {
-      if (state.done || !state.storeOpen || state.repoClosing || state.idleCompact !== 'none' || state.idleArmingsLeft === 0) return []
-      if (!sameHeads(state.hub, state.disk)) return []
-      // The mutation's timer is not in the map that shutdown clears.
-      const idleCompact = mutation === 'open-arm-outside-timer-map' ? 'unmapped' : 'pending'
-      return [{ next: { ...state, idleCompact, idleArmingsLeft: state.idleArmingsLeft - 1 } }]
-    },
-  })
-
-  action('IdleCompactEnqueue', {
-    fair: true,
-    maps: [
-      { file: REPO, anchor: 'this.background(() => this.compactDocument(documentId))', note: 'idle timer enqueues compaction on the persistence queue so it never overlaps a save' },
-    ],
-    apply: state => {
-      // The timer may fire while a flush is still queued; the compact job lands behind it.
-      if (state.done || !state.storeOpen || state.repoClosing || !['pending', 'unmapped'].includes(state.idleCompact)) return []
-      return [{ next: { ...state, idleCompact: 'none', queue: [...state.queue, { kind: 'idleCompact' }] } }]
-    },
-  })
-
-  action('IdleCompactRun', {
-    fair: true,
-    maps: [
-      { file: REPO, anchor: 'await publishSnapshot(documentId, entry, doc, heads, performance.now())', note: 'same snapshot/journal/publish path as an inline backstop compact; heads unchanged' },
-    ],
-    apply: state => {
-      // Serialize with PersistRun via the shared FIFO queue. Shutdown still drains a job already enqueued.
-      if (state.done || !state.storeOpen || state.queue[0]?.kind !== 'idleCompact') return []
-      const [, ...rest] = state.queue
-      return [{ next: { ...state, queue: rest, idleCompacted: true } }]
+      // The mutation's background() also accepts work once the store is closing, and after it closed.
+      if (mutation !== 'background-after-close' && (state.done || !state.storeOpen || state.repoClosing)) return []
+      const queue = enqueue(state.queue, { kind: 'bg' })
+      return queue === state.queue ? [] : [{ next: { ...state, queue } }]
     },
   })
 
@@ -375,16 +341,13 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
       { file: RUNTIME, anchor: 'await this.harvests', note: 'a pending membership harvest settles before the repo closes; it admits no request' },
       { file: RUNTIME, anchor: 'this.attribution?.close()', note: 'pending signatures are written into the signature document in memory, after the operation queue drained; it admits no request, and each signature is already in the signature cache' },
       { file: RUNTIME, anchor: 'await this.hubStateWrites?.catch(() => {})', note: 'a pending write of the hub’s own waiting state settles before the repo closes and the lease is released; it admits no request' },
-      { file: REPO, anchor: "this.clearIdleCompaction(documentId, 'shutdown')", note: 'pending idle timers are dropped and recorded before closing; an already-queued compaction still drains' },
+      { file: REPO, anchor: "this.clearIdleCompaction(documentId, 'shutdown')", note: 'pending idle timers are dropped and recorded before closing, so no timer enqueues anything afterwards' },
       { file: REPO, anchor: 'this.closing = true' },
     ],
     apply: state => {
       if (state.done || !state.stopping || !state.storeOpen || state.repoClosing) return []
       if (state.listener !== 'closed' && mutation !== 'close-store-before-drain') return []
-      const dropPending = mutation !== 'idle-compact-after-close'
-      // Pending timers are dropped; a compaction already on the queue still drains via IdleCompactRun.
-      const idleCompact = dropPending && state.idleCompact === 'pending' ? 'none' : state.idleCompact
-      return [{ next: { ...state, repoClosing: true, idleCompact } }]
+      return [{ next: { ...state, repoClosing: true } }]
     },
   })
 
@@ -392,6 +355,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     fair: true,
     maps: [
       { file: REPO, anchor: 'await this.persistenceQueue', note: 'drains jobs enqueued before closing' },
+      { file: REPO, anchor: '// A compaction queued before shutdown began writes nothing once the store is closing.\n      if (this.closing) return', note: 'a compaction still queued drains as a no-op' },
       { file: RUNTIME, anchor: 'this.lease?.close()', note: 'storage ownership released in finally' },
       { file: RUNTIME, anchor: 'this.closed = true' },
     ],
@@ -463,11 +427,6 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
       description: 'The heads a replica records as acknowledged were persisted by the hub, so newer local edits are never reported as synchronized.',
       holds: state => state.acked === null || within(state.acked, state.disk),
     },
-    {
-      name: 'IdleCompactSettledOnShutdown',
-      description: 'Shutdown drops a pending idle compaction and drains one that already started; done never leaves a pending or running idle compact.',
-      holds: state => !state.done || state.idleCompact === 'none',
-    },
   ]
 
   const progress = {
@@ -497,15 +456,11 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
       holds: state => state.done && state.hub.r > state.disk.r },
     { name: 'shutdown completed with every persisted head acknowledged',
       holds: state => state.done && state.acked !== null && sameHeads(state.acked, state.disk) && sameHeads(state.disk, state.hub) },
-    { name: 'idle compaction pending while the store is open',
-      holds: state => state.idleCompact === 'pending' && state.storeOpen && !state.repoClosing },
-    { name: 'idle compaction completed while the store is open',
-      holds: state => state.idleCompacted && state.storeOpen && !state.repoClosing },
-    { name: 'idle compaction re-armed while a fired compaction is still queued',
-      holds: state => state.idleCompact === 'pending' && state.queue.some(job => job.kind === 'idleCompact') },
-    // No request was admitted and no synced change reached the hub, so no persistence job ever ran: only the open armed it.
-    { name: 'idle compaction armed with no persist',
-      holds: state => state.idleCompact === 'pending' && state.hub.r === 0 && state.hub.h === 0 && state.requests.every(request => request.state === 'new') },
+    // SyncUp adds a change with its bg job, so a bg job before any change is an idle compaction.
+    { name: 'idle compaction queued before any change reached the hub',
+      holds: state => state.storeOpen && state.queue.some(job => job.kind === 'bg') && state.hub.r === 0 && state.hub.h === 0 },
+    { name: 'idle compaction still queued when the store begins closing',
+      holds: state => state.repoClosing && state.storeOpen && state.queue.some(job => job.kind === 'bg') && state.hub.r === 0 && state.hub.h === 0 },
   ]
 
   return { bounds, mutation, requests, initial, actions, invariants, progress, witnesses }
@@ -518,14 +473,10 @@ export function describeState(state) {
     const result = request.result ? ` ${request.result}` : ''
     return `${request.id}:${request.state}/${request.conn}${request.keepAlive ? '+ka' : ''}${heads}${edit}${result}`
   }).join(' ')
-  const queue = state.queue.map(job => {
-    if (job.kind === 'bg') return 'bg'
-    if (job.kind === 'idleCompact') return 'idleCompact'
-    return `flush(${state.requests[job.req].id})`
-  }).join(',') || '-'
+  const queue = state.queue.map(job => (job.kind === 'bg' ? 'bg' : `flush(${state.requests[job.req].id})`)).join(',') || '-'
   const acked = state.acked ? `${state.acked.r}/${state.acked.h}` : '-'
   const inflight = state.inflight ? `${state.requests[state.inflight.req].id}@${state.inflight.phase}` : '-'
   return `stopping=${state.stopping} listener=${state.listener} repoClosing=${state.repoClosing} storeOpen=${state.storeOpen} done=${state.done}`
-    + ` | hub=${state.hub.r}/${state.hub.h} disk=${state.disk.r}/${state.disk.h} queue=[${queue}] failuresLeft=${state.failuresLeft} idleCompact=${state.idleCompact} idleArmingsLeft=${state.idleArmingsLeft}`
+    + ` | hub=${state.hub.r}/${state.hub.h} disk=${state.disk.r}/${state.disk.h} queue=[${queue}] failuresLeft=${state.failuresLeft}`
     + ` | replica=${state.replica.r}/${state.replica.h} acked=${acked} inflight=${inflight} | ${requests}`
 }

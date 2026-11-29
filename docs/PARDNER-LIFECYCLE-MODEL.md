@@ -8,7 +8,7 @@ an additional merge gate.
 
 | Command | Purpose | Cost |
 | --- | --- | --- |
-| `npm run verify:model` | Drift check of the mapped sources, then the bounded model check with coverage witnesses | about 50 s, ~3–4 GB heap (`--max-old-space-size=8192` in the npm script) |
+| `npm run verify:model` | Drift check of the mapped sources, then the bounded model check with coverage witnesses | about 10 s, under 1 GB |
 | `npm run verify:model -- --mutate NAME` | Mirror one source mutation in the model and print its counterexample | under 5 s |
 | `npm run verify:model:mutations` | Mutate disposable copies of the real sources and show that the implementation checks, the drift check and the model each catch them | about 30 s |
 | `npm run test:runtime` | Includes the implementation checks and the checker self-test | about 10 s |
@@ -27,7 +27,7 @@ guarded actions in `formal/lifecycle/model.js`. Reasons:
   policy requires every check to be repeatable from that toolchain. No Java
   runtime is installed on the development host, and TLC would add a JVM plus a
   pinned `tla2tools.jar` to provision for every contributor and agent shell.
-- The model is tiny. Its default bound explores 174,614 states in about five
+- The model is tiny. Its default bound explores 344,898 states in about ten
   seconds; breadth-first enumeration with weak-fairness analysis over strongly
   connected components is sufficient and needs no symmetry or symbolic machinery.
 - Keeping the model in the same language and directory as the code lets each
@@ -81,15 +81,13 @@ and one WebSocket upgrade. Each request records its connection (`none`, `active`
 | `IdleConnectionEnds` | no | client closes a keep-alive socket, or Node's `keepAliveTimeout` fires | neither is assumed to happen (unfair), so the model cannot rely on the 5 s timeout |
 | `Handle(op)` | yes | `WorkspaceRuntime.execute` (refuses after `stopController.abort()`), `Workspace.apply`: `handle.change`, then `repo.flush` enqueued. The hub's membership record gate (`WorkspaceRuntime.addRecords`, `POST /automerge/membership/records`) is the same kind of request: it joins the operation queue, saves the records to the record store, makes one `handle.change` and answers after `repo.flush` | the change and the flush enqueue are one step; `STORAGE_FAILED` is the failure outcome of the flush |
 | `Handle(ack)` | yes | `WorkspaceRuntime.acknowledge` (no readiness guard), `Workspace.acknowledge`: `hasHeads` check, then `repo.flush` | same |
-| `PersistRun` | yes | `DurableRepo.enqueue` runs one job at a time. `persistDocument` updates `persistedHeads` after publication. A publication failure is returned to the caller. Soft-due saves may arm idle compaction after the barrier | The model advances acknowledged storage heads in one step on success. Cleanup is best effort after publication and does not change the model's heads. `storageFailures` bounds publication failures. Soft-due arming is optional; `idleArmings` (default 2) bounds how many times the timer may arm, including re-arm after a fired compact is still queued and the open-time arming below |
-| `OpenArmIdleCompact` | no | `WorkspaceRuntime.init`, after `initialized` and once the first background pass settles, calls `compactOpenedDocuments` → `DurableRepo.compactWhenIdle`: refused while closing, with a timer already armed, with unsaved changes or when the stored chunks are not worth compacting; otherwise `scheduleIdleCompaction`, the same timer a save arms | Optional (storage layout decides whether it applies) and allowed at any point while the store is open and not closing with `hub == disk`, which over-approximates the single call after the first pass. It consumes one of the `idleArmings`. The `open-arm-outside-timer-map` mutation gives it a timer of its own that `StoreCloseBegin` does not drop |
-| `IdleCompactEnqueue` | yes | Idle timer calls `background(() => compactDocument(...))` | Clears `pending` and appends `{ kind: 'idleCompact' }` on the persistence queue; may fire while a flush is still queued |
-| `IdleCompactRun` | yes | `compactDocument` → `publishSnapshot`; snapshot rewrite leaves heads unchanged | Drains the head `{ kind: 'idleCompact' }` job (serialized with `PersistRun`). Shutdown drops a pending timer in `StoreCloseBegin` but still drains an already-queued job (`IdleCompactSettledOnShutdown`) |
+| `PersistRun` | yes | `DurableRepo.enqueue` runs one job at a time. `persistDocument` updates `persistedHeads` after publication. A publication failure is returned to the caller. A soft-due save arms the idle-compaction timer after its publication | The model advances acknowledged storage heads in one step on success. Cleanup is best effort after publication and does not change the model's heads. `storageFailures` bounds publication failures. Arming a timer changes no modeled state; the job it queues later is `BackgroundEnqueue` |
+| `BackgroundEnqueue` | no | A background job that brings no new change: the idle compaction, queued by its timer (`this.enqueue(() => this.compactDocument(...))`) 2 s after a soft-due save or the open-time arming (`compactOpenedDocuments` → `compactWhenIdle` once the first background pass settles); a sync-state save (`background()`). The timer and `compactWhenIdle` queue nothing once `closing` is set, and `background()` drops work then | Appends a `bg` job, or coalesces with one already last in the queue. Optional (storage layout decides whether a timer is armed and when it fires), allowed while the store is open and not closing. `compactDocument` snapshots only heads a save already wrote and returns otherwise, so the job never advances disk past saved heads; running it as a `bg` job, which persists the hub's heads, over-approximates that. The `background-after-close` mutation lets the job arrive after closing began, including after the lease was released |
 | `Respond` | yes | `res.json(...)` of the receipt or acknowledgement; `res.once('finish')` | writing the response and the socket becoming idle (keep-alive) or closed are one step |
 | `ReclaimIdle` | yes | `listen()` finish hook: `if (this.stopping) setImmediate(() => server.closeIdleConnections())` | the `setImmediate` callback eventually runs (fair); modeled for any idle connection while stopping, which also covers the idle connections `server.close()` closed itself |
 | `ListenerClosed` | yes | `server.close` callbacks settle (`listenersClosed`) | fires once no connection is active, idle or upgraded; one listener stands for the HTTP and WebSocket listeners, which `stop()` closes together with `Promise.allSettled` |
-| `StoreCloseBegin` | yes | `await this.store.close()` after `listenersClosed`; `closeResources`: `abort()`, `await workspace.queue`, a pending hub-state write settles, `repo.shutdown()` sets `closing` | `workspace.queue` is already drained because every operation arrives through a drained listener. The upstream `Repo.shutdown()` flush is a no-op once `closing` is set, so the model does not persist anything here |
-| `StoreCloseComplete` | yes | `await this.persistenceQueue`, then `lease.close()` and `closed = true` in `finally` | the queue drains before ownership is released |
+| `StoreCloseBegin` | yes | `await this.store.close()` after `listenersClosed`; `closeResources`: `abort()`, `await workspace.queue`, a pending hub-state write settles, `repo.shutdown()` drops every pending idle-compaction timer and then sets `closing` | `workspace.queue` is already drained because every operation arrives through a drained listener. The upstream `Repo.shutdown()` flush is a no-op once `closing` is set, so the model does not persist anything here. No timer remains to queue a job afterwards |
+| `StoreCloseComplete` | yes | `await this.persistenceQueue`, then `lease.close()` and `closed = true` in `finally` | the queue drains before ownership is released; an idle compaction still queued drains as a no-op, since `compactDocument` returns once `closing` is set |
 | `ReplicaReceive` | yes | `synchronizeAcknowledgement`: first guard `getHeads(doc) == requestedHeads && hasHeads(doc, hubHeads)`; errors only set `lastSyncError` | the response is consumed atomically up to the guard; the local flush that follows is a separate step |
 | `ReplicaAckCommit` | yes | second guard after the local flush; `acknowledgedHeads = requestedHeads` | the guard and the assignment are synchronous; the recorded value is the requested snapshot, never the current heads |
 
@@ -102,9 +100,9 @@ other regression suites.
 ## Bounds, initial state, failures and assumptions
 
 Default bounds: 2 replica edits, 1 hub operation, 1 acknowledgement attempt,
-1 WebSocket upgrade, at most 1 persistence failure, 2 idle-compaction armings
-(`idleArmings`, shared by soft-due saves and the open-time arming). Every request may use a new connection with or without
-keep-alive, or reuse an idle connection. `stop()` may begin at any point, or
+1 WebSocket upgrade, at most 1 persistence failure. Background jobs are not
+bounded separately: consecutive ones coalesce, so the queue stays finite. Every
+request may use a new connection with or without keep-alive, or reuse an idle connection. `stop()` may begin at any point, or
 never. The initial state has empty documents, an open listener and an open
 store. Failure cases: a persistence job fails (`STORAGE_FAILED` receipt or
 failed acknowledgement), an acknowledgement is rejected with 503 or ignored
@@ -148,30 +146,35 @@ clients closing their sockets.
 
 ## Results
 
-Recorded on 2026-11-03 with Node 24.11.1 against mapping revision
-`d849d26a51d27b2788092bdbae0c08a280ab1616` (file hashes in `mapping.json`). No external tools.
+Recorded on 2026-11-28 with Node 24.11.1 against mapping revision
+`bb00389c071fe84174ff86f654d2ef24a25f2984` (file hashes in `mapping.json`), after
+the idle-compaction restructure below; the first results, of 2026-11-03, are in
+the evidence record. No external tools.
 
-Model check with the default bounds: 174,614 states, 679,456 transitions, about
-5 s. All four invariants hold and `ShutdownCompletes` holds under weak fairness
-of the nine fair action families. Coverage witnesses (states reaching each):
+Model check with the default bounds: 344,898 states, 1,578,491 transitions, about
+10 s and 0.7 GB peak RSS. All four invariants hold and `ShutdownCompletes`
+holds under weak fairness of the nine fair action families. Coverage witnesses
+(states reaching each):
 
 | Witness | States |
 | --- | --- |
-| acknowledgement admitted before stop() is still in flight while the listener drains | 34,944 |
-| operation admitted before stop() is still in flight while the listener drains | 47,632 |
-| keep-alive connection becomes idle after stop() began | 23,362 |
-| request rejected with 503 after stop() began | 2,046 |
-| persistence failure reported to a request | 35,068 |
-| acknowledgement for older heads pending while the replica has newer edits | 29,008 |
-| replica edits acknowledged | 760 |
-| hub operation acknowledged by the replica | 2,590 |
+| acknowledgement admitted before stop() is still in flight while the listener drains | 79,672 |
+| operation admitted before stop() is still in flight while the listener drains | 116,952 |
+| keep-alive connection becomes idle after stop() began | 40,898 |
+| request rejected with 503 after stop() began | 2,820 |
+| persistence failure reported to a request | 65,374 |
+| acknowledgement for older heads pending while the replica has newer edits | 47,260 |
+| replica edits acknowledged | 1,844 |
+| hub operation acknowledged by the replica | 4,190 |
 | synced change still unpersisted when shutdown completes (never acknowledged) | 3,248 |
-| shutdown completed with every persisted head acknowledged | 150 |
+| shutdown completed with every persisted head acknowledged | 168 |
+| idle compaction queued before any change reached the hub | 2,776 |
+| idle compaction still queued when the store begins closing | 228 |
 
 Mutation demonstration (`npm run verify:model:mutations`). Each row mutates a
 disposable copy of the real source file, runs the named implementation check in
 the copy, runs the drift check against the copy, and runs the mirrored model
-mutation. All eight controls passed unmutated; the working tree's mapped-file
+mutation. All nine controls passed unmutated; the working tree's mapped-file
 hashes were identical before and after; every copy was restored and removed.
 
 | Mutation of real source | File | Implementation check | Drift check | Mirrored model mutation |
@@ -184,8 +187,9 @@ hashes were identical before and after; every copy was restored and removed.
 | `stop()` closes the store before the listeners drain | `automerge-sync-server.js` | caught: a write ran with the store closed | reported | counterexample on `StorageAvailableWhileAdmitted` |
 | `closeResources` releases the lease before draining | `lib/workspace-runtime.js` | caught: a queued save finished without the lease | reported | counterexample on `StorageAvailableWhileAdmitted` |
 | idle-reclaim finish hook removed | `automerge-sync-server.js` | caught: shutdown exceeded the 3 s bound | reported | counterexample on `ShutdownCompletes` (fair stutter) |
+| `background()` no longer drops work once `closing` | `lib/durable-repo.js` | caught: a background save ran after the store closed | reported | counterexample on `StorageAvailableWhileAdmitted` (a job queued after the lease was released) |
 
-The ninth model mutation, `upgrade-while-stopping`, has a counterexample in the
+The remaining model mutation, `upgrade-while-stopping`, has a counterexample in the
 model but no implementation mutation: see limits.
 
 Observation, not a defect: the model reaches shutdown with a synced replica
@@ -257,7 +261,7 @@ for them:
 - The drift check compares whole files. Any edit to a mapped file, including a
   comment, requires a mapping review and `--accept-drift`. This is deliberate:
   the mapping is the claim that the model still describes the code.
-- The mutation runner demonstrates eight mutations. It does not measure mutation
+- The mutation runner demonstrates nine mutations. It does not measure mutation
   coverage of the mapped files in general.
 
 ## Maintenance
@@ -991,4 +995,58 @@ check: 1,958,212 states and 9,057,077 transitions in about 61 s, peak RSS
 3.4 GB (the previous model, 1,199,138 states, peaked at 5.5 GB). All five
 invariants and `ShutdownCompletes` hold, and all fourteen witnesses are
 reachable. See `openTimeCompactionReview` in the
+[evidence record](evidence/lifecycle-model.json).
+
+## Idle compaction model restructure (#209)
+
+The mapping records source revision `bb00389c071fe84174ff86f654d2ef24a25f2984`. Review of the
+idle-compaction work found that the model spent most of its states on timer
+bookkeeping: `idleCompact`, `idleCompacted` and `idleArmingsLeft`, the actions
+`OpenArmIdleCompact`, `IdleCompactEnqueue` and `IdleCompactRun`, the optional
+arming outcome of `PersistRun`, the `idleArmings` bound and the invariant
+`IdleCompactSettledOnShutdown`. Together they grew the default run from 174,614
+to 1,958,212 states (about 61 s, with an 8 GB heap flag in the npm scripts) for
+a property about which timers exist, not about admission, acknowledgement or
+storage ownership. Which timer is armed is observable in real Node, so those
+checks stay as conformance tests: `lifecycle-conformance` (the open-time arming
+in the save timer map, its re-arming by a save and its `shutdown` drop) and
+`storage-durability` (a pending timer dropped on shutdown, a fired compaction
+queued behind a save, a queued compaction at shutdown).
+
+The model now treats an idle compaction as what it is to the lifecycle: one more
+background job on the persistence queue. `BackgroundEnqueue` (unfair) appends a
+`bg` job while the store is open and not closing; it maps `compactWhenIdle`, the
+open-time arming, the timer's closing check, the compaction's enqueue and a
+sync-state save. `StoreCloseBegin` maps the shutdown drop of pending timers, and
+`StoreCloseComplete` drains any job still queued before the lease is released.
+The earlier `IdleCompactRun` note said a snapshot leaves heads unchanged; that
+was not true of the code it mapped, which snapshotted the document's current
+heads, including a change whose save had not run yet. `compactDocument` now
+returns unless the saved heads are the document's, and once `closing` is set, so
+a compaction never moves disk past what a save wrote and a compaction queued
+before shutdown writes nothing. The `bg` job over-approximates that by
+persisting the hub's heads; no property depends on a job persisting less.
+
+The two bookkeeping mutations, `idle-compact-after-close` and
+`open-arm-outside-timer-map`, are removed with the state they mutated. The new
+mutation `background-after-close` deletes `background()`'s `if (this.closing)`
+check: a sync-state save timer, which shutdown does not clear, or a throttled
+Repo save of a late local change can then queue work after the lease was
+released. Its implementation check is a new conformance case that changes the
+board after `close()`, requests a background save and observes that no write
+runs. The mirrored model mutation reaches `StorageAvailableWhileAdmitted` in five
+steps: the store closes, then a `bg` job is queued.
+
+Two witnesses replace the four idle ones: an idle compaction queued before any
+change reached the hub, and one still queued when the store begins closing.
+`PersistRun` maps the save's new arming line, which decides on the chunks just
+published. The other mapped changes since `45fdf925` (the compaction's own
+error event, the first change-log pass settling on an inline completion, and
+one open deadline for the board and signature document) touch no modeled
+guard or effect. The heap flag is gone and `--max-states` is back to 1,500,000.
+Fresh default check: 344,898 states and 1,578,491 transitions in about 10 s,
+peak RSS 0.7 GB; all four invariants and `ShutdownCompletes` hold and all twelve
+witnesses are reachable. The mutation demonstration passed: all nine mutations
+were caught, reported as drift and reproduced as a model counterexample.
+See `idleCompactionRestructureReview` in the
 [evidence record](evidence/lifecycle-model.json).
