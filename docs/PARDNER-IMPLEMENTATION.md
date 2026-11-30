@@ -84,6 +84,96 @@ any step, and an established hub whose state file is missing waits too. Two live
 sync sessions for one machine are reported. Resume attempts are serialized and
 serving stays blocked until the resumed state is saved; a failed write leaves it waiting.
 
+## First download
+
+**A joining machine installs saved files before it syncs.** Enrollment no
+longer builds the board by native sync from empty documents. The joining
+runtime opens no Repo until its board and signature document are installed from
+the hub's saved chunk files through an admitted download session (wire
+[revision 3](PARDNER-CHANNEL-SPEC.md#revision-3-first-download)); native sync
+then starts on a fresh v2 connection from the installed heads. A version
+mismatch leaves the enrollment pending with an update notice, and there is no
+fallback to a native first sync. A data directory that is enrolling with local
+documents but no completed download is refused and preserved.
+[Design](PARDNER-FIRST-DOWNLOAD.md)
+
+- **Pin.** Inside `DurableRepo`'s persistence queue, the hub fixes the saved cut
+  of both documents and hard-links its chunk files into a pin directory beside
+  `repo/`, saving and compacting nothing. Superseded inputs a published
+  compaction has proved are left out; with an unreadable cleanup journal every
+  chunk stays. The signature document must have no unsaved signatures at that
+  moment; otherwise the hub waits for its ordinary save and answers
+  `PIN_PENDING` after five seconds. Files are hashed outside the queue, the
+  signed manifest and issued record are flushed, and the pin directory is
+  renamed into place before the manifest is offered. A filesystem without hard
+  links refuses to pin (`PIN_UNSUPPORTED`); there is no copying fallback.
+- **Transfer and install.** The receiver saves the signed manifest before any
+  part, keeps each verified part by digest under its storage lease, rehashes
+  them after a restart, and reuses every part whose length and digest match
+  when a pin is replaced. It assembles both documents, decodes each completely
+  in reopen order, and requires the manifest's exact heads, the project's
+  genesis on the board and both expected document IDs. It then publishes the
+  pair by renaming the candidate to `repo/` and syncing both parent directories.
+  A restart finishes an interrupted publication offline from the install
+  marker. Change signatures are checked afterwards by ordinary attribution, so a
+  missing or invalid signature leaves its change pending or unattributed and
+  never blocks install.
+- **Receipt.** After publication the receiver sends a reproducible signed
+  receipt, on the same session or later in the background, also after a
+  restart. Native sync never waits for it. The hub saves completion before it
+  replies and releases the pin, and answers a replay from that record.
+- **Native catch-up guard.** Every `DurableRepo` removes Automerge's `message-v2`
+  capability from each peer's sync state before generation, so Automerge 3.5.0
+  never builds a full document save for a sync message, and counts exactly the
+  changes it would send (the peer's need, Bloom filter and already-sent
+  hashes). A message over the budget carries heads, need and have only, and the
+  sender then stays quiet until heads change. Local edits stay saved; status
+  reports `catchUp.blocked`. This applies per document, peer and direction,
+  including to a restored hub.
+
+**Provisional values and decisions, pending review.** The issue has no
+recorded agreement on Q1 to Q7, so the implementation uses the design's
+reversible defaults:
+
+| Question | Implemented default |
+| --- | --- |
+| Q1, Q8 wire | Revision 3 is a separate, authenticated download phase; native sync runs on a fresh admitted v2 connection after install. |
+| Q2 install authority | Publication needs a grant from the hub on the live session, bound to the manifest and receiver, used within 30 seconds, and a local membership check in the same turn as the rename. A complete staged pair waits for a fresh session. |
+| Q3 cancellation | Verified records are the only removal authority. A cancelled download session is cut with no further protected frame. |
+| Q4 repeats | The same admitted machine may download again; each attempt has its own pin and attempt ID, a receipt releases only its own pin, and a late receipt for a retired pin is a no-op. Completions are kept for the last 256 receipts. |
+| Q5 signatures | No list of missing signatures is sent; ordinary attribution applies. |
+| Q6 limits | 1 MiB parts, four outstanding, one pin per recipient, 16 active pins, 4,096 files and 512 MiB per pin, 4 GiB of pins per project, a 24-hour lifetime; on the receiver 4 GiB of staging, twice the download reserved, and a 256 MiB free-space floor. |
+| Q7 proofs | 10,000 records and 8 MiB per proof on the download path, checked before evaluation. Recovery for a larger legitimate history is not defined. |
+| Guard budget | 20,000 changes or 200,000 operations per generated message, per document and direction. |
+
+The pin, staging and guard limits apply per project runtime; the client service
+does not yet charge them across projects.
+
+**The client service owns one start per download.** The download runs inside
+the joining runtime's start, which the client service keeps as its single
+start for that project. It continues across join requests, and stopping the
+client cancels it. Each `/join` retry waits up to five seconds for that start.
+While it is still running, `/join` returns retryable `FIRST_DOWNLOAD_PENDING`
+(503) with the latest progress: state, verified, fetched and total parts.
+Progress comes from the runtime over its IPC channel, not from another
+enrollment request. Once the hub's signed approval is saved with the attempt, a
+retry does not ask the hub again. Each download session is still admitted
+afresh. `pardner client join --wait` and the browser's waiting screen keep
+polling the same operation and show the progress. A start that fails after
+`/join` has answered pending reports its error to the next retry. A runtime
+start keeps its 30-second deadline until it reports a first download. The
+download's own handshake, offer, part and idle deadlines then apply. The
+receiver still gives up after 20 seconds with no progress and returns
+`FIRST_DOWNLOAD_PENDING`. The next retry starts again from the kept parts.
+Stopping the client cancels a running start: the download ends, no Repo opens,
+the store closes and the directory lease is released. A restart with the same
+operation resumes from the verified parts. Only one approved, unfinished join
+per project may download on a computer, including across restarts. Another
+operation for that project is refused with `FIRST_DOWNLOAD_IN_PROGRESS` (409),
+naming the operation to continue. The runtime's status (`firstDownload`) keeps
+the verified, fetched and total part counts after install. Direct member
+serving (#200) and managed routes (#299) are not offered for downloads.
+
 ## Record limits
 
 Membership records are limited to 64 KiB of serialized UTF-8 JSON, nesting depth 16

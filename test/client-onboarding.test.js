@@ -77,8 +77,9 @@ test('enrollment verifies the HTTP signer before saving a request and pins the f
   })
   const native = new WebSocketServer({ server })
   native.on('connection', socket => {
+    // A joining machine opens its first download (wire revision 3) before any native sync.
     void respondHandshake(socket, { key: project.keys[0], projectId: project.projectId, role: 'hub', acceptRoute: () => true,
-      admit: async () => ({ records: project.all }) }).catch(() => socket.terminate())
+      phases: ['sync', 'download'], admit: async () => ({ records: project.all }) }).catch(() => socket.terminate())
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(async () => {
@@ -112,9 +113,10 @@ test('missing invitation proof discards the private runtime and a retry reuses t
   const { request } = await alice.call(`${approval}/code`, {})
   await alice.call(`${approval}/approve`, { code: request.code })
 
-  const start = bob.client.runtime.bind(bob.client)
+  // An approved join starts its private runtime through joinRuntime, which owns the first download's start.
+  const start = bob.client.joinRuntime.bind(bob.client)
   let discarded
-  const observe = t.mock.method(bob.client, 'runtime', async draft => {
+  const observe = t.mock.method(bob.client, 'joinRuntime', async draft => {
     discarded = await start(draft)
     const call = discarded.call.bind(discarded)
     t.mock.method(discarded, 'call', async (method, value) => {

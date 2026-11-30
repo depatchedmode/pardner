@@ -24,6 +24,18 @@ enrolls the acceptance topology through approvals.
   mismatch, a different native responder cannot publish the project, and missing
   invitation proof stops the private runtime. Retrying
   the same operation preserves its credentials and lets the client open a wait.
+- **First download through the join flow.** `test/first-download-client.test.js`
+  (in `test:runtime`) runs two real clients through the real `/join`. The hub
+  is reached through a byte-rate-limited route. Polls return
+  `FIRST_DOWNLOAD_PENDING` within the shortened wait and show advancing
+  progress from one start and one runtime process, including past a shortened
+  start deadline. Duplicate requests follow the same start, and another
+  operation starts no second download. Stopping the client exits the runtime
+  and frees the client and project leases. A restart through
+  `pardner client join --wait` with the same operation resumes the same pin and
+  fetches only missing parts. It publishes the hub's exact heads with one hub
+  receipt. `test/trust-enrollment.test.js` checks that a pending start keeps
+  its progress in the 503 answer.
 - **Leaked invitation.** A stranger's request shows a different code, is
   rejected, receives no credential or record, and the intended recipient still
   joins. Two requests forced onto one code are both rejected.

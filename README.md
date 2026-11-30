@@ -341,6 +341,11 @@ with nobody.
   person by pairing. Sync v2 authenticates both machine keys and seals the
   connection. Hub HTTP answers, including save acknowledgements, are signed
   for their requests. [Channel specification](docs/PARDNER-CHANNEL-SPEC.md)
+- **Joining downloads saved files first.** A new member's machine downloads the
+  hub's saved board and signature files in resumable, verified parts, installs
+  both together, and only then starts syncing. Sync never builds a whole-board
+  copy to send; a backlog too large to send is reported and waits.
+  [First download](docs/PARDNER-IMPLEMENTATION.md#first-download)
 - **You can see who did what.** Each change is signed by the machine that made
   it. Activity names the signer and its person, and flags what needs review.
   The board opens with the latest page, and older pages and task History read
@@ -412,6 +417,9 @@ requests use version 3 and carry the verification key in the machine DID.
   no phone or remote browser access yet.
 - **No upgrades in place.** A data directory from an earlier schema is refused
   and left untouched. You start a fresh directory; nothing is migrated.
+- **First-download limits are provisional.** A board's saved files must fit
+  512 MiB to join, on a filesystem with hard links, and the limits are not yet
+  benchmarked at 100,000 operations. A join that stalls resumes on retry.
 - **Crash-tested, not power-loss-tested.** Fault-injection and process-kill tests
   cover a crashed process. They do not establish durability through power loss.
 - **A delivery lease is not a lock.** It does not reserve the task, and side

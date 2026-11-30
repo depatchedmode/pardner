@@ -13,6 +13,7 @@
 
 import { WebSocketServer } from 'ws'
 import { HubNetworkAdapter } from './lib/native-network.js'
+import { serveDownload } from './lib/first-download-session.js'
 import { WorkspaceRuntime } from './lib/workspace-runtime.js'
 import { WorkspaceWaits } from './lib/workspace-wait.js'
 import express from 'express'
@@ -136,6 +137,8 @@ class AutomergeSyncServer {
     // otherwise they are this service's own listener addresses.
     this.machineRoutes = options.machineRoutes ?? null
     this.syncSessions = new Map()
+    // First-download sessions (#306) by machine: cut, with nothing more sent, once the machine may no longer be served.
+    this.downloadSessions = new Map()
     // The machine behind each admitted native socket, so a change's deliverer can be named (lib/attribution.js).
     this.socketFrames = new WeakMap()
     this.duplicates = new Map()
@@ -503,8 +506,8 @@ class AutomergeSyncServer {
     ws.isAlive = true
     ws.on('pong', () => { ws.isAlive = true })
     try {
-      const { initiator, frames } = await respondHandshake(ws, { key: this.store.machineKey, projectId: this.store.manifest.workspaceId, role: 'hub',
-        acceptRoute: route => this.routes().ws.includes(route),
+      const { initiator, frames, phase } = await respondHandshake(ws, { key: this.store.machineKey, projectId: this.store.manifest.workspaceId, role: 'hub',
+        acceptRoute: route => this.routes().ws.includes(route), phases: this.store.pins ? ['sync', 'download'] : ['sync'],
         canWelcome: initiator => this.servesMachine(initiator.machineId),
         admit: async ({ hello, requestMembership }) => {
           const { machineId, publicKey } = hello.initiator
@@ -524,6 +527,12 @@ class AutomergeSyncServer {
       // Membership may have changed while the welcome was sent; nothing reaches Automerge unless it still holds.
       if (this.stopping || ws.readyState !== ws.OPEN || this.memberKey(initiator.machineId) !== initiator.publicKey) {
         ws.terminate()
+        return
+      }
+      if (phase === 'download') {
+        this.registerDownloadSession(initiator.machineId, ws)
+        serveDownload({ frames, recipient: initiator.machineId, pins: this.store.pins,
+          canServe: () => ws.readyState === ws.OPEN && this.servesMachine(initiator.machineId) && this.memberKey(initiator.machineId) === initiator.publicKey })
         return
       }
       this.socketFrames.set(ws, frames)
@@ -570,6 +579,16 @@ class AutomergeSyncServer {
     })
   }
 
+  registerDownloadSession(machineId, ws) {
+    const live = this.downloadSessions.get(machineId) ?? new Set()
+    this.downloadSessions.set(machineId, live)
+    live.add(ws)
+    ws.once('close', () => {
+      live.delete(ws)
+      if (!live.size) this.downloadSessions.delete(machineId)
+    })
+  }
+
   probeDuplicate(machineId, other) {
     const answered = () => {
       clearTimeout(timer)
@@ -607,6 +626,12 @@ class AutomergeSyncServer {
   enforceMembership() {
     if (this.store.hubStatus()?.waiting) this.sessions?.active.clear()
     else this.sessions?.revokeNonMembers()
+    // A download session sends nothing after cancellation (#306 Q3): the machine learns a removal from verified
+    // records on its next admission. Bytes already handed to the transport may still arrive.
+    for (const [machineId, live] of this.downloadSessions) {
+      if (this.servesMachine(machineId)) continue
+      for (const ws of live) ws.terminate()
+    }
     for (const [machineId, live] of this.syncSessions) {
       if (this.servesMachine(machineId)) continue
       const error = this.memberKey(machineId) ? new HandshakeError('HUB_WAITING', HUB_WAITING_MESSAGE) : this.notMember(machineId)

@@ -50,7 +50,7 @@ Joining and membership use signed records ([client guide](PARDNER-CLIENT.md#invi
 | Command | What it does |
 | --- | --- |
 | `client invite --project ID --purpose human\|agent\|device --output-file FILE --operation-id ID [--role admin\|member] [--person PERSON_ID]` | Signs an offer with this machine's key and writes the private invitation to FILE. Human invitations are for the owner and admins; `--role admin` is the owner's alone. `--person` pairs a machine for someone else (owner or admin) |
-| `client join --invitation-file FILE --operation-id ID [--wait SECONDS]` | Sends a join request and reports `{ join: { state, requestId, code } }` until it is approved, then `{ project }`. Run it again with the same operation ID to continue; `--wait` polls and prints the code to stderr |
+| `client join --invitation-file FILE --operation-id ID [--wait SECONDS]` | Sends a join request and reports `{ join: { state, requestId, code } }` until it is approved, then `{ project }`. While the approved project downloads it fails with retryable `FIRST_DOWNLOAD_PENDING` and its progress. Run it again with the same operation ID to continue; `--wait` polls through both and prints the code and progress to stderr |
 | `client requests --project ID` | Lists the join requests this machine may approve, adding this approver's nonce so each shows its confirmation code |
 | `client approve --project ID --request REQUEST_ID --code CODE` | Signs the admission, only if CODE matches the code this machine derives for the request |
 | `client reject --project ID --request REQUEST_ID` | Rejects a waiting request |

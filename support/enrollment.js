@@ -29,8 +29,12 @@ export async function joinApproved({ join, approver, invitation, operationId, ag
   assert.equal(waiting.join.code, opened.request.code, 'Both screens show the same confirmation code')
   await approver(`/projects/${projectId}/join-requests/${requestId}/approve`, { code: opened.request.code })
   for (;;) {
-    const result = await join(body)
-    if (result.project) return result
+    let result
+    // An approved join answers FIRST_DOWNLOAD_PENDING while its first download runs; the same operation follows it.
+    try { result = await join(body) } catch (error) {
+      if (error.code !== 'FIRST_DOWNLOAD_PENDING' && !/FIRST_DOWNLOAD_PENDING/.test(error.message)) throw error
+    }
+    if (result?.project) return result
     assert.ok(Date.now() < deadline, 'The approved join did not finish')
     await delay(25)
   }

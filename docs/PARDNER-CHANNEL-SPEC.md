@@ -8,7 +8,8 @@ probe established message boundaries, keepalive and close behavior independently
 of this implementation. [Owner decision and proxy probe](https://github.com/depatchedmode/pardner/issues/215)
 
 The hub is a member machine that stores and forwards. That role confers no
-membership authority. This release speaks only v2 between machines. Enrolled
+membership authority. This release speaks v2 for native sync and HTTP between
+machines, and revision 3 only for a joining machine's first download. Enrolled
 storage and identity follow [the existing identity profile](PARDNER-IDENTITY-SPEC.md).
 On a version refusal the board and CLI advise updating both ends. The browser
 continues to read and write through its local service.
@@ -131,10 +132,10 @@ An enrollment answer includes the hub's genesis proof and binds a fresh
 before using a request ID, nonce, status or approval. The request binding uses
 the JSON body as transmitted. The joiner takes the hub origin
 from the signed invitation route. A private runtime checks the first sealed
-welcome against the authenticated enrollment signer. The registry publishes
-the replica only after that welcome, durable first sync, and verification
-that the membership records certify the invitation and this machine's
-consent. A failed join stops its private runtime and keeps its saved data and
+welcome against the authenticated enrollment signer. The welcome is that of a
+first download (revision 3); the registry publishes the replica only after the
+downloaded pair is installed and verification that the membership records
+certify the invitation and this machine's consent. A failed join stops its private runtime and keeps its saved data and
 credentials for retry. The retry verifies its welcome before publication.
 Identity, authority and the local Actor IDs come from those records.
 The hub signs supplemental display metadata including the project title and
@@ -156,11 +157,82 @@ also checks its own record store before publishing. A removal assertion
 without valid records cannot authorize or invalidate a publish.
 
 Bootstrap needs a phase before the Repo join. Version 2 reserves no bootstrap
-message numbers and closes on unknown types. First download therefore needs
-an explicit later wire revision with manifest, part and receipt bindings and
-a defined bootstrap-to-Repo transition. Manifest and ordinal verification,
-pin budgets and expiry, install authorization, and receipt retry after restart
-are #306 decisions.
+message numbers and closes on unknown types, so first download uses revision 3,
+below. Manifest and ordinal verification, pin budgets and expiry, install
+authorization, and receipt retry after restart are #306 decisions; the
+implementation's provisional choices are listed in
+[implementation detail](PARDNER-IMPLEMENTATION.md#first-download).
+
+## Revision 3: first download
+
+Revision 3 is a separate session phase on the same native WebSocket route. Its
+hello has `v: 3` and `phase: "download"`, and only over `ws`. The transcript is
+the v2 transcript plus `phase`; the hello signatures use the domains
+`pardner/hello/v3/responder` and `pardner/hello/v3/initiator`. Key derivation
+and the record layer are those of v2, with the transcript's own digest as salt,
+so no key, signature or frame of one phase is valid in the other. A responder
+that does not serve downloads refuses a revision-3 hello as a version mismatch,
+and the joining machine keeps its enrollment pending. Native sync never runs on
+a download session: it starts afterwards on a fresh, freshly admitted v2
+connection.
+
+Admission is that of v2: the responder checks the initiator's membership and
+its own serving eligibility, including restored-hub waiting and shutdown,
+before its sealed `welcome`, which carries records, checkpoint and the board
+URL. The initiator bounds the welcome's records, and any refusal's removal
+records, to 10,000 records and 8 MiB of canonical JSON before evaluating them,
+then saves the records it admits before acting on them. Both machines must
+remain members, and on the enrollment route the responder must be the machine
+that signed the enrollment answer. The receiver derives the signature document
+ID from the project ID.
+
+| Byte | Payload in the download phase |
+| --- | --- |
+| 1 | UTF-8 JSON download control message |
+| 3, 4 | Reserved for sealed ping and pong. Empty payload. |
+| 5 | A part: 4-byte big-endian header length, the JSON header `{id,manifestId,ordinal}`, then the part's bytes |
+
+Byte 2, a native Repo message, cuts a download session; byte 5 cuts a sync
+session. The receiver sends `offer` (optionally `replace` naming a manifest
+whose pin is gone or failed verification), `part` with a request `id`,
+`manifestId` and `ordinal`, `install` with `manifestId`, and `receipt`. The hub
+answers with `manifest` (the signed manifest), part frames, `install-grant`,
+`receipt-result` or `download-error` with a `code`, the request's `id` for a
+part and an optional `retryMs`. Each reply names its request's manifest, and a
+part also its ordinal and request ID. A reply that answers no outstanding
+request, or any other message, cuts the socket. The receiver keeps at most four
+parts outstanding and cuts the session when a part makes no progress for 30
+seconds; it resumes on a new, freshly admitted session.
+
+The manifest is canonical JSON signed under `pardner/first-download/manifest/v1`
+by the hub. It binds the project, both machine IDs and roles, pin and attempt
+IDs, the format `automerge-repo-chunks/v1`, creation and expiry times, both
+document IDs with their exact heads, membership evidence (record count and the
+SHA-256 of the sorted record IDs), and every chunk file's type, name, length,
+SHA-256 and the SHA-256 of each 1 MiB part, with snapshot and incremental byte
+totals. Its ID is the SHA-256 of its canonical body. Files are listed by
+document ID, snapshots before incrementals, then by name; part ordinals follow
+that order, which is also the order in which `DurableRepo` decodes a document
+on every reopen.
+
+The hub checks the recipient's membership and its own serving eligibility when
+it takes up each request and again in the same turn as each protected send.
+When either fails, it cuts the socket and sends nothing more on it, not even a
+refusal: the machine learns of a removal from verified records at its next
+admission. Bytes already handed to the transport can still arrive.
+
+`install-grant` authorizes one publication on its live session. The receiver
+uses it within 30 seconds, while the session is open, and checks its own
+record store in the same turn as the rename. The receipt is canonical JSON
+signed by the receiver under `pardner/first-download/receipt/v1`. It binds the
+project, both machines, the manifest, attempt and pin IDs, the grant and the
+exact installed heads, with no timestamp or nonce, so a retry is the same
+receipt. The receipt releases its matching pin. The hub checks the grant's
+manifest binding when it still holds the grant. Grant records are in memory,
+so a hub restart can leave the pin available without its grant record.
+The hub answers `completed` (saved before the reply and before the pin
+is released, and returned again on replay), `conflict` (nothing changes) or
+`unknown-manifest` (no pin or saved completion; the receiver stops retrying).
 
 Direct peer transport remains [#200](https://github.com/depatchedmode/pardner/issues/200).
 Desktop peers on a LAN or tailnet can dial an explicit route; across unrelated
