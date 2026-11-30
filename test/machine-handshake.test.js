@@ -1,4 +1,5 @@
-import { createPrivateKey } from 'node:crypto'
+import crypto, { createPrivateKey } from 'node:crypto'
+import { syncBuiltinESMExports } from 'node:module'
 import { channel, channelSecrets, deriveChannel, ephemeralKey, FRAME } from '../lib/machine-channel.js'
 
 import { machineAnswer } from '../lib/machine-response.js'
@@ -332,6 +333,20 @@ test('v2 derives the published keys and first frames from the RFC 7748 shared se
   assert.deepEqual(initiator.open(Buffer.from('f3fbeba92eabcaf0b1dd1ed4bcbae51a7af87bc17bf2a10b04abed9f6ef3b06bb72f83', 'hex')),
     { type: FRAME.control, payload })
   assert.throws(() => deriveChannel(privateKey, Buffer.alloc(32).toString('base64url'), binding, true))
+})
+
+test('Pardner rejects an all-zero result returned by the X25519 provider', t => {
+  const { privateKey } = ephemeralKey()
+  const { wireKey } = ephemeralKey()
+  const derive = t.mock.method(crypto, 'diffieHellman', () => Buffer.alloc(32))
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => deriveChannel(privateKey, wireKey, { v: 2 }, true), /Invalid X25519 shared secret/)
+    assert.equal(derive.mock.callCount(), 1)
+  } finally {
+    derive.mock.restore()
+    syncBuiltinESMExports()
+  }
 })
 
 test('a frame rejected for integrity, order, replay or direction invalidates the entire session', () => {

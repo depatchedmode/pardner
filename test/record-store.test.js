@@ -77,6 +77,28 @@ test('the record store refuses unverifiable records and new records from a machi
   }
 })
 
+test('reconnect reuses saved membership only for the exact records on disk', () => {
+  const f = fixture()
+  const store = new RecordStore(':memory:', f.projectId)
+  try {
+    store.admit([f.genesis, f.add])
+    const saved = store.membership()
+    const received = JSON.parse(JSON.stringify([f.genesis, f.add]))
+    assert.equal(store.membershipWith(received), saved, 'exact wire copies reuse the evaluated log')
+
+    const altered = { ...f.add, displayName: 'Altered' }
+    const withAlteration = store.membershipWith([altered])
+    assert.ok(withAlteration.rejected.some(record => record.recordId === f.add.recordId && record.reason === 'Invalid signature'))
+    assert.deepEqual(withAlteration.machines, saved.machines)
+
+    const removal = f.remove(f.owner, f.memberId)
+    assert.ok(store.membershipWith([...received, removal]).removedMachines.includes(f.member.machineId))
+    assert.equal(store.membership(), saved, 'provisional evaluation leaves durable membership alone')
+    store.admit([removal])
+    assert.ok(store.membershipWith(received).removedMachines.includes(f.member.machineId), 'a repeated welcome cannot hide a saved removal')
+  } finally { store.close() }
+})
+
 test('a log received at once keeps a removed admin’s earlier admissions in every order, and refuses that admin’s later records', () => {
   const p = trustProject(), admin = generateMachineKey(), member = generateMachineKey()
   const { genesis, projectId } = p
