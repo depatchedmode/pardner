@@ -7,6 +7,7 @@ const MAX_NAMED = 3
 
 /** The record `item` names, in a few words. */
 function recordWords(item, { tasks, goals, veins }) {
+  if (item.kind === 'index' && item.id === 'issueLinks') return 'issue links'
   if (item.kind === 'actor') return `Actor ${item.id}`
   if (item.kind === 'task') return titled('task', own(tasks, item.id), item.id)
   if (item.kind === 'goal') return titled('goal', own(goals, item.id), item.id)

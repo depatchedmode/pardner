@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { OUTCOME_LABELS, describeEvent, eventGroup, eventText, sortEvents } from '../ui-prototype/src/events.js'
+import { eventGroup } from '../shared/activity-group.js'
+import { OUTCOME_LABELS, describeEvent, eventText, sortEvents } from '../ui-prototype/src/events.js'
+import { emptyReview, reviewNotice } from '../ui-prototype/src/attribution.js'
 
 const actors = {
   alice: { id: 'alice', handle: 'alice', kind: 'human', displayName: 'Alice Moreno' },
@@ -15,6 +17,15 @@ const veins = { v1: { id: 'v1', title: 'Auth' }, v2: { id: 'v2', title: 'Billing
 const goals = { g1: { id: 'g1', title: 'Ship v1' }, g2: { id: 'g2', title: 'Ship v2' } }
 const comments = { c1: { id: 'c1', taskId: 't1' } }
 const lookups = { actors, tasks, veins, goals, comments }
+
+it('labels previous review results and leaves unknown review pending', () => {
+  const stale = { summary: { activityRefreshing: true, review: 1, waiting: 2, pending: 0 } }
+  assert.deepEqual(reviewNotice(stale), [
+    'At the last check, one change needed review.',
+    'At the last check, 2 changes were waiting for their signatures.',
+  ])
+  assert.equal(emptyReview({ summary: { review: null, pending: 0 } }), 'Changes are still being checked for review.')
+})
 
 // Each entry is described from its one reading (lib/activity.js showsOf): fields as its change wrote them, with the
 // previous value only where the board then held it (`oldVerified`), whether it is unchanged (`unchanged`: every value

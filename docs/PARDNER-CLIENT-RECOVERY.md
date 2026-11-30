@@ -54,10 +54,11 @@ project does not reproduce operation identity or history. Use a cold backup belo
    `signatures.sqlite`, signatures since deleted from the signature document are
    lost here, and so are this machine's own signatures that the signature document
    had not saved yet: those changes stay on the board but show as unattributed.
-   The cache also holds equivocation reports with the signatures that prove them,
-   and the Activity entry derived from each change. Without it every change is
-   derived again, and an equivocation report comes back only when a peer carrying
-   the conflicting change sends it again.
+   The signature cache also holds equivocation reports with the signatures that
+   prove them. A lost report comes back when a peer carrying the conflicting
+   change sends it again. The disposable `activity-v4.sqlite` index can be
+   omitted along with its SQLite sidecar files. The local service can derive
+   Activity again from the restored replica and its trust evidence.
    **A backup is a credential.** It holds the machine key, so anyone with a copy
    can sign as this machine. Keep backups as private as the original, with the
    key at mode 0600.

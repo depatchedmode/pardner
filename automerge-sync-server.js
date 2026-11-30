@@ -753,7 +753,7 @@ class AutomergeSyncServer {
 
     this.app.get(AUTOMERGE_PATHS.doc, async (req, res) => {
       try {
-        const doc = this.store.getDoc()
+        const doc = this.store.getDoc({ paged: req.query.view === 'board' })
         res.json({ success: true, doc })
       } catch (error) {
         res.status(500).json({ error: error.message })
@@ -772,12 +772,27 @@ class AutomergeSyncServer {
 
     const operationFailure = (res, error) => {
       const statuses = { NOT_FOUND: 404, STALE_UPDATE: 409, OPERATION_ID_REUSED: 409, OPERATION_INTEGRITY_CONFLICT: 409,
-        CONFLICT_REQUIRES_RESOLUTION: 409, WORKSPACE_MISMATCH: 409, STORAGE_FAILED: 507,
+        CONFLICT_REQUIRES_RESOLUTION: 409, ACTIVITY_CURSOR_EXPIRED: 409, WORKSPACE_MISMATCH: 409, STORAGE_FAILED: 507,
         LOCAL_SERVICE_UNAVAILABLE: 503, SERVICE_STOPPING: 503, HUB_UNAVAILABLE: 503, HUB_REQUIRED: 409, STALE_CLAIM: 409, AUTH_REQUIRED: 401, RECORD_REFUSED: 403 }
       res.status(statuses[error.code] ?? (error.code ? 400 : 500)).json({
         success: false, error: error.message, code: error.code ?? 'INTERNAL_ERROR', details: error.details ?? null,
       })
     }
+
+    this.app.get(AUTOMERGE_PATHS.activity, (req, res) => {
+      try {
+        const { cursor, performer: actor, subject, show, type, omit, order } = req.query
+        const values = [cursor, actor, subject, show, type, omit, order, req.query.limit]
+        if (values.some(value => value !== undefined && (typeof value !== 'string' || value.length > 4096))) {
+          throw Object.assign(new Error('Invalid Activity filters'), { code: 'INVALID_ARGUMENT' })
+        }
+        const limit = req.query.limit === undefined ? 50 : Number(req.query.limit)
+        if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+          throw Object.assign(new Error('Activity page size must be between 1 and 100'), { code: 'INVALID_ARGUMENT' })
+        }
+        res.json(this.store.activityPage({ cursor, actor, subject, show, type, omit, order, limit }))
+      } catch (error) { operationFailure(res, error) }
+    })
 
     this.app.post(AUTOMERGE_PATHS.operations, async (req, res) => {
       try {
@@ -856,7 +871,7 @@ class AutomergeSyncServer {
 
     this.app.get('/automerge/task/:taskId/context', (req, res) => {
       try {
-        res.json({ ...this.store.workspace.taskContext(req.params.taskId, req.query.actor), status: this.store.status() })
+        res.json({ ...this.store.taskContext(req.params.taskId, req.query.actor, req.query.view === 'board'), status: this.store.status() })
       } catch (error) { operationFailure(res, error) }
     })
 
@@ -1046,15 +1061,16 @@ class AutomergeSyncServer {
     this.wsHttpServer.on('upgrade', this.wsUpgradeHandler)
 
     this.wssJson.on('connection', (ws, req) => {
+      ws.pagedBoard = new URL(req.url, 'http://localhost').searchParams.get('view') === 'board'
+      try {
+        ws.send(JSON.stringify({ type: 'document-state', doc: this.store.getDoc({ paged: ws.pagedBoard }), status: this.store.status() }))
+      } catch (error) {
+        this.logger.error?.('Could not open board subscription', error)
+        ws.close(1011, 'Could not read the local board')
+        return
+      }
       this.logger.log?.('🔌 UI subscriber connected')
       this.connectedClients.add(ws)
-
-      const doc = this.store.getDoc()
-      ws.send(JSON.stringify({
-        type: 'document-state',
-        doc: doc,
-        status: this.store.status()
-      }))
 
       ws.on('message', async (message) => {
         try {
@@ -1103,23 +1119,33 @@ class AutomergeSyncServer {
   
   scheduleDocumentUpdate() {
     if (this.stopping || this.connectedClients.size === 0 || this.documentUpdateTimer) return
-    // Start the window at the first update so continuous sync cannot postpone publication.
+    // Coalesce from the first update, then allow the saves already queued to complete.
+    // The next update can publish even when newer saves keep joining the queue.
     this.documentUpdateTimer = setTimeout(() => {
-      this.documentUpdateTimer = null
-      try {
-        this.broadcastDocumentUpdate()
-      } catch (error) {
-        this.logger.error?.('Could not publish board update', error)
-      }
+      void this.store.repo.persistenceQueue.then(() => setImmediate(() => {
+        this.documentUpdateTimer = null
+        if (this.stopping) return
+        try {
+          this.broadcastDocumentUpdate()
+        } catch (error) {
+          this.logger.error?.('Could not publish board update', error)
+        }
+      }))
     }, DOCUMENT_UPDATE_WINDOW_MS)
   }
 
   broadcastDocumentUpdate() {
     if (this.connectedClients.size === 0) return
-    this.broadcastMessage({
-      type: 'document-update', doc: this.store.getDoc(),
-      status: this.store.status(), timestamp: new Date().toISOString(),
-    })
+    const payloads = new Map()
+    for (const client of this.connectedClients) {
+      if (client.readyState !== client.OPEN) continue
+      const paged = client.pagedBoard
+      if (!payloads.has(paged)) payloads.set(paged, JSON.stringify({
+        type: 'document-update', doc: this.store.getDoc({ paged }),
+        status: this.store.status(), timestamp: new Date().toISOString(),
+      }))
+      client.send(payloads.get(paged))
+    }
   }
 
   broadcastMessage(payload) {

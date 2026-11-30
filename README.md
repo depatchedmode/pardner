@@ -342,8 +342,12 @@ with nobody.
   connection. Hub HTTP answers, including save acknowledgements, are signed
   for their requests. [Channel specification](docs/PARDNER-CHANNEL-SPEC.md)
 - **You can see who did what.** Each change is signed by the machine that made
-  it. Activity names the signer and its person, and flags what needs review. A
-  received change without a verified signature can be shown as unattributed. The People panel and `pardner client people` show who is in, on
+  it. Activity names the signer and its person, and flags what needs review.
+  The board opens with the latest page, and older pages and task History read
+  from a local index that can rebuild offline. Each continuation keeps one
+  snapshot. When edits arrive, the browser refreshes the loaded pages from a
+  new snapshot. A received change without a verified signature can be shown as
+  unattributed. The People panel and `pardner client people` show who is in, on
   which machines, and who let them in.
 - **Concurrent edits don't clobber each other.** Edits to different fields merge.
   Competing edits to one field keep their authors and wait for someone to choose.
@@ -425,6 +429,8 @@ Automerge storage (the board and its signature document), the membership record
 store, the signature cache (`signatures.sqlite`), a service lock and local
 connection settings. The hub also holds the SQLite delivery ledger and
 `hub-state.json`. A client directory also holds its machine key.
+The local `activity-v4.sqlite` Activity index can be omitted from backups. The
+service can rebuild it from the local replica and its trust evidence.
 
 Sync is not backup. The [recovery guide](docs/PARDNER-CLIENT-RECOVERY.md) covers
 export, cold backups, removing a device and restoring a host at its existing
