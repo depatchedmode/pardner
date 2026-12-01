@@ -86,6 +86,15 @@ serving stays blocked until the resumed state is saved; a failed write leaves it
 
 ## First download
 
+Cold reopen and download verification apply signature increments one file at a
+time when a single snapshot anchors the history. Each incremental filename
+must match its bytes, and a strict decode checks every frame before applying
+that file. Unresolved dependencies fail the open. Download verification also
+requires the signed manifest's exact heads before installation. Board loading
+and recovery with overlapping snapshots keep the combined decode path.
+The signed pair gets 90 seconds to open, within a 120-second project-runtime
+start budget. Ordinary project-runtime requests still time out after 30 seconds.
+
 **A joining machine installs saved files before it syncs.** Enrollment no
 longer builds the board by native sync from empty documents. The joining
 runtime opens no Repo until its board and signature document are installed from

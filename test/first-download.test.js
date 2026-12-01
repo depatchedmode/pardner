@@ -455,3 +455,50 @@ it('a pin leaves out only chunks a published compaction proved superseded, and t
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+it('signature reopen and download verification reject incomplete incremental files even with matching file hashes', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-signature-reopen-'))
+  const storage = new NodeFSStorageAdapter(directory)
+  const documentId = signaturesDocumentId('a'.repeat(64))
+  const url = `automerge:${documentId}`
+  const snapshot = A.from({ entries: [] })
+  const base = { type: 'snapshot', name: digestOf(A.getHeads(snapshot).join('')), bytes: A.save(snapshot) }
+  const first = A.change(snapshot, doc => { doc.entries.push('first') })
+  const second = A.change(first, doc => { doc.entries.push('second'.repeat(200)) })
+  const firstBytes = A.saveSince(first, A.getHeads(snapshot))
+  const lastBytes = A.saveSince(second, A.getHeads(first))
+  const packedBytes = Buffer.concat([firstBytes, lastBytes])
+  const delta = bytes => ({ type: 'incremental', name: digestOf(bytes), bytes })
+  const heads = A.getHeads(second)
+  const actor = '13'.repeat(24)
+  const verify = files => decodeDocument(files, heads, { staged: true })
+  const reopen = async files => {
+    await storage.removeRange([documentId, 'incremental'])
+    for (const { type, name, bytes } of files) await storage.save([documentId, type, name], bytes)
+    const repo = new DurableRepo({ storage, actorForLoad: () => actor, stagedLoadDocumentId: documentId })
+    try {
+      const handle = await repo.find(url, { signal: AbortSignal.timeout(2000) })
+      return { heads: A.getHeads(handle.doc()), entries: [...handle.doc().entries], actor: A.getActorId(handle.doc()) }
+    } finally {
+      await repo.shutdown()
+    }
+  }
+  try {
+    const complete = [base, delta(lastBytes), delta(packedBytes)]
+    const verified = verify(complete)
+    assert.deepEqual(A.getHeads(verified), heads)
+    A.free(verified)
+    assert.deepEqual(await reopen(complete), { heads, entries: [...second.entries], actor })
+
+    // Its filename still matches its bytes, but the last frame in the pack is truncated.
+    const truncated = [base, delta(packedBytes.subarray(0, -1))]
+    assert.throws(() => verify(truncated), { code: 'DOWNLOAD_DAMAGED' })
+    await assert.rejects(reopen(truncated), { code: 'DAMAGED_STORAGE' })
+
+    const missingDependency = [base, delta(lastBytes)]
+    assert.throws(() => verify(missingDependency), /unresolved change dependencies/)
+    await assert.rejects(reopen(missingDependency), /unresolved change dependencies/)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

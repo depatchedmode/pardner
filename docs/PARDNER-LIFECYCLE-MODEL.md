@@ -1095,3 +1095,15 @@ twelve witnesses are reachable. The download's own ordering (removal against a
 queued part, publication before the receipt, capture against compaction) is
 checked in `test/first-download.test.js`, not by this model. See
 `firstDownloadReview` in the [evidence record](evidence/lifecycle-model.json).
+
+### Signed cold reopen
+
+Re-reviewed the repo and runtime mappings when the signature loader began
+validating and applying incremental files separately. Both documents still
+open before the store admits requests. The longer signed-open deadline and
+startup cancellation affect only that pre-admission work. A decode failure
+keeps the saved files and uses the existing initialization cleanup. Saved-head
+publication, acknowledgements and shutdown ordering use the same mapped
+guards and effects. The checker again reached all twelve witnesses across
+344,898 states. The interrupted and incomplete input checks run in
+`test/first-download.test.js`.
