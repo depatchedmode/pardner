@@ -19,6 +19,7 @@ enrolls the acceptance topology through approvals.
 - **Human invitation.** The joiner waits with no code and no project, sees the
   approver's code once the request is opened, and a wrong code is refused. The
   approval admits a member whose machine and agent label appear in the records.
+  Approval succeeds when the project runtime cannot return a full board snapshot.
   `test/client-onboarding.test.js` checks that unsigned and non-genesis replies
   cannot save the request, an unsigned success reports a possible version
   mismatch, a different native responder cannot publish the project, and missing
