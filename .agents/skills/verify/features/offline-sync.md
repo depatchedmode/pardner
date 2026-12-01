@@ -99,8 +99,9 @@ checks packing on a reopened document and refusal before the first write
 on an oversized new document. A damaged
 stored chunk refuses to open at the repo and at the runtime with
 `DAMAGED_STORAGE`, every stored file keeps its bytes, and the restored chunk
-opens the whole board. The open is checked not to announce every patch of the
-stored document, which pins the private Automerge field the loader relies on.
+opens the whole board. The signed case holds the board read open while
+signature validation fails. The open is checked not to announce every patch of
+the stored document, which pins the private Automerge field the loader relies on.
 Not covered: which chunks a damaged store could still yield, and any repair
 tool. `scripts/bench-open.js` times the open by phase on a signed
 10,000-operation fixture; no timing assertion is added to shared-machine

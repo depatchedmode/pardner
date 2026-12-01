@@ -1102,8 +1102,10 @@ Re-reviewed the repo and runtime mappings when the signature loader began
 validating and applying incremental files separately. Both documents still
 open before the store admits requests. The longer signed-open deadline and
 startup cancellation affect only that pre-admission work. A decode failure
-keeps the saved files and uses the existing initialization cleanup. Saved-head
-publication, acknowledgements and shutdown ordering use the same mapped
-guards and effects. The checker again reached all twelve witnesses across
+keeps the saved files. If one document fails, the runtime waits for the other
+open to settle before closing so cleanup cannot abort its in-flight storage
+read. Saved-head publication, acknowledgements and shutdown ordering use
+the same mapped guards and effects. The checker reached all twelve witnesses across
 344,898 states. The interrupted and incomplete input checks run in
-`test/first-download.test.js`.
+`test/first-download.test.js`. The damaged-signatures regression holds the
+board read open while signature validation fails.
