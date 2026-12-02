@@ -385,6 +385,13 @@ Diagnostics and Git output go to stderr. Successful commands exit 0. Errors exit
 exits 2. A Git commit whose task link fails returns the existing commit hash and
 recovery instructions. Use `link-commit` to finish the link with that commit.
 
+The JSON shape is not versioned yet. Before 1.0, field names, values and error
+codes can change between commits without notice, as `--status` became
+`--outcome`. An integration that reads this output should pin the Pardner
+commit it was tested against and recheck its parsing when it moves the pin.
+Read project data through these commands, never from the Automerge document,
+whose layout is internal.
+
 `savedLocally` confirms the acknowledged operation crossed the local disk barrier.
 `syncPending` clears only after an explicit hub persistence acknowledgement covers
 the current heads. An open socket alone is insufficient.
