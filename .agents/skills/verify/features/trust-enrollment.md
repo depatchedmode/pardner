@@ -37,6 +37,9 @@ enrolls the acceptance topology through approvals.
   fetches only missing parts. It publishes the hub's exact heads with one hub
   receipt. `test/trust-enrollment.test.js` checks that a pending start keeps
   its progress in the 503 answer.
+  `test/first-download.test.js` cuts the transfer connection during verification
+  and the first grant connection before publication. The same verified pair
+  publishes with a fresh grant and one receipt. A retired pin is replaced.
 - **Leaked invitation.** A stranger's request shows a different code, is
   rejected, receives no credential or record, and the intended recipient still
   joins. Two requests forced onto one code are both rejected.

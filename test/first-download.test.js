@@ -154,6 +154,68 @@ it('a receiver restart resumes the same pin and fetches only the parts it had no
   })
 })
 
+it('publishes the verified pair even when the transfer connection cannot stay open through verification', { timeout: 60000 }, async t => {
+  await withHub(async ({ root, hub, replica, project }) => {
+    const server = await hub()
+    await edits(server, 2)
+    const receiver = project.keys[0].machineId
+    const pins = server.store.pins
+    const grant = pins.grant
+    const grants = t.mock.method(pins, 'grant', function (...args) {
+      if (grants.mock.callCount() === 0) {
+        // Lose the first publication session too, before its grant reaches the receiver.
+        for (const socket of server.downloadSessions.get(receiver) ?? []) socket.terminate()
+      }
+      return grant.apply(this, args)
+    })
+    const assemble = FirstDownloadStaging.prototype.assemble
+    const assembly = t.mock.method(FirstDownloadStaging.prototype, 'assemble', async function (manifest) {
+      const result = await assemble.call(this, manifest)
+      if (assembly.mock.callCount() <= 1) {
+        // A proxy can close an idle transfer connection while the receiver is decoding its local data.
+        await Promise.all([...(server.downloadSessions.get(receiver) ?? [])].map(async socket => {
+          const closed = once(socket, 'close')
+          socket.terminate()
+          await closed
+        }))
+      }
+      return result
+    })
+    const runtime = replica(server, 0, join(root, 'replica'))
+    await runtime.init()
+    assert.equal(runtime.manifest.firstDownload.state, 'installed')
+    assert.equal(assembly.mock.callCount(), 1, 'a failed connection must not restart completed verification')
+    assert.equal(grants.mock.callCount(), 2, 'the receiver requested a fresh grant after losing its publication session')
+    await eventually(() => pins.receipts.length === 1, 'the hub never received the receipt')
+  })
+})
+
+it('replaces a pin retired after verification before publishing', { timeout: 60000 }, async t => {
+  await withHub(async ({ root, hub, replica }) => {
+    const server = await hub()
+    await edits(server, 2)
+    const assemble = FirstDownloadStaging.prototype.assemble
+    let retired
+    t.mock.method(FirstDownloadStaging.prototype, 'assemble', async function (manifest) {
+      const result = await assemble.call(this, manifest)
+      if (!retired) {
+        retired = manifest.id
+        await server.store.pins.retireAll()
+        await edits(server, 1, 'Saved after verification')
+      }
+      return result
+    })
+
+    const runtime = replica(server, 0, join(root, 'replica'))
+    await runtime.init()
+    const installed = runtime.manifest.firstDownload
+    assert.notEqual(installed.manifestId, retired)
+    assert.deepEqual(installed.heads[runtime.docHandle.documentId], heads(server.store.docHandle))
+    await eventually(() => server.store.pins.receipts.length === 1, 'the hub never received the receipt')
+    assert.equal(server.store.pins.receipts[0].manifestId, installed.manifestId)
+  })
+})
+
 it('a hub restart keeps its pin; a pin that disappears is replaced and matching parts are reused', { timeout: 60000 }, async () => {
   await withHub(async ({ root, hub, replica }) => {
     const hubDirectory = join(root, 'hub')
