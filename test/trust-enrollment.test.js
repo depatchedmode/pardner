@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startClient } from '../lib/client-service.js'
+import { ClientRuntime } from '../lib/client-runtime.js'
 import { CLIENT_API, actorId, secret } from '../lib/client-identity.js'
 import { invitationData } from '../lib/client-invites.js'
 import { agentNameRecord, buildJoinRequest, confirmationCode, OFFER_TTL_MS } from '../lib/enrollment.js'
@@ -40,7 +41,7 @@ async function participant(t, name, { identity = true, ...options } = {}) {
   const fail = async (path, body) => {
     const { status, result } = await request(path, body)
     assert.notEqual(status, 200, `${name} ${path} unexpectedly succeeded`)
-    return { status, code: result.code, error: result.error }
+    return { status, code: result.code, error: result.error, details: result.details }
   }
   if (identity) await call('/identity', { name, email: `${name.toLowerCase()}@example.test`, operationId: 'identity' })
   return { name, client, call, fail, directory, get machineId() { return client.registry.machineKey.machineId }, get personId() { return client.registry.read().identity?.id } }
@@ -100,7 +101,22 @@ test('a Human invitation: the joiner waits, both screens show one code, and the 
   // Approving with any other code is refused: the approver compares, the client checks.
   const wrong = request.code === '0000 0000' ? '1111 1111' : '0000 0000'
   assert.equal((await alice.fail(`/projects/${project.id}/join-requests/${request.id}/approve`, { code: wrong })).code, 'CODE_MISMATCH')
+  const hubRuntime = await alice.client.runtime(alice.client.project(project.id))
+  const requestHubRuntime = hubRuntime.request.bind(hubRuntime)
+  t.mock.method(hubRuntime, 'request', async (path, ...args) => {
+    assert.notEqual(path.split('?')[0], '/automerge/doc', 'approval must work when the full board cannot be read')
+    return requestHubRuntime(path, ...args)
+  })
   await alice.call(`/projects/${project.id}/join-requests/${request.id}/approve`, { code: request.code })
+  const progress = { state: 'downloading', verifiedParts: 2, totalParts: 5 }
+  t.mock.method(ClientRuntime, 'start', async (_directory, draft) => {
+    assert.equal(draft.role, 'replica')
+    throw Object.assign(new Error('Verified parts are kept; retry the join to resume.'), { code: 'FIRST_DOWNLOAD_PENDING', details: { progress } })
+  }, { times: 1 })
+  const pending = await bob.fail('/join', { invitation, operationId: 'join' })
+  assert.equal(pending.status, 503)
+  assert.equal(pending.code, 'FIRST_DOWNLOAD_PENDING')
+  assert.deepEqual(pending.details.progress, progress)
   const { project: joined } = await bob.call('/join', { invitation, operationId: 'join' })
   assert.equal(joined.id, project.id)
   const replica = bob.client.project(project.id)

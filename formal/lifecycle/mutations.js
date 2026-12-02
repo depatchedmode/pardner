@@ -128,6 +128,8 @@ export const MUTATIONS = [
       this.attribution?.close()
       // The hub's own state is written before the directory's lease is released.
       await this.hubStateWrites?.catch(() => {})
+      await this.receiptDelivery
+      await this.pins?.work
       await this.repo?.shutdown()
     } finally {
       this.initialized = false
@@ -149,6 +151,8 @@ export const MUTATIONS = [
       this.attribution?.close()
       // The hub's own state is written before the directory's lease is released.
       await this.hubStateWrites?.catch(() => {})
+      await this.receiptDelivery
+      await this.pins?.work
       await this.repo?.shutdown()
     } finally {
       this.initialized = false

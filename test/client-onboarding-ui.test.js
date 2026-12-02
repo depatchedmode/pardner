@@ -504,9 +504,15 @@ for (const engine of [chromium, webkit]) it(`links a second device from the iden
     // Before anything is sent, the page says whose identity this computer joins (#155).
     await form.getByText('This computer will be linked as Alice <alice@example.test> in “Linked board”.').waitFor()
     const operationIds = new Set()
-    let unsignedPoll = false
+    let unsignedPoll = false, downloadPoll = false
     await page.route(`**${CLIENT_API}/join`, route => {
       operationIds.add(route.request().postDataJSON().operationId)
+      // After approval the client answers each poll with the first download's progress until it installs.
+      if (downloadPoll) return route.fulfill({ status: 503, json: { code: 'FIRST_DOWNLOAD_PENDING',
+        error: 'The project is downloading; retry this join with the same operation ID to follow it.',
+        details: { progress: { state: 'downloading', verifiedParts: 3, fetchedParts: 3, totalParts: 12 },
+          join: { state: 'downloading', projectId: project.id, projectName: 'Linked board', purpose: 'device',
+            linkingAs: { name: 'Alice', email: 'alice@example.test' } } } } })
       if (!unsignedPoll) return route.continue()
       return route.fulfill({ status: 503, json: { code: 'UNSIGNED_ENROLLMENT_REPLY',
         error: 'The hub may be running an older version of Pardner. Check the version on both computers and try again.' } })
@@ -526,7 +532,14 @@ for (const engine of [chromium, webkit]) it(`links a second device from the iden
     assert.equal(pending.person.name, 'Alice'); assert.equal(pending.purpose, 'device')
     const { request } = await alice.call(`/projects/${project.id}/join-requests/${pending.id}/code`, {})
     await waiting.getByTestId('join-code').getByText(request.code, { exact: true }).waitFor({ timeout: 30000 })
+    downloadPoll = true
     await alice.call(`/projects/${project.id}/join-requests/${pending.id}/approve`, { code: request.code })
+    const downloading = page.getByRole('region', { name: 'Downloading the project' })
+    await downloading.getByText('3 of 12 parts verified', { exact: true }).waitFor({ timeout: 30000 })
+    await downloading.getByText(/Approved to link this computer as Alice <alice@example\.test> in “Linked board”/).waitFor()
+    assert.equal(await downloading.getByRole('progressbar', { name: 'Download progress' }).getAttribute('value'), '3')
+    await downloading.screenshot({ path: join('output', 'playwright', `first-download-progress-${engine.name()}.png`) })
+    downloadPoll = false
     await page.getByRole('button', { name: 'Project: Linked board. Switch project' }).waitFor({ timeout: 30000 })
     await page.getByRole('button', { name: /^Alice, human, .*, you\. Open People$/ }).waitFor()
     assert.equal(desktop.client.registry.read().identity.id, alice.client.registry.read().identity.id, 'the device adopts the sponsor identity')

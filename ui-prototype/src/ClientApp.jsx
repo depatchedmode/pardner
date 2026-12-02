@@ -205,6 +205,9 @@ function IdentityStep({ api, session, onDone }) {
   </main>
 }
 
+/** An approved join downloads the project before it opens; the client answers each poll with the latest progress. */
+const downloadingJoin = (error, join) => ({ ...(error.details?.join ?? join), progress: error.details?.progress ?? null })
+
 /** Join with a pasted invitation. Only a digest and the attempt ID are stored, never the invitation,
  *  so a reload and re-paste resumes the same recipient-bound attempt. A new machine then waits for
  *  approval: the form polls the same attempt and shows its confirmation code once the approver opens it. */
@@ -238,7 +241,8 @@ function JoinForm({ api, identityId, label, invitationLabel = 'Invitation', acti
         else setWaiting(current => current && { ...current, join: result.join, outage: null })
       } catch (error) {
         if (stopped) return
-        if (!error.status || error.status >= 500) setWaiting(current => current && { ...current, outage: error })
+        if (error.code === 'FIRST_DOWNLOAD_PENDING') setWaiting(current => current && { ...current, join: downloadingJoin(error, current.join), outage: null })
+        else if (!error.status || error.status >= 500) setWaiting(current => current && { ...current, outage: error })
         else failed(error)
       }
     }, JOIN_POLL_MS)
@@ -263,7 +267,10 @@ function JoinForm({ api, identityId, label, invitationLabel = 'Invitation', acti
       const result = await api.join({ invitation: text, operationId: attempt.operationId })
       if (result.project) await finish(result.project)
       else setWaiting({ join: result.join, text, operationId: attempt.operationId })
-    } catch (error) { failed(error) } finally { setBusy(false) }
+    } catch (error) {
+      if (error.code === 'FIRST_DOWNLOAD_PENDING' && error.details?.join) setWaiting({ join: downloadingJoin(error), text, operationId: attempt.operationId })
+      else failed(error)
+    } finally { setBusy(false) }
   }
   if (waiting) return <JoinWaiting join={waiting.join} outage={waiting.outage} onStop={() => setWaiting(null)} />
   return <form onSubmit={join} aria-label={label}>
@@ -284,6 +291,7 @@ function JoinWaiting({ join, outage, onStop }) {
   const linking = join.linkingAs ? `${join.linkingAs.name}${join.linkingAs.email ? ` <${join.linkingAs.email}>` : ''}` : null
   const what = join.purpose === 'human' ? `to join “${join.projectName}”`
     : `to link this computer${linking ? ` as ${linking}` : ''}${join.purpose === 'agent' ? ' for agents only' : ''} in “${join.projectName}”`
+  if (join.state === 'downloading') return <JoinDownloading join={join} what={what} outage={outage} onStop={onStop} />
   return <section className="join-waiting" aria-label="Waiting for approval">
     <h2>Waiting for approval</h2>
     <p className="muted small">Request {what}</p>
@@ -299,6 +307,21 @@ function JoinWaiting({ join, outage, onStop }) {
     {outage && (outage.code === 'UNSIGNED_ENROLLMENT_REPLY'
       ? <Failure error={outage} />
       : <p className="warning-text" role="status">The project’s hub is unreachable right now. Still waiting; nothing was lost.</p>)}
+    <button type="button" onClick={onStop}>Stop waiting</button>
+  </section>
+}
+
+/** After approval: the project downloads to this computer before it opens. Verified parts are kept if it stops. */
+function JoinDownloading({ join, what, outage, onStop }) {
+  const { verifiedParts, totalParts, error } = join.progress ?? {}
+  return <section className="join-waiting" aria-label="Downloading the project">
+    <h2>Downloading the project</h2>
+    <p className="muted small">Approved {what}</p>
+    {totalParts
+      ? <><progress value={verifiedParts} max={totalParts} aria-label="Download progress" />
+        <p className="muted small" role="status">{verifiedParts} of {totalParts} parts verified</p></>
+      : <p className="muted small" role="status">Connecting to the project’s hub…</p>}
+    {(error || outage) && <p className="warning-text" role="status">The download is retrying. Verified parts are kept.</p>}
     <button type="button" onClick={onStop}>Stop waiting</button>
   </section>
 }

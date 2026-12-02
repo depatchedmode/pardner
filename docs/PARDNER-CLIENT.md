@@ -317,6 +317,10 @@ request. It saves a request ID only after verifying the reply.
 Until it is approved, the joining machine receives nothing from the project. The
 browser shows **Waiting for approval**; `client join` reports `{ join: { state,
 requestId, code, … } }` and is run again with the same operation ID to continue.
+After approval the project downloads before it opens. The browser shows
+**Downloading the project** with verified parts. Until the download finishes,
+`client join` fails with retryable `FIRST_DOWNLOAD_PENDING`, giving the progress
+in `details.progress`; `--wait` keeps polling and prints the progress to stderr.
 The copied setup prompt asks the receiving agent to let you know as soon as
 the request is pending, even before there is a code. Ask the approver to open
 **People** on their project board to reveal it.

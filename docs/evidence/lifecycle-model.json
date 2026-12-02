@@ -2376,5 +2376,82 @@
     },
     "violation": null,
     "review": "HTTP and native reconnect reuse a verified membership evaluation for exact saved record envelopes. Admission and removal still update the record store through the existing membership event. Activity uses the saved records and invalidates through that event. The saved-head guard, idle compaction enqueue, persistence acknowledgement, and shutdown ordering remain mapped by the same actions. The index and transport cryptography are outside the model."
+  },
+  "firstDownloadReview": {
+    "issue": 306,
+    "command": "npm run verify:model",
+    "node": "v24.11.1",
+    "mapping": {
+      "revision": "81f0ebc2f84da1e364b1afba39d4e6db546030e8",
+      "files": {
+        "automerge-sync-server.js": "eef5a28f776993c56b98c6e3423748a45c2c59aceffcc9c69e82964110aa3c44",
+        "lib/durable-repo.js": "944fbcc8f618ec7b2732f325e95d2cd8d0088ed8da2ad39498a347dbf6eb550f",
+        "lib/workspace-runtime.js": "ce14042d042a67061cd0125de897a6876515fbf4bc546bb485afbf11cd348d3a",
+        "lib/workspace.js": "364af915c18df0f78ed1af14c977d675150c67bced91e01a816dbc37a51aba5f"
+      }
+    },
+    "bounds": {
+      "replicaEdits": 2,
+      "hubOps": 1,
+      "ackAttempts": 1,
+      "storageFailures": 1
+    },
+    "states": 344898,
+    "transitions": 1578491,
+    "witnesses": {
+      "acknowledgement admitted before stop() is still in flight while the listener drains": 79672,
+      "operation admitted before stop() is still in flight while the listener drains": 116952,
+      "keep-alive connection becomes idle after stop() began": 40898,
+      "request rejected with 503 after stop() began": 2820,
+      "persistence failure reported to a request": 65374,
+      "acknowledgement for older heads pending while the replica has newer edits": 47260,
+      "replica edits acknowledged": 1844,
+      "hub operation acknowledged by the replica": 4190,
+      "synced change still unpersisted when shutdown completes (never acknowledged)": 3248,
+      "shutdown completed with every persisted head acknowledged": 168,
+      "idle compaction queued before any change reached the hub": 2776,
+      "idle compaction still queued when the store begins closing": 228
+    },
+    "violation": null,
+    "mutations": "npm run verify:model:mutations: all nine mutations caught by their implementation check, reported as drift and reproduced by the mirrored model mutation; working tree unchanged. lease-before-drain find and replace text updated for the two new awaits in closeResources.",
+    "review": "A joining replica installs its first download before DurableRepo exists, so the download admits no request and holds no listener. A pin capture is one persistence-queue job that writes no chunk, sets no persisted heads and refuses once closing. Download sockets are terminated by stop() with other native clients, and closeResources awaits pin changes and receipt delivery before the Repo shuts down. The native sync guard edits sync state before generation; SyncUp and SyncDown are unfair, so a withheld message is allowed. Download ordering is checked in test/first-download.test.js, not by the model. A start cancelled during the download refuses to construct DurableRepo after saving the installed marker; the client service cancels such a start through the runtime's stop signal, checked in test/first-download-client.test.js."
+  },
+  "firstDownloadColdLoadReview": {
+    "issue": 306,
+    "command": "npm run verify:model",
+    "node": "v24.11.1",
+    "mapping": {
+      "revision": "1e6956ee677987ec949710d834e76cb602246b8c",
+      "files": {
+        "automerge-sync-server.js": "eef5a28f776993c56b98c6e3423748a45c2c59aceffcc9c69e82964110aa3c44",
+        "lib/durable-repo.js": "b9dc665cebac3ba6db11fd423618a2133f13a0614cceeedafc8255b594e97740",
+        "lib/workspace-runtime.js": "894f0282278eca43c16aa7ea1aebfc07575278fc2445857258e9cc1fa5dc0e17",
+        "lib/workspace.js": "364af915c18df0f78ed1af14c977d675150c67bced91e01a816dbc37a51aba5f"
+      }
+    },
+    "bounds": {
+      "replicaEdits": 2,
+      "hubOps": 1,
+      "ackAttempts": 1,
+      "storageFailures": 1
+    },
+    "states": 344898,
+    "transitions": 1578491,
+    "witnesses": {
+      "acknowledgement admitted before stop() is still in flight while the listener drains": 79672,
+      "operation admitted before stop() is still in flight while the listener drains": 116952,
+      "keep-alive connection becomes idle after stop() began": 40898,
+      "request rejected with 503 after stop() began": 2820,
+      "persistence failure reported to a request": 65374,
+      "acknowledgement for older heads pending while the replica has newer edits": 47260,
+      "replica edits acknowledged": 1844,
+      "hub operation acknowledged by the replica": 4190,
+      "synced change still unpersisted when shutdown completes (never acknowledged)": 3248,
+      "shutdown completed with every persisted head acknowledged": 168,
+      "idle compaction queued before any change reached the hub": 2776,
+      "idle compaction still queued when the store begins closing": 228
+    },
+    "violation": null,
+    "review": "Staged signature decode and its startup deadline run before admission and do not write persisted heads. Decode failures keep stored files. A failed signed open drains its other read before initialization cleanup aborts the stop signal. The mapped persistence, acknowledgement and shutdown actions and their anchors still apply."
   }
 }

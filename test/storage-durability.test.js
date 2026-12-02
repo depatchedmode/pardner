@@ -1328,15 +1328,16 @@ it('does not start a board whose stored chunk is damaged, leaves its stored docu
   })
 })
 
-it('does not start a signed board whose signature document has a damaged chunk, and starts it once the chunk is restored', { timeout: 30000 }, async () => {
+it('does not start a signed board whose signature document has a damaged chunk, and starts it once the chunk is restored', { timeout: 30000 }, async t => {
   const { openRuntime, SOFT_DUE_ACTORS } = await import('../support/soft-due-board.js')
   await withStorage(async directory => {
     const runtime = await openRuntime(directory, { signed: true }).init()
-    let signaturesId
+    let boardId, signaturesId
     try {
       for (let index = 0; index < 3; index++) {
         await runtime.execute({ operationId: `signed-${index}`, actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: `Task ${index}` } })
       }
+      boardId = runtime.workspace.handle.documentId
       signaturesId = runtime.workspace.signatures.documentId
     } finally { await runtime.close() }
     const adapter = new NodeFSStorageAdapter(join(directory, 'repo'))
@@ -1347,6 +1348,20 @@ it('does not start a signed board whose signature document has a damaged chunk, 
     damaged[damaged.length - 3] ^= 0xff
     await fs.writeFile(file, damaged)
     const before = await fileHashes(join(directory, 'repo'))
+
+    // Keep the board read in flight through the turn in which the signature load fails.
+    const releaseBoardRead = Promise.withResolvers()
+    const loadRange = NodeFSStorageAdapter.prototype.loadRange
+    t.mock.method(NodeFSStorageAdapter.prototype, 'loadRange', async function (prefix) {
+      if (prefix[0] === boardId) await releaseBoardRead.promise
+      return loadRange.call(this, prefix)
+    })
+    const find = DurableRepo.prototype.find
+    t.mock.method(DurableRepo.prototype, 'find', function (id, options) {
+      const opening = find.call(this, id, options)
+      if (id !== `automerge:${signaturesId}`) return opening
+      return opening.finally(() => { setImmediate(releaseBoardRead.resolve) })
+    })
 
     await assert.rejects(openRuntime(directory, { signed: true }).init(), error => {
       assert.equal(error.code, 'DAMAGED_STORAGE')

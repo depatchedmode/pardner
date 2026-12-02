@@ -1050,3 +1050,62 @@ witnesses are reachable. The mutation demonstration passed: all nine mutations
 were caught, reported as drift and reproduced as a model counterexample.
 See `idleCompactionRestructureReview` in the
 [evidence record](evidence/lifecycle-model.json).
+
+## First download and native sync guard mapping review (#306)
+
+The first download (#306) changes all three mapped server files; the mapping
+records source revision `81f0ebc2` with the uncommitted #306 sources.
+
+- **Replica open.** A joining replica now installs its board and signature
+  document from the hub's saved files before it constructs `DurableRepo`, and
+  opens them as a ready replica would. The download admits no request, holds
+  no listener and runs before `initialized`; the model's replica starts from an
+  opened store, so no action changes. The old early `startNetwork()` for an
+  unready replica is gone; `SyncDown` still maps the one adapter a replica adds
+  once its documents are open. Stopping the client during that download aborts
+  the runtime's stop signal while `init()` runs: the download ends, `init()`
+  refuses to construct `DurableRepo` once the signal is aborted, and its
+  failure path closes the store and releases the lease. Nothing it skips was
+  admitted or acknowledged.
+- **Hub pins.** A pin's capture is one job on the persistence queue that hard
+  links saved files and writes no chunk, sets no persisted heads and arms no
+  timer; once `closing` is set it refuses before touching anything. To the
+  model it is a no-op `PersistRun` job, which the existing `bg` job
+  over-approximates. Download sessions are native WebSockets, so `stop()`
+  terminates them with every other client (`StopBegin`), and `closeResources`
+  awaits a pending pin change and the receipt delivery before the Repo closes
+  and the lease is released (`StoreCloseBegin`).
+- **Sync guard.** `DurableRepo` edits each peer's sync state before Automerge
+  generates a message: no full-document save, and no changes over the budget.
+  `SyncUp` and `SyncDown` are already unfair, so a withheld message is a
+  behaviour the model allows; no safety property depends on sync happening.
+- **Loader order.** `loadDoc` decodes chunks sorted by type and key, the order
+  a download verifies. Loading stays outside the model.
+
+Re-reviewed `Arrive`, `UpgradeArrive`, `ReplicaEdit`, `SyncUp`, `SyncDown`,
+`ReplicaSendAck`, `StopBegin`, `IdleConnectionEnds`, `Handle`, `PersistRun`,
+`BackgroundEnqueue`, `Respond`, `ReclaimIdle`, `ListenerClosed`,
+`StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive` and
+`ReplicaAckCommit`. No guard, effect, atomicity assumption, anchor, invariant
+or witness changed. The `lease-before-drain` mutation's find and replace text
+now include the two new awaits in `closeResources`; it still moves the lease
+release ahead of the whole drain. Fresh default check: 344,898 states and
+1,578,491 transitions; all four invariants and `ShutdownCompletes` hold and all
+twelve witnesses are reachable. The download's own ordering (removal against a
+queued part, publication before the receipt, capture against compaction) is
+checked in `test/first-download.test.js`, not by this model. See
+`firstDownloadReview` in the [evidence record](evidence/lifecycle-model.json).
+
+### Signed cold reopen
+
+Re-reviewed the repo and runtime mappings when the signature loader began
+validating and applying incremental files separately. Both documents still
+open before the store admits requests. The longer signed-open deadline and
+startup cancellation affect only that pre-admission work. A decode failure
+keeps the saved files. If one document fails, the runtime waits for the other
+open to settle before closing so cleanup cannot abort its in-flight storage
+read. Saved-head publication, acknowledgements and shutdown ordering use
+the same mapped guards and effects. The checker reached all twelve witnesses across
+344,898 states. The interrupted and incomplete input checks run in
+`test/first-download.test.js`. The damaged-signatures regression holds the
+board read open while signature validation fails.
