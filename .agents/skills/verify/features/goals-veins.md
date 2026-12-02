@@ -27,9 +27,10 @@ valid filters with empty or matching results through the project proxy.
 
 Run `node --test test/pardner-cli-veins.test.js test/veins-goals.test.js`, and
 `npm run test:ui` for the Goals view and vein filter in `test/pardner-ui.test.js`.
-The browser test delays the live update for a raced vein outcome. Dismissing the
-stale-write alert must leave the select showing the stored outcome with either
-browser operation ID path.
+The browser test delays the live update for a raced vein outcome. The alert names
+who saved the stored Outcome once that write is confirmed, says the selection was
+not saved, and does not claim a draft was preserved. Dismissing it must leave the
+select showing the stored outcome with either browser operation ID path.
 The CLI workflow creates two veins sharing a goal, links tasks, filters lists,
 removes an observed membership, marks work dead-end, and separately achieves
 the goal. Expected: the right memberships and states, a vein ready for verdict

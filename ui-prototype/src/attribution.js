@@ -271,8 +271,9 @@ export function rootAuthorshipNote(attribution, { authorshipStatus, writers }) {
  * operation's Actor, confirmed only when that operation's own entry is signed and unflagged and no other change
  * wrote it or into it (`registers`, from the service), and nothing is still being read. Otherwise it is unconfirmed,
  * credited to the Actor of the change that did write it where that change names one, else to no one.
+ * `register` is the register family (`taskFields`, `veinFields`, `goalFields`).
  */
-export function newerAuthors({ fields, taskId, revisions = {}, activity = [], attribution = null }) {
+export function newerAuthors({ fields, taskId, revisions = {}, activity = [], attribution = null, register = 'taskFields' }) {
   const reading = Boolean(attribution) && (attribution.summary?.activityRefreshing || (attribution.summary?.notDerived ?? 0) > 0 || (attribution.summary?.checking ?? 0) > 0)
   const groups = []
   const credit = (by, unconfirmed, field) => {
@@ -284,7 +285,7 @@ export function newerAuthors({ fields, taskId, revisions = {}, activity = [], at
     const ids = Array.isArray(own(revisions, field)) ? revisions[field] : []
     if (!ids.length) credit(null, true, field)
     for (const id of ids) {
-      const changedBy = own(own(attribution?.registers, `taskFields:${taskId}:${field}`), id)?.changedBy
+      const changedBy = own(own(attribution?.registers, `${register}:${taskId}:${field}`), id)?.changedBy
       if (Array.isArray(changedBy) && changedBy.length) {
         for (const writer of changedBy) credit(typeof writer?.actorId === 'string' ? writer.actorId : null, true, field)
         continue
@@ -297,4 +298,30 @@ export function newerAuthors({ fields, taskId, revisions = {}, activity = [], at
     }
   }
   return groups
+}
+
+/**
+ * Copy after a quick select is refused because the field changed. The select keeps no draft: it shows the stored
+ * value. The author is named only when the change that wrote that value is confirmed (`newerAuthors`).
+ */
+export function staleSelectNotice({
+  record = null,
+  activity = [],
+  attribution = null,
+  register = 'taskFields',
+  actorLabel = () => null,
+  valueLabel = value => (value == null ? 'No outcome' : String(value)),
+} = {}) {
+  const known = Boolean(record) && typeof record === 'object'
+  const value = known ? valueLabel(Object.hasOwn(record, 'outcome') ? record.outcome : null) : null
+  const groups = known ? newerAuthors({
+    fields: ['outcome'], taskId: record.id, revisions: record.revisions ?? {}, activity, attribution, register,
+  }) : []
+  const [group] = groups
+  const author = groups.length === 1 && group.by && !group.unconfirmed ? actorLabel(group.by) : null
+  const named = typeof author === 'string' && author ? author : null
+  return {
+    heading: named && value ? `${named} changed Outcome to ${value}` : value ? `Outcome now shows ${value}` : 'This change was not saved',
+    detail: 'Your selection was not saved.',
+  }
 }

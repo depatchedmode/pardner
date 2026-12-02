@@ -349,9 +349,15 @@ for (const uuidAvailable of [true, false]) it(
         await route.continue()
       })
       await veinStatus.selectOption('abandoned')
-      await veinRow.getByRole('alert').waitFor()
+      const staleVerdict = veinRow.getByRole('alert')
+      await staleVerdict.getByText('Your selection was not saved.', { exact: true }).waitFor()
+      // This case holds back the live update, so the author may still be unconfirmed. The stored outcome is named either way.
+      const staleText = await staleVerdict.innerText()
+      assert.match(staleText, /Outcome now shows Dead end|changed Outcome to Dead end/)
+      assert.doesNotMatch(staleText, /draft/)
+      assert.doesNotMatch(staleText, /refresh its context/)
       assert.equal(await alice.locator('.side-panel [role="alert"]').count(), 0)
-      await veinRow.getByRole('alert').getByRole('button', { name: 'Dismiss', exact: true }).click()
+      await staleVerdict.getByRole('button', { name: 'Dismiss', exact: true }).click()
       assert.equal(await veinStatus.inputValue(), 'dead-end', 'the select falls back to the stored value')
       delayedVeinId = undefined
       await veinStatus.selectOption('completed')
@@ -1961,6 +1967,9 @@ for (const engine of [chromium, webkit]) it(`recovers the inline Outcome select 
     release()
     await change
     const alert = panel.getByRole('alert')
+    await alert.getByText('Your selection was not saved.', { exact: true }).waitFor()
+    await alert.getByText(/changed Outcome to Dead end/).waitFor({ timeout: 30000 })
+    assert.equal(await alert.getByText(/draft/).count(), 0, 'an Outcome select keeps no draft')
     await alert.getByRole('button', { name: 'Dismiss', exact: true }).waitFor()
     await page.waitForFunction(() => document.querySelector('.side-panel select')?.value === 'dead-end')
     assert.equal(await select.inputValue(), 'dead-end')

@@ -2,7 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { eventGroup } from '../shared/activity-group.js'
 import { OUTCOME_LABELS, describeEvent, eventText, sortEvents } from '../ui-prototype/src/events.js'
-import { emptyReview, reviewNotice } from '../ui-prototype/src/attribution.js'
+import { emptyReview, reviewNotice, staleSelectNotice } from '../ui-prototype/src/attribution.js'
 
 const actors = {
   alice: { id: 'alice', handle: 'alice', kind: 'human', displayName: 'Alice Moreno' },
@@ -398,5 +398,53 @@ describe('the edit form’s newer-field notice', async () => {
     const altered = { ...attribution, registers: { 'taskFields:t1:title': { 'op-alice': { changedBy: [{ change: 'x', actorId: null, state: 'signed', review: true }] } } } }
     assert.deepEqual(notice({ attribution: altered }), [{ by: null, unconfirmed: true, fields: ['title'] }])
     assert.deepEqual(notice({ attribution: { ...attribution, summary: { notDerived: 3 } } }), [{ by: 'alice', unconfirmed: true, fields: ['title'] }])
+  })
+})
+
+describe('a stale quick select', () => {
+  const signed = { state: 'signed', machineId: 'machine-alice' }
+  const entry = (key, actorId) => ({
+    id: `${key}-change`, kind: 'operation', key, review: false, flags: {},
+    shows: { operationId: key, type: 'vein.update', actorId, changes: [{ field: 'outcome', old: null, new: 'dead-end', oldVerified: true }] },
+    changes: [{ hash: `${key}-change`, ...signed }],
+  })
+  const record = { id: 'vein-1', outcome: 'dead-end', revisions: { outcome: ['op-builder'] } }
+  const actors = { builder: { displayName: 'Builder', kind: 'agent' } }
+  const actorLabel = id => (actors[id] ? `${actors[id].displayName} · ${actors[id].kind}` : null)
+  const valueLabel = value => (value === 'dead-end' ? 'Dead end' : value == null ? 'No outcome' : String(value))
+  const attribution = { registers: {}, summary: { notDerived: 0, checking: 0, pending: 0 } }
+  const notice = overrides => staleSelectNotice({
+    record, activity: [entry('op-builder', 'builder')], attribution, register: 'veinFields', actorLabel, valueLabel, ...overrides,
+  })
+
+  it('names the confirmed author and stored outcome, and does not claim a draft', () => {
+    assert.deepEqual(notice(), {
+      heading: 'Builder · agent changed Outcome to Dead end',
+      detail: 'Your selection was not saved.',
+    })
+  })
+
+  it('names the stored outcome without an author while that write is unconfirmed or altered', () => {
+    const pending = { ...entry('op-builder', 'builder'), changes: [{ hash: 'op-builder-change', state: 'pending' }] }
+    assert.equal(notice({ activity: [pending] }).heading, 'Outcome now shows Dead end')
+    const altered = {
+      registers: { 'veinFields:vein-1:outcome': { 'op-builder': { changedBy: [{ actorId: 'alice' }] } } },
+      summary: {},
+    }
+    assert.equal(notice({ attribution: altered }).heading, 'Outcome now shows Dead end')
+    assert.equal(notice({ activity: [pending] }).detail, 'Your selection was not saved.')
+  })
+
+  it('does not claim a draft when the refreshed record has not arrived', () => {
+    assert.deepEqual(staleSelectNotice({ actorLabel, valueLabel }), {
+      heading: 'This change was not saved',
+      detail: 'Your selection was not saved.',
+    })
+  })
+
+  it('names a cleared outcome as no outcome', () => {
+    assert.equal(notice({
+      record: { id: 'vein-1', outcome: null, revisions: { outcome: ['op-builder'] } },
+    }).heading, 'Builder · agent changed Outcome to No outcome')
   })
 })
