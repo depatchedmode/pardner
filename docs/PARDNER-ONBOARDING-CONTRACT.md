@@ -70,7 +70,7 @@ Standalone services keep their existing config contract, but their `/pardner/`
 page serves no board and points people to `pardner up`.
 
 Browser calls use a remembered HttpOnly SameSite session cookie. An agent-led
-`client open` creates a short-lived single-use browser grant, opens the URL with
+`client up` creates a short-lived single-use browser grant, opens the URL with
 that grant in the fragment, and writes only credential-free status to stdout.
 The UI clears the fragment immediately and exchanges it through `POST /bootstrap`
 with `{ grant }`. Bootstrap is local, origin-bound and replay-safe; loopback alone
