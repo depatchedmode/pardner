@@ -903,7 +903,7 @@ class AutomergeSyncServer {
     for (const kind of ['vein', 'goal']) {
       this.app.get(`/automerge/${kind}/:id/context`, (req, res) => {
         try {
-          res.json({ ...this.store.workspace[`${kind}Context`](req.params.id), status: this.store.status() })
+          res.json({ ...this.store.recordContext(kind, req.params.id, req.query.view === 'board'), status: this.store.status() })
         } catch (error) { operationFailure(res, error) }
       })
     }
