@@ -169,6 +169,51 @@ Pardner, and you approve the request by matching a confirmation code you both
 see. From then on their machine syncs with the project. The
 [client guide](docs/PARDNER-CLIENT.md#invite-and-join) walks through it.
 
+The same route is available from the CLI. On the computer that hosts the
+project, `pardner client list` prints each project’s `id` under `projects`.
+Write a human invitation to a file you choose:
+
+```sh
+pardner client invite --project ID --purpose human --output-file invite.txt --operation-id invite-someone
+```
+
+The result has `invitationFile` and an `invite` summary: purpose, project name,
+expiry and `state`. The invitation text is in that file (mode 0600). Give the
+file to the other person. A human invitation is for another computer. When this
+client has no public address, `invite` fails with `PUBLIC_URL_REQUIRED`, names
+this computer’s loopback address, and writes no file. Restart with `pardner
+client serve --public-url <https origin>`, or switch on sharing below, then run
+`invite` again.
+
+On their computer, confirm an identity with `pardner client identity`, shown
+under [Open the board](#open-the-board), then join with the file:
+
+```sh
+pardner client join --invitation-file invite.txt --operation-id join-board
+```
+
+A join before that confirmation fails with `IDENTITY_REQUIRED`. The first
+`join` reports `join.state` `waiting`, `join.requestId`, and `join.code` null.
+On your computer, list the request. That reveals the code. They run the same
+`join` again and read `join.code` back to you. Approve when the codes match:
+
+```sh
+pardner client requests --project ID
+pardner client approve --project ID --request REQUEST_ID --code "1234 5678"
+```
+
+- `REQUEST_ID` is `join.requestId` from their join, and `id` on each entry from
+  `requests`.
+- After `requests`, the same `join` reports `join.state` `confirm` and
+  `join.code`, for example `1234 5678`. `--wait SECONDS` also prints
+  `Confirmation code: 1234 5678. Compare it with the person approving this request.`
+  to stderr.
+- Compare the codes by voice or in person. `approve` reports `request.state`
+  `approved`.
+
+They run that same `join`, with the same `--operation-id`, until it reports
+`project`.
+
 Someone on another network needs a route to your computer. Switch on **Sharing**
 in the People panel, or run `pardner client share --project ID --on`, and Pardner
 runs a tailcat route for that one project. It is a
