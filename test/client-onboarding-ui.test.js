@@ -81,7 +81,7 @@ it('calls the client API with the session cookie only and preserves backend erro
   const requests = []
   const api = createClientApi({ mode: 'client', clientApiBase: CLIENT_API }, { fetcher: async (url, init) => {
     requests.push({ url, ...init })
-    if (url.endsWith('/session')) return Response.json({ code: 'AUTH_REQUIRED', error: 'Open Pardner through client open' }, { status: 401 })
+    if (url.endsWith('/session')) return Response.json({ code: 'AUTH_REQUIRED', error: 'Open Pardner through client up' }, { status: 401 })
     if (url.endsWith('/report')) return new Response('', { status: 410 })
     return Response.json({ ok: true })
   } })
