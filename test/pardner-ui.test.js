@@ -87,7 +87,8 @@ for (const uuidAvailable of [true, false]) it(
     const tasks = async () => Object.values((await host.doc()).tasks)
     try {
       const pages = []
-      let delayedVeinId
+      // Live updates showing the raced vein outcome are held, not lost, until released.
+      let delayedVeinId, releaseVeinUpdates = () => { delayedVeinId = undefined }
       for (const person of [host, guest]) {
         const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
         if (!uuidAvailable) await context.addInitScript(() => {
@@ -96,9 +97,14 @@ for (const uuidAvailable of [true, false]) it(
         const page = await context.newPage()
         if (person === host) await page.routeWebSocket(/\/projects\/[^/]+\/ws\?/, socket => {
           const server = socket.connectToServer()
+          const held = []
+          releaseVeinUpdates = () => {
+            delayedVeinId = undefined
+            for (const message of held.splice(0)) socket.send(message)
+          }
           server.onMessage(message => {
-            if (delayedVeinId && JSON.parse(message).doc?.veins[delayedVeinId]?.outcome === 'dead-end') return
-            socket.send(message)
+            if (delayedVeinId && JSON.parse(message).doc?.veins[delayedVeinId]?.outcome === 'dead-end') held.push(message)
+            else socket.send(message)
           })
         })
         page.on('pageerror', (error) => errors.push(error.message))
@@ -337,7 +343,7 @@ for (const uuidAvailable of [true, false]) it(
       await goal.getByText('Ready for a verdict', { exact: true }).waitFor({ state: 'hidden' })
       await alice.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Outcome of vein Evidence-first reviews')
 
-      // A stale change from the CLI lands in the vein row, never a task panel.
+      // A stale change from Bob's client lands in the vein row, never a task panel.
       // The write can be rejected before the live update reaches the browser.
       delayedVeinId = vein.veinId
       let raced = false
@@ -345,21 +351,26 @@ for (const uuidAvailable of [true, false]) it(
         if (raced) return route.continue()
         raced = true
         const current = (await host.show('vein', vein.veinId)).revisions.outcome
-        await host.operate('vein.update', { veinId: vein.veinId, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: current } }, 'builder')
+        const holds = async (person, revisions) => JSON.stringify((await person.show('vein', vein.veinId)).revisions.outcome) === JSON.stringify(revisions)
+        await eventually(() => holds(guest, current), 'Bob did not receive the current vein outcome')
+        const { operationId } = await guest.operate('vein.update', { veinId: vein.veinId, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: current } })
+        await eventually(() => holds(host, [operationId]), 'Bob’s outcome did not reach the host')
         await route.continue()
       })
       await veinStatus.selectOption('abandoned')
       const staleVerdict = veinRow.getByRole('alert')
       await staleVerdict.getByText('Your selection was not saved.', { exact: true }).waitFor()
-      // This case holds back the live update, so the author may still be unconfirmed. The stored outcome is named either way.
+      // While the live update is held back the author may still be unconfirmed, but the stored outcome is named.
+      await staleVerdict.getByText(/^(Outcome now shows Dead end|Bob · human changed Outcome to Dead end)$/).waitFor()
       const staleText = await staleVerdict.innerText()
-      assert.match(staleText, /Outcome now shows Dead end|changed Outcome to Dead end/)
       assert.doesNotMatch(staleText, /draft/)
       assert.doesNotMatch(staleText, /refresh its context/)
       assert.equal(await alice.locator('.side-panel [role="alert"]').count(), 0)
+      // Once updates flow again the reread vein names who saved it.
+      releaseVeinUpdates()
+      await staleVerdict.getByText('Bob · human changed Outcome to Dead end', { exact: true }).waitFor({ timeout: 30000 })
       await staleVerdict.getByRole('button', { name: 'Dismiss', exact: true }).click()
       assert.equal(await veinStatus.inputValue(), 'dead-end', 'the select falls back to the stored value')
-      delayedVeinId = undefined
       await veinStatus.selectOption('completed')
       await veinRow.getByRole('alert').waitFor({ state: 'hidden' })
       await alice.unroute('**/automerge/operations')
@@ -1945,7 +1956,7 @@ for (const engine of [chromium, webkit]) it(`reconciles a retried edit and keeps
 })
 
 for (const engine of [chromium, webkit]) it(`recovers the inline Outcome select from a stale change and a lost response in ${engine.name()}`, { timeout: 180000 }, async () => {
-  await withClientWorkspace(engine, { contextOptions: { viewport: { width: 1440, height: 900 } } }, async ({ page, task, operate, open }) => {
+  await withClientWorkspace(engine, { contextOptions: { viewport: { width: 1440, height: 900 } }, actors: [{ id: 'builder', kind: 'agent', displayName: 'Builder' }] }, async ({ page, task, operate, open }) => {
     const { result: { taskId } } = await operate('task.create', { title: 'Approve release notes', outcome: 'abandoned' })
     await open()
     const panel = page.getByRole('dialog', { name: 'Task details' })
@@ -1968,7 +1979,8 @@ for (const engine of [chromium, webkit]) it(`recovers the inline Outcome select 
     await change
     const alert = panel.getByRole('alert')
     await alert.getByText('Your selection was not saved.', { exact: true }).waitFor()
-    await alert.getByText(/changed Outcome to Dead end/).waitFor({ timeout: 30000 })
+    // Signatures can still be checking, so the author is named once that write is confirmed.
+    await alert.getByText('Alice · human changed Outcome to Dead end', { exact: true }).waitFor({ timeout: 30000 })
     assert.equal(await alert.getByText(/draft/).count(), 0, 'an Outcome select keeps no draft')
     await alert.getByRole('button', { name: 'Dismiss', exact: true }).waitFor()
     await page.waitForFunction(() => document.querySelector('.side-panel select')?.value === 'dead-end')
@@ -1999,6 +2011,28 @@ for (const engine of [chromium, webkit]) it(`recovers the inline Outcome select 
     assert.equal(attempts.length, 2)
     assert.deepEqual(attempts[0], attempts[1])
     assert.equal((await task(taskId)).task.outcome, 'completed')
+    await page.unroute('**/automerge/operations')
+
+    // A saved request outlives a reload. Replayed after another change, it still gets the select's copy. That change
+    // claims Builder but is written through Alice's runtime, so it is flagged and nobody is credited with it.
+    let unsent = false
+    await page.route('**/automerge/operations', async route => {
+      if (!unsent && route.request().postDataJSON().type === 'task.update') {
+        unsent = true
+        await route.abort('failed')
+      } else await route.continue()
+    })
+    await select.selectOption('abandoned')
+    await retry.waitFor()
+    await page.unroute('**/automerge/operations')
+    const latest = (await task(taskId)).revisions.outcome
+    await operate('task.update', { taskId, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: latest } }, 'builder')
+    await page.reload()
+    await page.getByRole('button', { name: 'Retry saved request', exact: true }).click()
+    const refused = page.getByRole('alert').filter({ hasText: 'Your selection was not saved.' })
+    await refused.getByText('Outcome now shows Dead end', { exact: true }).waitFor()
+    assert.doesNotMatch(await refused.innerText(), /draft|refresh its context|Builder/)
+    assert.equal((await task(taskId)).task.outcome, 'dead-end')
   })
 })
 
