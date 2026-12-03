@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { classifyPath, createPlan, gateScriptChanges, parseArguments, planForFiles } from '../scripts/verify-plan.js'
+import { classifyPath, createPlan, testFile, gateScriptChanges, parseArguments, planForFiles } from '../scripts/verify-plan.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
@@ -23,8 +23,9 @@ it('classifies every current lib, scripts, and support file explicitly', () => {
 
 it('keeps every test file run by test:qualification in the qualification tier', () => {
   const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-  const files = scripts['test:qualification'].split(/\s+/).filter(word => /^test\/[^/]+\.test\.js$/.test(word))
+  const files = scripts['test:qualification'].split(/\s+/).filter(word => word.includes('.test.js'))
   assert.ok(files.length > 0, 'test:qualification names its test files')
+  assert.deepEqual(files.filter(path => !testFile.test(path)), [], 'name each test file as a plain test/ path so it can be classified')
   assert.deepEqual(files.filter(path => classifyPath(path)?.name !== 'qualification-test'), [])
 })
 

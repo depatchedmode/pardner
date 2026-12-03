@@ -204,7 +204,7 @@ const equal = (left, right) => JSON.stringify(canonical(left)) === JSON.stringif
 
 const gateScripts = ['test', 'verify', 'test:acceptance', 'test:qualification', 'test:runtime', 'test:cli', 'test:ui', 'ui:build']
 const regressionScripts = new Set(['test:qualification', 'test:runtime', 'test:cli', 'test:ui'])
-const testFile = /^test\/[^\s'"`$;&|<>]+\.test\.js$/
+export const testFile = /^test\/[^\s'"`$;&|<>]+\.test\.js$/
 
 // Compare each version's gate commands with the merge base. Only a regression command whose
 // tokens are unchanged apart from inserted test files is additive; anything else is a change.
