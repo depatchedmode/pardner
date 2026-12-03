@@ -605,3 +605,26 @@ it('rebuilds from signed files offline when the index is absent or belongs to a 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it('reads the Activity of the operations that wrote a vein’s and a goal’s fields on the board view', async () => {
+  await withHub(async ({ server }) => {
+    const runtime = server.store
+    const write = (operationId, type, payload) => runtime.execute({ operationId, type, actorId: 'alice', payload })
+    const { result: { veinId, goalId } } = await write('vein', 'vein.create', { title: 'Edge caching', goal: { title: 'p95 under 200ms' } })
+    const outcomes = {}
+    for (const [kind, id] of [['vein', veinId], ['goal', goalId]]) {
+      const { revisions } = runtime.recordContext(kind, id, false)
+      const receipt = await write(`${kind}-outcome`, `${kind}.update`, { [`${kind}Id`]: id, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: revisions.outcome } })
+      outcomes[kind] = receipt.operationId
+    }
+    await ready(runtime)
+    for (const [kind, id] of [['vein', veinId], ['goal', goalId]]) {
+      const legacy = runtime.recordContext(kind, id, false)
+      const { revisionActivity, ...paged } = runtime.recordContext(kind, id, true)
+      same(paged, legacy, `${kind}: the board view adds only revisionActivity`)
+      assert.equal(legacy.revisionActivity, undefined)
+      assert.deepEqual(legacy.revisions.outcome, [outcomes[kind]])
+      assert.ok(revisionActivity.some(entry => entry.key === outcomes[kind] && entry.shows.actorId === 'alice'), `${kind}: the outcome's writer is listed`)
+    }
+  })
+})

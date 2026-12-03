@@ -20,7 +20,7 @@ import { describeEvent, sortEvents } from './events.js'
 import { boardData, dictionary } from './board-data.js'
 import { emptyFields, unreadableLines } from './unreadable.js'
 import { useActivityPages } from './activity-pages.js'
-import { activityRows, alternativeChangedBySomeoneElse, authorshipNote, changedBySomeoneElse, describeChange, describeRecord, emptyReview, needsReview, newerAuthors, reviewNotice, rootAuthorshipNote, signerLine } from './attribution.js'
+import { activityRows, alternativeChangedBySomeoneElse, authorshipNote, changedBySomeoneElse, describeChange, describeRecord, emptyReview, needsReview, newerAuthors, reviewNotice, rootAuthorshipNote, signerLine, staleOutcomeNotice } from './attribution.js'
 
 const OutcomeOptions = () => <><option value="">No outcome</option>{OUTCOMES.map(value =>
   <option key={value} value={value}>{LABELS[value]}</option>)}</>
@@ -111,6 +111,37 @@ const FORM_SLOTS = ['task.update', 'task.handoff', 'todo.add', 'comment.add', 't
 const labelActor = (actor) =>
   actor ? `${actor.displayName || actor.handle} · ${actor.kind}` : 'Unassigned'
 
+// Only an Outcome select sends an update of the outcome alone: the edit form has no Outcome field, and veins and
+// goals have no other update control. Read from the request itself, so a replay after a reload is recognised too.
+function outcomeSelectTarget({ type, payload } = {}) {
+  const kind = /^(task|vein|goal)\.update$/.exec(type ?? '')?.[1]
+  const fields = Object.keys(payload?.updates ?? {})
+  return kind && fields.length === 1 && fields[0] === 'outcome' ? { kind, id: payload[`${kind}Id`] } : null
+}
+
+// The record an Outcome select was refused on, reread whenever the board moves, with the Activity entries of the
+// operations that wrote it. `settled` is the Actor its notice has named for this refusal (see staleOutcomeNotice).
+function useRefusedOutcome(request, error, target, actor, version) {
+  const [read, setRead] = useState(null)
+  useEffect(() => {
+    if (!target) return undefined
+    let stale = false
+    const { kind, id } = target
+    request(`/automerge/${kind}/${id}/context${kind === 'task' && actor ? `?actor=${encodeURIComponent(actor)}` : ''}`)
+      .then(context => {
+        if (stale) return
+        setRead(current => ({
+          error, record: context[kind], revisions: context.revisions, activity: context.revisionActivity ?? null,
+          register: `${kind}Fields`, settled: current?.error === error ? current.settled : null,
+        }))
+      })
+      .catch(() => { /* Keep the last reading; without one the notice says only that the outcome changed. */ })
+    return () => { stale = true }
+  }, [request, error, target, actor, version])
+  const current = target && read?.error === error ? read : null
+  return { read: current, settle: by => setRead(value => (value?.error === error ? { ...value, settled: by } : value)) }
+}
+
 function BoardSelect(props) {
   return <span className="board-select">
     <select {...props} />
@@ -154,16 +185,16 @@ function MarkdownBody({ children, extraPlugins = [], labelFor, assigneeHandle })
   )
 }
 // Buttons are type="button": the notice can sit inside the form that failed.
-function ErrorNotice({ error, retry, busy, onDismiss }) {
+// `notice` replaces the server text when an Outcome select was refused: that control keeps no draft.
+function ErrorNotice({ error, retry, busy, onDismiss, notice = null }) {
   if (!error) return null
+  const follow = notice?.detail ?? (error.code === 'STALE_UPDATE'
+    ? 'Your draft is preserved. Review the latest context before making a new edit.'
+    : 'Your last confirmed data remains available.')
   return (
     <div className="error" role="alert">
-      <strong>{error.message}</strong>
-      {(error.code === 'STALE_UPDATE' || !error.preflight) && <p>
-        {error.code === 'STALE_UPDATE'
-          ? 'Your draft is preserved. Review the latest context before making a new edit.'
-          : 'Your last confirmed data remains available.'}
-      </p>}
+      <strong>{notice?.heading ?? error.message}</strong>
+      {(notice || error.code === 'STALE_UPDATE' || !error.preflight) && <p>{follow}</p>}
       {(retry || onDismiss) && <div className="actions">
         {retry && <button type="button" aria-disabled={busy} onClick={retry}>Retry saved request</button>}
         {onDismiss && <button type="button" onClick={onDismiss}>Dismiss</button>}
@@ -332,7 +363,8 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const [activityActor, setActivityActor] = useState('')
   const [activityShow, setActivityShow] = useState('changes')
   const [error, setError] = useState(null)
-  // { type, taskId } of the operation that failed, so its message renders beside that form.
+  // { type, taskId, outcomeSelect } of the operation that failed, so its message renders beside that form.
+  // outcomeSelect is the { kind, id } an Outcome select changed: that control keeps no draft.
   const [errorOrigin, setErrorOrigin] = useState(null)
   const [busy, setBusy] = useState(false)
   const [confirmedOperation, setConfirmedOperation] = useState(null)
@@ -570,7 +602,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     const origin = requestOrigin.payload
     const todoId = requestOrigin.type === 'todo.complete' ? origin.commentId : null
     setErrorOrigin({ type: requestOrigin.type, taskId: todoId ? doc.comments[todoId]?.taskId : origin?.taskId,
-      recordId: origin?.veinId ?? origin?.goalId, todoId })
+      recordId: origin?.veinId ?? origin?.goalId, todoId, outcomeSelect: outcomeSelectTarget(requestOrigin) })
     if (pending && !replay) {
       setError({
         message: 'Resolve the saved request before starting another change.',
@@ -654,6 +686,9 @@ export function Workspace({ config, reloadConfiguration, session }) {
     setFilter(assignee); setStateFilter(state); setVeinFilter(vein); setTodoFilter(todoFor); setView('board')
   }
   const retryConnection = () => setRetryGeneration(value => value + 1)
+  const refusedOutcome = useRefusedOutcome(request, error,
+    error?.code === 'STALE_UPDATE' ? errorOrigin?.outcomeSelect ?? null : null, actor,
+    `${doc?.heads?.join(',')}|${doc?.activityPage?.version}`)
   if (!doc) return <main className="connection">
     <h1>Pardner</h1>
     <p role="status">{connectionError ? 'The project board isn’t reachable yet.' : 'Opening the project board…'}</p>
@@ -714,11 +749,24 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const errorSlot = !error ? null : /^(goal|vein)\./.test(errorOrigin?.type ?? '') ? (view === 'goals' ? 'record' : 'page')
     : creating ? 'create' : selected
     ? (errorOrigin?.taskId === selected ? errorOrigin.type : 'panel') : 'page'
+  const { read: outcomeRead } = refusedOutcome
+  const outcomeNotice = error?.code === 'STALE_UPDATE' && errorOrigin?.outcomeSelect ? staleOutcomeNotice({
+    // The standalone service sends the whole Activity with the board instead of indexed revision entries.
+    read: outcomeRead && { ...outcomeRead, activity: outcomeRead.activity ?? doc.activity },
+    current: error.details?.current,
+    attribution: doc.attribution,
+    settled: outcomeRead?.settled,
+    actorLabel: id => (actors[id] ? labelActor(actors[id]) : null),
+    valueLabel: value => (value ? LABELS[value] ?? String(value) : 'No outcome'),
+  }) : null
+  // Remember a named author so a later check of unrelated changes does not unname it (adjusting state in render).
+  if (outcomeNotice?.by && outcomeRead && outcomeRead.settled !== outcomeNotice.by) refusedOutcome.settle(outcomeNotice.by)
   const errorNotice = <ErrorNotice
     error={error}
     retry={pending ? retrySavedRequest : null}
     busy={busy}
     onDismiss={pending ? null : () => setError(null)}
+    notice={outcomeNotice}
   />
   const pendingTodoId = pending?.type === 'todo.complete' && doc.comments[pending.payload.commentId]?.taskId === selected
     ? pending.payload.commentId : null
@@ -1594,7 +1642,7 @@ function TaskDetail({
         (!Object.hasOwn(previousRevisions, field) || observed !== JSON.stringify(previousRevisions[field]))
     })
     : []
-  const newerGroups = newerAuthors({ fields: newerFields, taskId, revisions, attribution: lookups.attribution, activity: context.revisionActivity ?? taskActivity.entries })
+  const newerGroups = newerAuthors({ fields: newerFields, id: taskId, revisions, attribution: lookups.attribution, activity: context.revisionActivity ?? taskActivity.entries })
   const listFields = fields => fields.length < 2 ? fields.join('') : `${fields.slice(0, -1).join(', ')} and ${fields.at(-1)}`
   const newerNotice = newerGroups.map(({ by, unconfirmed, fields }) =>
     `${by ? `${labelActor(actors[by])}${unconfirmed ? ' (unconfirmed, see Activity)' : ''}` : 'Someone'} saved ${fields.length === 1 && fields[0] === 'tags' ? '' : 'a '}newer ${listFields(fields)}`).join('; ')

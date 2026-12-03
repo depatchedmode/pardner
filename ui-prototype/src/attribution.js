@@ -271,8 +271,9 @@ export function rootAuthorshipNote(attribution, { authorshipStatus, writers }) {
  * operation's Actor, confirmed only when that operation's own entry is signed and unflagged and no other change
  * wrote it or into it (`registers`, from the service), and nothing is still being read. Otherwise it is unconfirmed,
  * credited to the Actor of the change that did write it where that change names one, else to no one.
+ * `register` is the register family (`taskFields`, `veinFields`, `goalFields`).
  */
-export function newerAuthors({ fields, taskId, revisions = {}, activity = [], attribution = null }) {
+export function newerAuthors({ fields, id: recordId, revisions = {}, activity = [], attribution = null, register = 'taskFields' }) {
   const reading = Boolean(attribution) && (attribution.summary?.activityRefreshing || (attribution.summary?.notDerived ?? 0) > 0 || (attribution.summary?.checking ?? 0) > 0)
   const groups = []
   const credit = (by, unconfirmed, field) => {
@@ -284,7 +285,7 @@ export function newerAuthors({ fields, taskId, revisions = {}, activity = [], at
     const ids = Array.isArray(own(revisions, field)) ? revisions[field] : []
     if (!ids.length) credit(null, true, field)
     for (const id of ids) {
-      const changedBy = own(own(attribution?.registers, `taskFields:${taskId}:${field}`), id)?.changedBy
+      const changedBy = own(own(attribution?.registers, `${register}:${recordId}:${field}`), id)?.changedBy
       if (Array.isArray(changedBy) && changedBy.length) {
         for (const writer of changedBy) credit(typeof writer?.actorId === 'string' ? writer.actorId : null, true, field)
         continue
@@ -297,4 +298,35 @@ export function newerAuthors({ fields, taskId, revisions = {}, activity = [], at
     }
   }
   return groups
+}
+
+const sameIds = (a, b) => a.length === b.length && [...a].sort().every((id, index) => id === [...b].sort()[index])
+
+/**
+ * Copy for an Outcome select refused because the outcome changed since it was read. A select keeps no draft.
+ * `read` is the record reread after the refusal (`record`, `revisions`, `activity` holding the entries of the
+ * operations that wrote it, and its `register` family); `current` is the outcome revisions the service reported
+ * when it refused. The stored value is described only when the reread record holds exactly those revisions, and its
+ * author is named only when the change that wrote it is confirmed (`newerAuthors`). `settled` is the Actor already
+ * named for this refusal: checking unrelated changes elsewhere does not withdraw it, but a flag on that change or
+ * another writer of the value does. Returns `{ heading, detail, by }`, where `by` is the Actor named, if any.
+ */
+export function staleOutcomeNotice({ read = null, current = null, attribution = null, settled = null, actorLabel, valueLabel }) {
+  const detail = 'Your selection was not saved.'
+  const ids = read?.revisions?.outcome
+  if (!read?.record || !Array.isArray(ids) || !Array.isArray(current) || !sameIds(ids, current)) {
+    return { heading: 'Outcome changed since you opened it', detail, by: null }
+  }
+  if (ids.length > 1) return { heading: 'Outcome is now disputed', detail, by: null }
+  const confirmedAuthor = checking => {
+    const groups = newerAuthors({
+      fields: ['outcome'], id: read.record.id, revisions: read.revisions, activity: read.activity, attribution: checking, register: read.register,
+    })
+    return groups.length === 1 && !groups[0].unconfirmed ? groups[0].by : null
+  }
+  const steady = settled && attribution ? confirmedAuthor({ ...attribution, summary: {} }) === settled : false
+  const by = confirmedAuthor(attribution) ?? (steady ? settled : null)
+  const label = by ? actorLabel(by) : null
+  const value = valueLabel(read.record.outcome ?? null)
+  return { heading: label ? `${label} changed Outcome to ${value}` : `Outcome now shows ${value}`, detail, by: label ? by : null }
 }

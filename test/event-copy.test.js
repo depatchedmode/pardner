@@ -2,7 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { eventGroup } from '../shared/activity-group.js'
 import { OUTCOME_LABELS, describeEvent, eventText, sortEvents } from '../ui-prototype/src/events.js'
-import { emptyReview, reviewNotice } from '../ui-prototype/src/attribution.js'
+import { emptyReview, reviewNotice, staleOutcomeNotice } from '../ui-prototype/src/attribution.js'
 
 const actors = {
   alice: { id: 'alice', handle: 'alice', kind: 'human', displayName: 'Alice Moreno' },
@@ -388,7 +388,7 @@ describe('the edit form’s newer-field notice', async () => {
   const copy = entry('op-copy', 'bob', '2026-01-01T11:00:00.000Z', ['title'], { review: true, flags: { mismatch: true } })
   const rows = [copy, alice].map(item => ({ entry: item, actorId: item.shows.actorId, changes: item.shows.changes }))
   const attribution = { registers: {}, summary: { notDerived: 0, checking: 0, pending: 0 } }
-  const notice = overrides => newerAuthors({ fields: ['title'], taskId: 't1', revisions: { title: ['op-alice'] }, historyRows: rows, activity: [copy, alice], attribution, ...overrides })
+  const notice = overrides => newerAuthors({ fields: ['title'], id: 't1', revisions: { title: ['op-alice'] }, historyRows: rows, activity: [copy, alice], attribution, ...overrides })
   it('credits the Actor of the change that wrote the current value, not the newest entry that mentions the field', () => {
     assert.deepEqual(notice(), [{ by: 'alice', unconfirmed: false, fields: ['title'] }])
   })
@@ -398,5 +398,58 @@ describe('the edit form’s newer-field notice', async () => {
     const altered = { ...attribution, registers: { 'taskFields:t1:title': { 'op-alice': { changedBy: [{ change: 'x', actorId: null, state: 'signed', review: true }] } } } }
     assert.deepEqual(notice({ attribution: altered }), [{ by: null, unconfirmed: true, fields: ['title'] }])
     assert.deepEqual(notice({ attribution: { ...attribution, summary: { notDerived: 3 } } }), [{ by: 'alice', unconfirmed: true, fields: ['title'] }])
+  })
+})
+
+describe('a refused Outcome select', () => {
+  const entry = (key, actorId, state = 'signed') => ({
+    id: `${key}-change`, kind: 'operation', key, review: false, flags: {},
+    shows: { operationId: key, type: 'vein.update', actorId, changes: [{ field: 'outcome', old: null, new: 'dead-end', oldVerified: true }] },
+    changes: [{ hash: `${key}-change`, state, machineId: 'machine-alice' }],
+  })
+  const read = {
+    record: { id: 'vein-1', outcome: 'dead-end' }, revisions: { outcome: ['op-builder'] },
+    activity: [entry('op-builder', 'builder')], register: 'veinFields',
+  }
+  const actors = { builder: { displayName: 'Builder', kind: 'agent' } }
+  const actorLabel = id => (actors[id] ? `${actors[id].displayName} · ${actors[id].kind}` : null)
+  const valueLabel = value => (value === 'dead-end' ? 'Dead end' : value == null ? 'No outcome' : String(value))
+  const attribution = { registers: {}, summary: { notDerived: 0, checking: 0, pending: 0 } }
+  const notice = overrides => staleOutcomeNotice({ read, current: ['op-builder'], attribution, actorLabel, valueLabel, ...overrides })
+  const saved = 'Your selection was not saved.'
+
+  it('names the confirmed author and stored outcome, and does not claim a draft', () => {
+    assert.deepEqual(notice(), { heading: 'Builder · agent changed Outcome to Dead end', detail: saved, by: 'builder' })
+  })
+
+  it('names the stored outcome without an author while that write is unconfirmed or altered', () => {
+    assert.equal(notice({ read: { ...read, activity: [entry('op-builder', 'builder', 'pending')] } }).heading, 'Outcome now shows Dead end')
+    const altered = { registers: { 'veinFields:vein-1:outcome': { 'op-builder': { changedBy: [{ actorId: 'alice' }] } } }, summary: {} }
+    assert.deepEqual(notice({ attribution: altered }), { heading: 'Outcome now shows Dead end', detail: saved, by: null })
+    assert.equal(notice({ read: { ...read, activity: [] } }).heading, 'Outcome now shows Dead end', 'the writing entry is not available')
+  })
+
+  it('describes no stored value until the reread record holds the revisions the service refused against', () => {
+    const fallback = { heading: 'Outcome changed since you opened it', detail: saved, by: null }
+    assert.deepEqual(notice({ read: null }), fallback)
+    assert.deepEqual(notice({ current: undefined }), fallback)
+    assert.deepEqual(notice({ read: { ...read, revisions: { outcome: ['op-mine-before'] } }, current: ['op-builder'] }), fallback)
+  })
+
+  it('says a disputed outcome is disputed instead of naming one value', () => {
+    const disputed = { ...read, revisions: { outcome: ['op-builder', 'op-other'] }, activity: [entry('op-builder', 'builder'), entry('op-other', 'builder')] }
+    assert.deepEqual(notice({ read: disputed, current: ['op-other', 'op-builder'] }), { heading: 'Outcome is now disputed', detail: saved, by: null })
+  })
+
+  it('keeps a named author while unrelated changes are checked, but not once this write is flagged', () => {
+    const checking = { ...attribution, summary: { notDerived: 2, checking: 1 } }
+    assert.equal(notice({ attribution: checking }).heading, 'Outcome now shows Dead end', 'not named before it was confirmed')
+    assert.equal(notice({ attribution: checking, settled: 'builder' }).heading, 'Builder · agent changed Outcome to Dead end')
+    const flagged = { ...read, activity: [{ ...entry('op-builder', 'builder'), review: true }] }
+    assert.equal(notice({ read: flagged, attribution: checking, settled: 'builder' }).heading, 'Outcome now shows Dead end')
+  })
+
+  it('names a cleared outcome as no outcome', () => {
+    assert.equal(notice({ read: { ...read, record: { id: 'vein-1', outcome: null } } }).heading, 'Builder · agent changed Outcome to No outcome')
   })
 })
