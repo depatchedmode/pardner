@@ -106,6 +106,18 @@ that file; `--data`, `--server`, and `--token` override connection settings. The
 equivalent environment variables are `PARDNER_DATA_DIR`, `PARDNER_LOCAL_URL`, and
 `PARDNER_API_TOKEN`. `npm run sync` also starts this runtime.
 
+A command that finds no `connection.json`, and was not given `--server` or a token,
+fails before any request with `NO_CONNECTION`. The message names the directory it
+looked in and tells you to pass `--data` or `PARDNER_DATA_DIR` for the directory
+`pardner serve` already uses. Starting a service in the directory that lacks the
+file creates a separate workspace. When the file is present and nothing answers at
+its URL, the error is `LOCAL_SERVICE_UNAVAILABLE`: it names that URL, the
+directory, and `pardner serve --data` for that same directory. A service that
+answers and rejects the credential stays `AUTH_REQUIRED` and still names the
+directory. Client commands use `client-connection.json` the same way: a missing
+file is `NO_CONNECTION`, a client that does not answer is `CLIENT_NOT_RUNNING`,
+and a process that answers but rejects the client is `PORT_IN_USE`.
+
 The standalone service is **not** the client. It keeps its own data, so its tasks do
 not appear in `pardner up`, and the client's projects do not appear here. It serves
 no other machine: it signs its project genesis with a one-time key that it does not

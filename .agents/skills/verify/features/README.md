@@ -4,6 +4,8 @@ Start with the changed behavior and read the corresponding entry. These are
 maintained routes to evidence, not a claim that every feature or edge case is
 already covered. Match the exact assertions to the task's expected result.
 
+- [CLI connection errors](cli-connection.md): a missing connection file, a stopped
+  service, and a rejected credential, for `connection.json` and `client-connection.json`.
 - [Tasks, comments, and safe retry](tasks.md): browser/CLI authoring, attribution,
   stale drafts, operation replay, and restart. Includes the retained CLI smoke.
 - [Goals and veins](goals-veins.md): membership, deliberate verdicts, concurrent

@@ -28,7 +28,13 @@ node bin/pardner.js up --harness openai-codex --name Alpha --managed-by T3
 its data directory. If none answers, it starts a detached `client serve` with the
 same setup flags, waits up to 15 s, and logs to `client.log` (mode 0600) in that
 directory. The directory is the per-user `~/.pardner/client` unless you pass
-`--data DIR`; every client command accepts the same `--data`. A port that answers
+`--data DIR`; every client command accepts the same `--data`. Other client
+commands do not start a client. A directory with no `client-connection.json`
+fails with `NO_CONNECTION` and names that directory; pass `--data` for the
+directory `pardner up` already uses. Starting a client in a new directory creates
+a separate workspace. A saved client that does not answer is `CLIENT_NOT_RUNNING`
+and names the URL in `client-connection.json`; `pardner up --data` that same
+directory reopens it. A port that answers
 but is not this client reports `PORT_IN_USE`; nothing is stopped. Stop the
 service with `pardner client stop`, which uses the operator-only shutdown route on
 the loopback surface and waits until the directory is released. An agent or

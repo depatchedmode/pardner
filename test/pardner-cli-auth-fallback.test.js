@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { cli, startCliService } from '../support/cli-resources.js'
+import { cli, startCliService, cliEnvironment, CLI_PATH } from '../support/cli-resources.js'
 
 const exec = promisify(execFile)
 async function fixture(run, handler) {
@@ -42,6 +42,8 @@ it('returns structured auth failures for reads without opening a local store', a
       const output = await cli(directory, [...args, '--server', server])
       assert.equal(output.code, 1)
       assert.equal(output.result.error.code, 'AUTH_REQUIRED')
+      assert.match(output.result.error.message, /rejected a request with no credential/)
+      assert.match(output.result.error.message, /no connection\.json/)
     }
   })
 })
@@ -59,6 +61,10 @@ it('reports an unavailable local service for reads and writes without opening st
       const output = await cli(directory, [...args, '--server', server])
       assert.equal(output.result.error.code, 'LOCAL_SERVICE_UNAVAILABLE')
       assert.equal(output.code, 1)
+      assert.match(output.result.error.message, /Could not reach the Pardner service/)
+      assert.ok(output.result.error.message.includes(server))
+      assert.match(output.result.error.message, /no connection\.json/)
+      assert.doesNotMatch(output.result.error.message, /sync server/)
     }
   })
 })
@@ -81,6 +87,67 @@ it('does not commit when the requested task is missing', async () => {
     assert.equal(await git('rev-parse', 'HEAD'), before)
   }, (_req, res) => { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Task missing', code: 'NOT_FOUND' })) })
 })
+async function run(args, { cwd, env } = {}) {
+  try {
+    const output = await exec(process.execPath, [CLI_PATH, ...args], { cwd, env: cliEnvironment(env) })
+    return { code: 0, result: JSON.parse(output.stdout) }
+  } catch (error) {
+    if (!error.stdout) throw error
+    return { code: error.code ?? 1, result: JSON.parse(error.stdout) }
+  }
+}
+
+it('names a missing connection.json before an unauthenticated request', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-no-connection-'))
+  const requests = []
+  const server = createServer((req, res) => {
+    requests.push(req.url)
+    res.writeHead(401, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: 'Unauthorized', code: 'AUTH_REQUIRED' }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = String(server.address().port)
+  const url = `http://127.0.0.1:${port}`
+  try {
+    const data = join(root, '.pardner')
+    const output = await run(['status'], { cwd: root, env: { PARDNER_HTTP_PORT: port } })
+    assert.equal(output.code, 1)
+    assert.equal(output.result.error.code, 'NO_CONNECTION')
+    assert.ok(output.result.error.message.includes(`No connection.json in ${data}`), output.result.error.message)
+    assert.match(output.result.error.message, /--data/)
+    assert.match(output.result.error.message, /PARDNER_DATA_DIR/)
+    assert.match(output.result.error.message, /pardner serve/)
+    assert.match(output.result.error.message, /separate workspace/)
+    assert.equal(requests.length, 0)
+
+    const missing = join(root, 'missing-dir')
+    const gone = await run(['tasks'], { cwd: root, env: { PARDNER_DATA_DIR: missing, PARDNER_HTTP_PORT: port } })
+    assert.equal(gone.result.error.code, 'NO_CONNECTION')
+    assert.ok(gone.result.error.message.includes(`No connection.json in ${missing}`), gone.result.error.message)
+    assert.equal(requests.length, 0)
+
+    await mkdir(data, { recursive: true })
+    await writeFile(join(data, 'connection.json'), JSON.stringify({ httpUrl: url, token: 'test-token' }))
+    const rejected = await run(['status', '--data', data], { cwd: root })
+    assert.equal(rejected.result.error.code, 'AUTH_REQUIRED')
+    assert.match(rejected.result.error.message, /credential in connection\.json/)
+    assert.ok(rejected.result.error.message.includes(data), rejected.result.error.message)
+    assert.ok(rejected.result.error.message.includes(url))
+    assert.equal(requests.length, 1)
+
+    await new Promise(resolve => server.close(() => resolve()))
+    const stopped = await run(['status', '--data', data], { cwd: root })
+    assert.equal(stopped.result.error.code, 'LOCAL_SERVICE_UNAVAILABLE')
+    assert.ok(stopped.result.error.message.includes(`Could not reach the Pardner service at ${url}`), stopped.result.error.message)
+    assert.ok(stopped.result.error.message.includes(`connection.json in ${data}`))
+    assert.ok(stopped.result.error.message.includes(`pardner serve --data ${data}`))
+    assert.doesNotMatch(stopped.result.error.message, /sync server/)
+  } finally {
+    await new Promise(resolve => server.close(() => resolve()))
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('records a trace and links the actual Git commit through shared operations', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-commit-'))
   const data = join(directory, '.pardner')
