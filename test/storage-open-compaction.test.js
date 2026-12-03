@@ -6,27 +6,7 @@ import { join } from 'node:path'
 import { once } from 'node:events'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { STORAGE_LOCK_PREFIX } from '../lib/storage-lease.js'
-
-async function withStorage(run) {
-  const directory = await fs.mkdtemp(join(tmpdir(), 'pardner-storage-'))
-  try {
-    await run(directory)
-  } finally {
-    await fs.rm(directory, { recursive: true, force: true })
-  }
-}
-
-/** Every file under a directory with a hash of its bytes. */
-async function fileHashes(directory) {
-  const { createHash } = await import('node:crypto')
-  const hashes = {}
-  for (const entry of await fs.readdir(directory, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue
-    const path = join(entry.parentPath, entry.name)
-    hashes[path.slice(directory.length + 1)] = createHash('sha256').update(await fs.readFile(path)).digest('hex')
-  }
-  return hashes
-}
+import { withStorage, fileHashes } from '../support/storage-fixtures.js'
 
 describe('idle compaction of a store opened soft-due', () => {
   const idleMs = 40
@@ -60,10 +40,10 @@ describe('idle compaction of a store opened soft-due', () => {
     it(`compacts a soft-due board opened without an edit once idle${signed ? ', after the first signature check' : ''}, and reopens it unchanged`, { timeout: 30000 }, async () => {
       const A = await import('@automerge/automerge')
       const { createHash } = await import('node:crypto')
-      const { openRuntime, seedSoftDueBoard, storedChunks } = await support()
+      const { openRuntime, seedSoftDueBoard, workspaceChunks } = await support()
       await withStorage(async directory => {
         const seeded = await seedSoftDueBoard(directory, { signed })
-        const others = await Promise.all(seeded.documents.filter(id => id !== seeded.boardId).map(id => storedChunks(directory, id)))
+        const others = await Promise.all(seeded.documents.filter(id => id !== seeded.boardId).map(id => workspaceChunks(directory, id)))
         const runtime = openRuntime(directory, { signed, compactionIdleMs: idleMs })
         let firstPassAt = null
         try {
@@ -74,12 +54,12 @@ describe('idle compaction of a store opened soft-due', () => {
           assert.ok(firstPassAt !== null, 'compaction was armed before the first background pass settled')
           assert.deepEqual(seen.map(metric => metric.documentId), [seeded.boardId], 'only the soft-due board is compacted')
           assert.deepEqual(seen[0].savedHeads, seeded.heads)
-          const chunks = await storedChunks(directory, seeded.boardId)
+          const chunks = await workspaceChunks(directory, seeded.boardId)
           assert.deepEqual(chunks.map(chunk => chunk.split(':')[0]), [`snapshot/${createHash('sha256').update(seeded.heads.join('')).digest('hex')}`])
           assert.deepEqual(A.getHeads(runtime.workspace.handle.doc()), seeded.heads)
           assert.equal(runtime.status().savedLocally, true)
           // The signature document is a lone snapshot: nothing to fold in, so it is left as it was.
-          assert.deepEqual(await Promise.all(seeded.documents.filter(id => id !== seeded.boardId).map(id => storedChunks(directory, id))), others)
+          assert.deepEqual(await Promise.all(seeded.documents.filter(id => id !== seeded.boardId).map(id => workspaceChunks(directory, id))), others)
           assert.equal(await new NodeFSStorageAdapter(join(directory, 'repo')).load([seeded.boardId, 'incremental-compaction']), undefined)
         } finally { await runtime.close() }
 
@@ -116,18 +96,18 @@ describe('idle compaction of a store opened soft-due', () => {
 
   for (const shape of ['tiny', 'not-due']) {
     it(`leaves a ${shape === 'tiny' ? 'board stored as one snapshot under 1 KiB' : 'board below the soft-due ratio'} byte-identical when opened read-only`, { timeout: 30000 }, async () => {
-      const { openRuntime, seedSoftDueBoard, storedChunks } = await support()
+      const { openRuntime, seedSoftDueBoard, workspaceChunks } = await support()
       await withStorage(async directory => {
         let boardId
         if (shape === 'tiny') {
           const fresh = await openRuntime(directory).init()
           try { boardId = fresh.workspace.handle.documentId } finally { await fresh.close() }
-          const [snapshot, ...rest] = await storedChunks(directory, boardId)
+          const [snapshot, ...rest] = await workspaceChunks(directory, boardId)
           assert.deepEqual(rest, [])
           assert.ok(Number(snapshot.split(':')[1]) < 1024, 'the fixture must be under the 1 KiB snapshot floor')
         } else {
           ({ boardId } = await seedSoftDueBoard(directory, { due: false }))
-          assert.ok((await storedChunks(directory, boardId)).some(chunk => chunk.startsWith('incremental/')))
+          assert.ok((await workspaceChunks(directory, boardId)).some(chunk => chunk.startsWith('incremental/')))
         }
         const before = await fileHashes(join(directory, 'repo'))
         const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
@@ -146,7 +126,7 @@ describe('idle compaction of a store opened soft-due', () => {
 
   it('recovers a store whose open-time compaction stopped during cleanup', { timeout: 30000 }, async () => {
     const A = await import('@automerge/automerge')
-    const { openRuntime, seedSoftDueBoard, storedChunks } = await support()
+    const { openRuntime, seedSoftDueBoard, workspaceChunks } = await support()
     await withStorage(async directory => {
       const seeded = await seedSoftDueBoard(directory)
       const image = await fs.mkdtemp(join(tmpdir(), 'pardner-crash-image-'))
@@ -174,7 +154,7 @@ describe('idle compaction of a store opened soft-due', () => {
         release()
         await runtime.close()
       }
-      const crashed = await storedChunks(image, seeded.boardId)
+      const crashed = await workspaceChunks(image, seeded.boardId)
       assert.ok(crashed.length === seeded.chunks.length + 1 && seeded.chunks.every(chunk => crashed.includes(chunk)), 'both chunk sets are on disk')
       assert.ok(await new NodeFSStorageAdapter(join(image, 'repo')).load([seeded.boardId, 'incremental-compaction']), 'the journal is on disk')
 
@@ -186,7 +166,7 @@ describe('idle compaction of a store opened soft-due', () => {
         assert.equal(Object.keys(recovered.getDoc().tasks).length, seeded.tasks)
         await pastIdle(recovered)
         assert.deepEqual(seen, [], 'the published snapshot already covers the heads')
-        assert.deepEqual((await storedChunks(image, seeded.boardId)).map(chunk => chunk.split('/')[0]), ['snapshot'])
+        assert.deepEqual((await workspaceChunks(image, seeded.boardId)).map(chunk => chunk.split('/')[0]), ['snapshot'])
         assert.equal(await new NodeFSStorageAdapter(join(image, 'repo')).load([seeded.boardId, 'incremental-compaction']), undefined)
       } finally {
         await recovered.close()
@@ -223,7 +203,7 @@ describe('idle compaction of a store opened soft-due', () => {
 
   it('reports a failed idle compaction of a read-only session on its own, with no storage error, and compacts when armed again', { timeout: 30000 }, async () => {
     const A = await import('@automerge/automerge')
-    const { openRuntime, seedSoftDueBoard, storedChunks } = await support()
+    const { openRuntime, seedSoftDueBoard, workspaceChunks } = await support()
     await withStorage(async directory => {
       const seeded = await seedSoftDueBoard(directory)
       const save = NodeFSStorageAdapter.prototype.save
@@ -249,7 +229,7 @@ describe('idle compaction of a store opened soft-due', () => {
         // Agents and export read these: nothing saved is at risk, so neither is blocked.
         assert.equal(runtime.status().storageError, null)
         assert.equal(runtime.status().savedLocally, true)
-        assert.deepEqual(await storedChunks(directory, seeded.boardId), seeded.chunks)
+        assert.deepEqual(await workspaceChunks(directory, seeded.boardId), seeded.chunks)
         assert.deepEqual(runtime.repo.persistedHeads.get(seeded.boardId), seeded.heads)
         assert.deepEqual(A.getHeads(runtime.workspace.handle.doc()), seeded.heads)
 
@@ -257,7 +237,7 @@ describe('idle compaction of a store opened soft-due', () => {
         runtime.compactOpenedDocuments()
         await untilCompacted(runtime, seen, seeded.boardId)
         assert.equal(snapshotWrites, 2)
-        assert.deepEqual((await storedChunks(directory, seeded.boardId)).map(chunk => chunk.split('/')[0]), ['snapshot'])
+        assert.deepEqual((await workspaceChunks(directory, seeded.boardId)).map(chunk => chunk.split('/')[0]), ['snapshot'])
         assert.equal(runtime.status().storageError, null)
       } finally {
         NodeFSStorageAdapter.prototype.save = save
@@ -269,7 +249,7 @@ describe('idle compaction of a store opened soft-due', () => {
   it('compacts once, at the edited heads, when an edit lands in the idle window armed at open', { timeout: 30000 }, async () => {
     const A = await import('@automerge/automerge')
     const { createHash } = await import('node:crypto')
-    const { openRuntime, seedSoftDueBoard, storedChunks } = await support()
+    const { openRuntime, seedSoftDueBoard, workspaceChunks } = await support()
     await withStorage(async directory => {
       const seeded = await seedSoftDueBoard(directory)
       const windowMs = 400
@@ -294,7 +274,7 @@ describe('idle compaction of a store opened soft-due', () => {
         assert.deepEqual(seen[0].savedHeads, receipt.heads)
         assert.deepEqual(runtime.repo.persistedHeads.get(seeded.boardId), receipt.heads)
         assert.deepEqual(A.getHeads(runtime.workspace.handle.doc()), receipt.heads)
-        assert.deepEqual((await storedChunks(directory, seeded.boardId)).map(chunk => chunk.split(':')[0]),
+        assert.deepEqual((await workspaceChunks(directory, seeded.boardId)).map(chunk => chunk.split(':')[0]),
           [`snapshot/${createHash('sha256').update(receipt.heads.join('')).digest('hex')}`])
       } finally { await runtime.close() }
     })

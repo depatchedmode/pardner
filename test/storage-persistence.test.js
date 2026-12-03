@@ -1,56 +1,15 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { DurableRepo } from '../lib/durable-repo.js'
+import { withStorage, noise, storedChunks, fileHashes } from '../support/storage-fixtures.js'
 
 // Automerge names snapshot chunks by a SHA-256 hex hash.
 const key = ['abcdef', 'snapshot', 'a1'.repeat(32)]
-
-async function withStorage(run) {
-  const directory = await fs.mkdtemp(join(tmpdir(), 'pardner-storage-'))
-  try {
-    await run(directory)
-  } finally {
-    await fs.rm(directory, { recursive: true, force: true })
-  }
-}
-
-// Text that does not compress, so chunk sizes follow what was written.
-function noise(length, seed = 209) {
-  let text = ''
-  while (text.length < length) {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
-    text += seed.toString(16)
-  }
-  return text.slice(0, length)
-}
-
-/** The chunks on disk for one document, read by a new adapter: `type/hash:bytes`. */
-async function storedChunks(directory, documentId) {
-  const adapter = new NodeFSStorageAdapter(directory)
-  const chunks = []
-  for (const type of ['snapshot', 'incremental']) {
-    for (const { key, data } of await adapter.loadRange([documentId, type])) chunks.push(`${type}/${key[2]}:${data.length}`)
-  }
-  return chunks
-}
-
-/** Every file under a directory with a hash of its bytes. */
-async function fileHashes(directory) {
-  const { createHash } = await import('node:crypto')
-  const hashes = {}
-  for (const entry of await fs.readdir(directory, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue
-    const path = join(entry.parentPath, entry.name)
-    hashes[path.slice(directory.length + 1)] = createHash('sha256').update(await fs.readFile(path)).digest('hex')
-  }
-  return hashes
-}
 
 describe('local persistence qualification', () => {
   it('reports background failures, rejects unsaved flushes, and retries without losing operations', async () => {

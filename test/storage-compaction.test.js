@@ -1,40 +1,11 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { DurableRepo, SNAPSHOT_INCREMENTAL_RATIO, SNAPSHOT_BACKSTOP_RATIO, COMPACTION_IDLE_MS } from '../lib/durable-repo.js'
-
-async function withStorage(run) {
-  const directory = await fs.mkdtemp(join(tmpdir(), 'pardner-storage-'))
-  try {
-    await run(directory)
-  } finally {
-    await fs.rm(directory, { recursive: true, force: true })
-  }
-}
-
-// Text that does not compress, so chunk sizes follow what was written.
-function noise(length, seed = 209) {
-  let text = ''
-  while (text.length < length) {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
-    text += seed.toString(16)
-  }
-  return text.slice(0, length)
-}
-
-/** The chunks on disk for one document, read by a new adapter: `type/hash:bytes`. */
-async function storedChunks(directory, documentId) {
-  const adapter = new NodeFSStorageAdapter(directory)
-  const chunks = []
-  for (const type of ['snapshot', 'incremental']) {
-    for (const { key, data } of await adapter.loadRange([documentId, type])) chunks.push(`${type}/${key[2]}:${data.length}`)
-  }
-  return chunks
-}
+import { withStorage, noise, storedChunks } from '../support/storage-fixtures.js'
 
 it('saves a reopened document\'s edits as small chunks, schedules idle compaction at SNAPSHOT_INCREMENTAL_RATIO, and stays readable by Repo', async () => {
   const A = await import('@automerge/automerge')
