@@ -29,6 +29,26 @@ it('keeps every test file run by test:qualification in the qualification tier', 
   assert.deepEqual(files.filter(path => classifyPath(path)?.name !== 'qualification-test'), [])
 })
 
+it('runs every qualification-classified test file from test:qualification', () => {
+  const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  const named = scripts['test:qualification'].split(/\s+/).filter(word => testFile.test(word))
+  const classified = readdirSync(join(root, 'test'))
+    .filter(name => name.endsWith('.test.js'))
+    .map(name => `test/${name}`)
+    .filter(path => classifyPath(path)?.name === 'qualification-test')
+  assert.deepEqual(classified.filter(path => !named.includes(path)), [])
+})
+
+it('routes browser conflict suites to test:ui, which names them', () => {
+  const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  const named = scripts['test:ui'].split(/\s+/)
+  for (const path of ['test/ui-conflicts.test.js', 'test/ui-record-conflicts.test.js']) {
+    assert.equal(classifyPath(path)?.name, 'ui-test', path)
+    assert.deepEqual(classifyPath(path)?.scripts, ['test:ui'])
+    assert.equal(named.includes(path), true, path)
+  }
+})
+
 it('plans conservative checks without confusing routine test:qualification with the deliberate gate', () => {
   const plan = planForFiles(['lib/storage-key.js', 'lib/workspace.js', 'ui-prototype/src/Pardner.jsx', 'lib/storage-key.js'])
   assert.deepEqual(plan.files, ['lib/storage-key.js', 'lib/workspace.js', 'ui-prototype/src/Pardner.jsx'])
