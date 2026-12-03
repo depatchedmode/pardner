@@ -162,7 +162,8 @@ export function classifyPath(path) {
     return { name: 'ui', scripts: ['test:ui'] }
   }
   if (/^test\/[^/]+\.test\.js$/.test(path)) {
-    if (/pardner-(ui|control-ui)|client-onboarding-ui|browser-connection/.test(path)) return { name: 'ui-test', scripts: ['test:ui'] }
+    // Browser conflict suites need the UI build and already run from test:ui. Match them before the qualification names.
+    if (/pardner-(ui|control-ui)|client-onboarding-ui|browser-connection|\/ui-(?:record-)?conflicts\.test\.js$/.test(path)) return { name: 'ui-test', scripts: ['test:ui'] }
     if (/storage|conflict|ticket/.test(path)) return { name: 'qualification-test', scripts: ['test:qualification'], qualification: 'Persistence or conflict regression evidence changed' }
     if (/pardner-cli|pardner-brand/.test(path)) return { name: 'cli-test', scripts: ['test:cli'] }
     return { name: 'regression-test', scripts: ['test:runtime'] }
