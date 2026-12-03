@@ -83,7 +83,7 @@ are refused without changing their bytes.
 
 ## Large-board reopen
 
-`test/storage-durability.test.js` covers the direct loader and its save path.
+`test/storage-persistence.test.js` covers the direct loader and its save path. `test/storage-compaction.test.js` covers compaction policy, and `test/storage-open-compaction.test.js` covers open-time compaction.
 The reopened board has the upstream loader's heads and view, through kills
 during and just after open, with Activity equal once it is derived again;
 overlapping snapshots with concurrent incremental tails load whole. An intact

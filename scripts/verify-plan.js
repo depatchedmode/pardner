@@ -163,6 +163,7 @@ export function classifyPath(path) {
   }
   if (/^test\/[^/]+\.test\.js$/.test(path)) {
     if (/pardner-(ui|control-ui)|client-onboarding-ui|browser-connection/.test(path)) return { name: 'ui-test', scripts: ['test:ui'] }
+    // The storage-durability split stays in this tier: storage-persistence, storage-compaction, storage-open-compaction.
     if (/storage|conflict|ticket/.test(path)) return { name: 'qualification-test', scripts: ['test:qualification'], qualification: 'Persistence or conflict regression evidence changed' }
     if (/pardner-cli|pardner-brand/.test(path)) return { name: 'cli-test', scripts: ['test:cli'] }
     return { name: 'regression-test', scripts: ['test:runtime'] }
