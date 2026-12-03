@@ -806,10 +806,18 @@ class AutomergeSyncServer {
 
     this.app.get(AUTOMERGE_PATHS.activity, (req, res) => {
       try {
-        const { cursor, performer: actor, subject, show, type, omit, order } = req.query
-        const values = [cursor, actor, subject, show, type, omit, order, req.query.limit]
+        const { cursor, performer: actor, subject, show, type, omit, order, operations } = req.query
+        const values = [cursor, actor, subject, show, type, omit, order, req.query.limit, operations]
         if (values.some(value => value !== undefined && (typeof value !== 'string' || value.length > 4096))) {
           throw Object.assign(new Error('Invalid Activity filters'), { code: 'INVALID_ARGUMENT' })
+        }
+        // The entries of named operations (comma-separated), such as those that wrote a field's current value.
+        if (operations !== undefined) {
+          const ids = operations.split(',')
+          if (values.slice(0, -1).some(value => value !== undefined) || ids.length > 20 || ids.some(id => !id)) {
+            throw Object.assign(new Error('Name up to 20 operations, without other Activity filters'), { code: 'INVALID_ARGUMENT' })
+          }
+          return res.json(this.store.operationActivity(ids))
         }
         const limit = req.query.limit === undefined ? 50 : Number(req.query.limit)
         if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
@@ -903,7 +911,7 @@ class AutomergeSyncServer {
     for (const kind of ['vein', 'goal']) {
       this.app.get(`/automerge/${kind}/:id/context`, (req, res) => {
         try {
-          res.json({ ...this.store.recordContext(kind, req.params.id, req.query.view === 'board'), status: this.store.status() })
+          res.json({ ...this.store.workspace[`${kind}Context`](req.params.id), status: this.store.status() })
         } catch (error) { operationFailure(res, error) }
       })
     }

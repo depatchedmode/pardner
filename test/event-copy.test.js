@@ -449,6 +449,20 @@ describe('a refused Outcome select', () => {
     assert.equal(notice({ read: flagged, attribution: checking, settled: 'builder' }).heading, 'Outcome now shows Dead end')
   })
 
+  it('names no author while authorship is being checked or rechecked, even one already named', () => {
+    for (const authorshipStatus of ['unknown', 'earlier', 'stale']) {
+      const rechecking = { ...attribution, authorshipStatus }
+      assert.equal(notice({ attribution: rechecking }).heading, 'Outcome now shows Dead end', authorshipStatus)
+      assert.equal(notice({ attribution: rechecking, settled: 'builder' }).heading, 'Outcome now shows Dead end', `${authorshipStatus}, named before`)
+    }
+    const refreshing = { ...attribution, summary: { ...attribution.summary, activityRefreshing: true } }
+    assert.equal(notice({ attribution: refreshing, settled: 'builder' }).heading, 'Outcome now shows Dead end', 'Activity is being rebuilt')
+  })
+
+  it('compares revisions as sets, as the service does', () => {
+    assert.equal(notice({ current: ['op-builder', 'op-builder'] }).by, 'builder')
+  })
+
   it('names a cleared outcome as no outcome', () => {
     assert.equal(notice({ read: { ...read, record: { id: 'vein-1', outcome: null } } }).heading, 'Builder · agent changed Outcome to No outcome')
   })

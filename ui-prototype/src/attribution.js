@@ -269,12 +269,13 @@ export function rootAuthorshipNote(attribution, { authorshipStatus, writers }) {
  * as `{ by, unconfirmed, fields }`, from the change that wrote the field's current value, not from the newest entry
  * that mentions it. Each current value names the operation that wrote it (`revisions`); it is credited to that
  * operation's Actor, confirmed only when that operation's own entry is signed and unflagged and no other change
- * wrote it or into it (`registers`, from the service), and nothing is still being read. Otherwise it is unconfirmed,
+ * wrote it or into it (`registers`, from the service), and nothing is still being read or rechecked
+ * (`authorshipStatus`: while it is set, `registers` are missing or from an earlier check). Otherwise it is unconfirmed,
  * credited to the Actor of the change that did write it where that change names one, else to no one.
  * `register` is the register family (`taskFields`, `veinFields`, `goalFields`).
  */
 export function newerAuthors({ fields, id: recordId, revisions = {}, activity = [], attribution = null, register = 'taskFields' }) {
-  const reading = Boolean(attribution) && (attribution.summary?.activityRefreshing || (attribution.summary?.notDerived ?? 0) > 0 || (attribution.summary?.checking ?? 0) > 0)
+  const reading = Boolean(attribution) && (Boolean(attribution.authorshipStatus) || attribution.summary?.activityRefreshing || (attribution.summary?.notDerived ?? 0) > 0 || (attribution.summary?.checking ?? 0) > 0)
   const groups = []
   const credit = (by, unconfirmed, field) => {
     const group = groups.find(candidate => candidate.by === by && candidate.unconfirmed === unconfirmed)
@@ -300,7 +301,8 @@ export function newerAuthors({ fields, id: recordId, revisions = {}, activity = 
   return groups
 }
 
-const sameIds = (a, b) => a.length === b.length && [...a].sort().every((id, index) => id === [...b].sort()[index])
+// Revisions compare as sets, as the service compares them when it checks expected revisions.
+const idSet = ids => [...new Set(ids)].sort().join('\n')
 
 /**
  * Copy for an Outcome select refused because the outcome changed since it was read. A select keeps no draft.
@@ -314,7 +316,7 @@ const sameIds = (a, b) => a.length === b.length && [...a].sort().every((id, inde
 export function staleOutcomeNotice({ read = null, current = null, attribution = null, settled = null, actorLabel, valueLabel }) {
   const detail = 'Your selection was not saved.'
   const ids = read?.revisions?.outcome
-  if (!read?.record || !Array.isArray(ids) || !Array.isArray(current) || !sameIds(ids, current)) {
+  if (!read?.record || !Array.isArray(ids) || !Array.isArray(current) || idSet(ids) !== idSet(current)) {
     return { heading: 'Outcome changed since you opened it', detail, by: null }
   }
   if (ids.length > 1) return { heading: 'Outcome is now disputed', detail, by: null }
@@ -324,7 +326,10 @@ export function staleOutcomeNotice({ read = null, current = null, attribution = 
     })
     return groups.length === 1 && !groups[0].unconfirmed ? groups[0].by : null
   }
-  const steady = settled && attribution ? confirmedAuthor({ ...attribution, summary: {} }) === settled : false
+  // Workspace-wide derivation counts say other changes are being read; they do not unname a confirmed author.
+  const steady = settled && attribution
+    ? confirmedAuthor({ ...attribution, summary: { ...attribution.summary, notDerived: 0, checking: 0 } }) === settled
+    : false
   const by = confirmedAuthor(attribution) ?? (steady ? settled : null)
   const label = by ? actorLabel(by) : null
   const value = valueLabel(read.record.outcome ?? null)

@@ -77,11 +77,12 @@ The visual control case measures field border contrast, checks persistent
 selection cues in forced colors, and checks the comment field on a touch tablet.
 The Outcome case checks the current result in the header, then opens **Task
 actions** and checks the select under **Set outcome** on desktop and at 375px.
-A stale Outcome select names who saved the stored outcome, here another Actor,
-once that write is confirmed, says the selection was not saved, and does not
-claim a draft was preserved. Dismiss leaves the select on the stored outcome. A
-saved Outcome request replayed after a reload and refused the same way gets the
-same copy.
+A stale Outcome select names who saved the stored outcome, here Alice from her
+own CLI, once that write is confirmed, says the selection was not saved, and
+does not claim a draft was preserved. Dismiss leaves the select on the stored
+outcome. A saved Outcome request replayed after a reload and refused the same
+way gets the same copy, and credits no one for a write flagged for review. An
+edit form that saves only the Outcome keeps its draft and says so when refused.
 The long-discussion case checks that the title and Close stay above the content
 and the comment field and submit button stay below it as users scroll on
 desktop, at 320px, and in short landscape. At 320px the title and Close share

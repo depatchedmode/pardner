@@ -606,25 +606,26 @@ it('rebuilds from signed files offline when the index is absent or belongs to a 
   }
 })
 
-it('reads the Activity of the operations that wrote a vein’s and a goal’s fields on the board view', async () => {
+it('reads the Activity entries of named operations, such as the writers of a vein’s and a goal’s Outcome', async () => {
   await withHub(async ({ server }) => {
     const runtime = server.store
     const write = (operationId, type, payload) => runtime.execute({ operationId, type, actorId: 'alice', payload })
     const { result: { veinId, goalId } } = await write('vein', 'vein.create', { title: 'Edge caching', goal: { title: 'p95 under 200ms' } })
-    const outcomes = {}
+    const outcomes = []
     for (const [kind, id] of [['vein', veinId], ['goal', goalId]]) {
-      const { revisions } = runtime.recordContext(kind, id, false)
-      const receipt = await write(`${kind}-outcome`, `${kind}.update`, { [`${kind}Id`]: id, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: revisions.outcome } })
-      outcomes[kind] = receipt.operationId
+      const { revisions } = runtime.workspace[`${kind}Context`](id)
+      outcomes.push((await write(`${kind}-outcome`, `${kind}.update`, { [`${kind}Id`]: id, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: revisions.outcome } })).operationId)
     }
     await ready(runtime)
-    for (const [kind, id] of [['vein', veinId], ['goal', goalId]]) {
-      const legacy = runtime.recordContext(kind, id, false)
-      const { revisionActivity, ...paged } = runtime.recordContext(kind, id, true)
-      same(paged, legacy, `${kind}: the board view adds only revisionActivity`)
-      assert.equal(legacy.revisionActivity, undefined)
-      assert.deepEqual(legacy.revisions.outcome, [outcomes[kind]])
-      assert.ok(revisionActivity.some(entry => entry.key === outcomes[kind] && entry.shows.actorId === 'alice'), `${kind}: the outcome's writer is listed`)
+    const read = async query => {
+      const response = await fetch(`http://127.0.0.1:${server.httpPort}/automerge/activity?${new URLSearchParams(query)}`,
+        { headers: { Authorization: 'Bearer signed-changes-token' } })
+      return { status: response.status, body: await response.json() }
     }
+    const { status, body } = await read({ operations: outcomes.join(',') })
+    assert.equal(status, 200)
+    assert.deepEqual(body.entries.map(entry => [entry.key, entry.shows.actorId]), outcomes.map(key => [key, 'alice']))
+    assert.equal((await read({ operations: outcomes[0], subject: veinId })).status, 400, 'other filters are refused')
+    assert.equal((await read({ operations: Array.from({ length: 21 }, (_, n) => `op-${n}`).join(',') })).status, 400, 'at most 20')
   })
 })

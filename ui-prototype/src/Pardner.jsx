@@ -20,7 +20,8 @@ import { describeEvent, sortEvents } from './events.js'
 import { boardData, dictionary } from './board-data.js'
 import { emptyFields, unreadableLines } from './unreadable.js'
 import { useActivityPages } from './activity-pages.js'
-import { activityRows, alternativeChangedBySomeoneElse, authorshipNote, changedBySomeoneElse, describeChange, describeRecord, emptyReview, needsReview, newerAuthors, reviewNotice, rootAuthorshipNote, signerLine, staleOutcomeNotice } from './attribution.js'
+import { activityRows, alternativeChangedBySomeoneElse, authorshipNote, changedBySomeoneElse, describeChange, describeRecord, emptyReview, needsReview, newerAuthors, reviewNotice, rootAuthorshipNote, signerLine } from './attribution.js'
+import { outcomeOnlyUpdate, readRefusedOutcome, useStaleOutcomeNotice } from './stale-outcome.js'
 
 const OutcomeOptions = () => <><option value="">No outcome</option>{OUTCOMES.map(value =>
   <option key={value} value={value}>{LABELS[value]}</option>)}</>
@@ -110,37 +111,6 @@ function TaskPanelClose({ onClose, autoFocus }) {
 const FORM_SLOTS = ['task.update', 'task.handoff', 'todo.add', 'comment.add', 'task.link-issue', 'task.unlink-issue']
 const labelActor = (actor) =>
   actor ? `${actor.displayName || actor.handle} · ${actor.kind}` : 'Unassigned'
-
-// Only an Outcome select sends an update of the outcome alone: the edit form has no Outcome field, and veins and
-// goals have no other update control. Read from the request itself, so a replay after a reload is recognised too.
-function outcomeSelectTarget({ type, payload } = {}) {
-  const kind = /^(task|vein|goal)\.update$/.exec(type ?? '')?.[1]
-  const fields = Object.keys(payload?.updates ?? {})
-  return kind && fields.length === 1 && fields[0] === 'outcome' ? { kind, id: payload[`${kind}Id`] } : null
-}
-
-// The record an Outcome select was refused on, reread whenever the board moves, with the Activity entries of the
-// operations that wrote it. `settled` is the Actor its notice has named for this refusal (see staleOutcomeNotice).
-function useRefusedOutcome(request, error, target, actor, version) {
-  const [read, setRead] = useState(null)
-  useEffect(() => {
-    if (!target) return undefined
-    let stale = false
-    const { kind, id } = target
-    request(`/automerge/${kind}/${id}/context${kind === 'task' && actor ? `?actor=${encodeURIComponent(actor)}` : ''}`)
-      .then(context => {
-        if (stale) return
-        setRead(current => ({
-          error, record: context[kind], revisions: context.revisions, activity: context.revisionActivity ?? null,
-          register: `${kind}Fields`, settled: current?.error === error ? current.settled : null,
-        }))
-      })
-      .catch(() => { /* Keep the last reading; without one the notice says only that the outcome changed. */ })
-    return () => { stale = true }
-  }, [request, error, target, actor, version])
-  const current = target && read?.error === error ? read : null
-  return { read: current, settle: by => setRead(value => (value?.error === error ? { ...value, settled: by } : value)) }
-}
 
 function BoardSelect(props) {
   return <span className="board-select">
@@ -363,9 +333,10 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const [activityActor, setActivityActor] = useState('')
   const [activityShow, setActivityShow] = useState('changes')
   const [error, setError] = useState(null)
-  // { type, taskId, outcomeSelect } of the operation that failed, so its message renders beside that form.
-  // outcomeSelect is the { kind, id } an Outcome select changed: that control keeps no draft.
+  // { type, taskId } of the operation that failed, so its message renders beside that form.
   const [errorOrigin, setErrorOrigin] = useState(null)
+  // What a refused Outcome select needs for its notice (readRefusedOutcome); the select keeps no draft.
+  const [outcomeRefusal, setOutcomeRefusal] = useState(null)
   const [busy, setBusy] = useState(false)
   const [confirmedOperation, setConfirmedOperation] = useState(null)
   const [pending, setPending] = useState(() => client.pending())
@@ -602,7 +573,12 @@ export function Workspace({ config, reloadConfiguration, session }) {
     const origin = requestOrigin.payload
     const todoId = requestOrigin.type === 'todo.complete' ? origin.commentId : null
     setErrorOrigin({ type: requestOrigin.type, taskId: todoId ? doc.comments[todoId]?.taskId : origin?.taskId,
-      recordId: origin?.veinId ?? origin?.goalId, todoId, outcomeSelect: outcomeSelectTarget(requestOrigin) })
+      recordId: origin?.veinId ?? origin?.goalId, todoId })
+    // An Outcome select, recognised from the request so a replay after a reload is too. The edit form can also save the
+    // Outcome alone, but its draft names that request (or, from before pendingEdit, matches it) and is preserved.
+    const editorDraft = requestOrigin.type === 'task.update' ? readEditDraft(origin.taskId) : null
+    const outcomeSelect = fromEditor || (replay && editorDraft && (editorDraft.pendingEdit === replay.operationId ||
+      matchesLegacyEdit(editorDraft, replay.payload))) ? null : outcomeOnlyUpdate(requestOrigin)
     if (pending && !replay) {
       setError({
         message: 'Resolve the saved request before starting another change.',
@@ -656,7 +632,11 @@ export function Workspace({ config, reloadConfiguration, session }) {
     } catch (failure) {
       // A write rejection can arrive before the live update that made it stale.
       if (failure.code === 'STALE_UPDATE' || failure.code === 'CONFLICT_REQUIRES_RESOLUTION') {
-        try { await refresh() } catch { /* Keep the original rejection if the board cannot be read. */ }
+        const [, refusal] = await Promise.all([
+          refresh().catch(() => { /* Keep the original rejection if the board cannot be read. */ }),
+          failure.code === 'STALE_UPDATE' && outcomeSelect ? readRefusedOutcome(request, failure, outcomeSelect) : null,
+        ])
+        if (refusal) setOutcomeRefusal(refusal)
       }
       setError(failure)
       // Definitive validation errors did not mutate; a new decision may follow.
@@ -686,9 +666,14 @@ export function Workspace({ config, reloadConfiguration, session }) {
     setFilter(assignee); setStateFilter(state); setVeinFilter(vein); setTodoFilter(todoFor); setView('board')
   }
   const retryConnection = () => setRetryGeneration(value => value + 1)
-  const refusedOutcome = useRefusedOutcome(request, error,
-    error?.code === 'STALE_UPDATE' ? errorOrigin?.outcomeSelect ?? null : null, actor,
-    `${doc?.heads?.join(',')}|${doc?.activityPage?.version}`)
+  // The client's Actors carry each person's current profile name (and removal); the document keeps enrollment names.
+  // Each is held without a prototype (boardData), so a lookup by an ID from the board finds only what the board holds.
+  const actors = doc && (session.actorsById ? dictionary(doc.actors, session.actorsById) : doc.actors)
+  const outcomeNotice = useStaleOutcomeNotice({
+    request, refusal: outcomeRefusal, error, doc,
+    actorLabel: id => (actors[id] ? labelActor(actors[id]) : null),
+    valueLabel: value => (value ? LABELS[value] ?? String(value) : 'No outcome'),
+  })
   if (!doc) return <main className="connection">
     <h1>Pardner</h1>
     <p role="status">{connectionError ? 'The project board isn’t reachable yet.' : 'Opening the project board…'}</p>
@@ -696,9 +681,6 @@ export function Workspace({ config, reloadConfiguration, session }) {
       <button type="button" onClick={retryConnection}>Retry connection</button>
     </div>}
   </main>
-  // The client's Actors carry each person's current profile name (and removal); the document keeps enrollment names.
-  // Each is held without a prototype (boardData), so a lookup by an ID from the board finds only what the board holds.
-  const actors = session.actorsById ? dictionary(doc.actors, session.actorsById) : doc.actors
   const veins = doc.veins
   const goals = doc.goals
   const activeVeinFilter = veins[veinFilter] ? veinFilter : ''
@@ -749,18 +731,6 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const errorSlot = !error ? null : /^(goal|vein)\./.test(errorOrigin?.type ?? '') ? (view === 'goals' ? 'record' : 'page')
     : creating ? 'create' : selected
     ? (errorOrigin?.taskId === selected ? errorOrigin.type : 'panel') : 'page'
-  const { read: outcomeRead } = refusedOutcome
-  const outcomeNotice = error?.code === 'STALE_UPDATE' && errorOrigin?.outcomeSelect ? staleOutcomeNotice({
-    // The standalone service sends the whole Activity with the board instead of indexed revision entries.
-    read: outcomeRead && { ...outcomeRead, activity: outcomeRead.activity ?? doc.activity },
-    current: error.details?.current,
-    attribution: doc.attribution,
-    settled: outcomeRead?.settled,
-    actorLabel: id => (actors[id] ? labelActor(actors[id]) : null),
-    valueLabel: value => (value ? LABELS[value] ?? String(value) : 'No outcome'),
-  }) : null
-  // Remember a named author so a later check of unrelated changes does not unname it (adjusting state in render).
-  if (outcomeNotice?.by && outcomeRead && outcomeRead.settled !== outcomeNotice.by) refusedOutcome.settle(outcomeNotice.by)
   const errorNotice = <ErrorNotice
     error={error}
     retry={pending ? retrySavedRequest : null}

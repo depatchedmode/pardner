@@ -31,8 +31,8 @@ The browser test delays the live update for a raced vein outcome. The alert name
 the stored Outcome, says the selection was not saved, and does not claim a draft
 was preserved; once updates flow again it names who saved it. Dismissing it must
 leave the select showing the stored outcome with either browser operation ID
-path. `test/activity-index.test.js` checks that vein and goal contexts on the board
-view carry the Activity of the operations that wrote their fields.
+path. `test/activity-index.test.js` checks that the Activity route returns the
+entries of named operations, which the alert reads to confirm the writer.
 The CLI workflow creates two veins sharing a goal, links tasks, filters lists,
 removes an observed membership, marks work dead-end, and separately achieves
 the goal. Expected: the right memberships and states, a vein ready for verdict

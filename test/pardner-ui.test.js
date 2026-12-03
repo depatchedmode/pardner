@@ -1965,7 +1965,7 @@ for (const engine of [chromium, webkit]) it(`recovers the inline Outcome select 
     await showTaskActions(panel)
     await select.waitFor()
 
-    // Stale: another Actor changes status while the request is held.
+    // Stale: the outcome changes, here from Alice’s own CLI, while the request is held.
     let release
     const held = new Promise(resolve => { release = resolve })
     await page.route('**/automerge/operations', async route => {
@@ -2028,11 +2028,26 @@ for (const engine of [chromium, webkit]) it(`recovers the inline Outcome select 
     const latest = (await task(taskId)).revisions.outcome
     await operate('task.update', { taskId, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: latest } }, 'builder')
     await page.reload()
+    await page.getByText(/^One change needs review/).waitFor({ timeout: 30000 })
     await page.getByRole('button', { name: 'Retry saved request', exact: true }).click()
     const refused = page.getByRole('alert').filter({ hasText: 'Your selection was not saved.' })
     await refused.getByText('Outcome now shows Dead end', { exact: true }).waitFor()
     assert.doesNotMatch(await refused.innerText(), /draft|refresh its context|Builder/)
     assert.equal((await task(taskId)).task.outcome, 'dead-end')
+    await refused.getByRole('button', { name: 'Dismiss', exact: true }).click()
+
+    // The edit form can also save the Outcome alone. Refused, it keeps its draft and says so.
+    await showTaskActions(panel)
+    await panel.getByRole('button', { name: 'Edit task', exact: true }).click()
+    const editor = panel.getByRole('region', { name: 'Edit task' })
+    await editor.getByLabel('Outcome', { exact: true }).selectOption('completed')
+    await operate('task.update', { taskId, updates: { outcome: 'abandoned' }, expectedRevisions: { outcome: (await task(taskId)).revisions.outcome } })
+    await page.waitForFunction(() => document.querySelector('.side-panel')?.textContent.includes('Abandoned'))
+    await editor.getByRole('button', { name: 'Save changes', exact: true }).click()
+    const editAlert = editor.getByRole('alert')
+    await editAlert.getByText(/draft is preserved/).waitFor()
+    assert.doesNotMatch(await editAlert.innerText(), /selection was not saved/)
+    assert.equal((await task(taskId)).task.outcome, 'abandoned')
   })
 })
 
