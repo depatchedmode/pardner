@@ -84,8 +84,10 @@ are refused without changing their bytes.
 ## Large-board reopen
 
 `test/storage-persistence.test.js` covers the loader: reopening through kills,
-overlapping snapshots, a read-only reopen, the first-edit barrier, a failed
-unlink after a published replacement, and damaged chunks.
+overlapping snapshots, a read-only reopen, an open that does not announce every
+patch, the first-edit barrier, a failed unlink after a published replacement,
+the refusal of an oversized first save, damaged chunks, and the deadline the
+board and its signature document share.
 `test/storage-compaction.test.js` covers what a reopened document saves, idle
 and backstop compaction, and interrupted packing with a pinned checkpoint.
 `test/storage-open-compaction.test.js` covers compaction of a store opened
