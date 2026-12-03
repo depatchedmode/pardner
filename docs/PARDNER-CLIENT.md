@@ -35,7 +35,9 @@ directory `pardner up` already uses. Starting a client in a new directory create
 a separate workspace. A saved client that does not answer is `CLIENT_NOT_RUNNING`
 and names the URL in `client-connection.json`; `pardner up --data` that same
 directory reopens it. A port that answers
-but is not this client reports `PORT_IN_USE`; nothing is stopped. Stop the
+but is not this client — including one that answers without both Pardner
+version headers — reports `PORT_IN_USE`; nothing is stopped. `pardner up
+--http-port PORT` starts this client on that port instead. Stop the
 service with `pardner client stop`, which uses the operator-only shutdown route on
 the loopback surface and waits until the directory is released. An agent or
 supervisor can still run the service in the foreground:

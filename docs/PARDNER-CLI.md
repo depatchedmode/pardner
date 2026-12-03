@@ -13,8 +13,10 @@ People open Pardner with `pardner` (or `pardner up`). It uses the
 that directory, waits up to 15 seconds for it, and then signs the browser in
 through a one-time link. `--output-file FILE` writes the private launch URL
 instead of launching a browser. Serve flags such as `--http-port` and `--harness`
-are passed to a service it starts. If the recorded port answers but rejects the
-client's operator token, it reports `PORT_IN_USE` and stops nothing. If a started
+are passed to a service it starts. If the recorded port answers but is not
+this client — it rejects the operator token, or it answers without both Pardner
+version headers — `pardner up` reports `PORT_IN_USE` and stops nothing.
+`--http-port PORT` starts this client on that port instead. If a started
 service exits, it reports the service's error, such as `STORAGE_IN_USE`.
 
 `pardner client status` reports the running client. `pardner client stop` asks it
@@ -116,7 +118,9 @@ directory, and `pardner serve --data` for that same directory. A service that
 answers and rejects the credential stays `AUTH_REQUIRED` and still names the
 directory. Client commands use `client-connection.json` the same way: a missing
 file is `NO_CONNECTION`, a client that does not answer is `CLIENT_NOT_RUNNING`,
-and a process that answers but rejects the client is `PORT_IN_USE`.
+and a process that answers but is not this client (it rejects the token, or it
+does not send both Pardner version headers) is `PORT_IN_USE`. `pardner up
+--http-port` then starts this client on the named port.
 
 The standalone service is **not** the client. It keeps its own data, so its tasks do
 not appear in `pardner up`, and the client's projects do not appear here. It serves

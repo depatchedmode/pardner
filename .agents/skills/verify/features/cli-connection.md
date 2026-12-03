@@ -37,5 +37,8 @@ Expected:
   The command does not create `client.log` or the connection file.
 - `client-connection.json` whose URL does not answer: `CLIENT_NOT_RUNNING`, the
   URL, and `pardner up --data` for that directory.
-- A process on that URL that rejects the client: `PORT_IN_USE`, naming
-  `client-connection.json`. `pardner up` still starts nothing in that case.
+- A process on that URL that rejects the client, or answers without both
+  `X-Pardner-Registry-Version` and `X-Pardner-Schema-Version` headers:
+  `PORT_IN_USE`, naming `client-connection.json`. `pardner up` starts nothing
+  in that case. `pardner up --http-port PORT` starts this client on that port
+  instead, and the launch URL is that client's.
