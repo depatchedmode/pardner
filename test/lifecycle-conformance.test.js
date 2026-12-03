@@ -304,7 +304,7 @@ it('drains queued persistence before releasing the storage lease', { timeout: 15
 })
 
 it('arms idle compaction at open through the save timer once the first background pass is done, and drops it on shutdown', { timeout: 30000 }, async () => {
-  const { openRuntime, seedSoftDueBoard, storedChunks } = await import('../support/soft-due-board.js')
+  const { openRuntime, seedSoftDueBoard, workspaceChunks } = await import('../support/soft-due-board.js')
   const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-open-compaction-'))
   const directory = join(root, 'hub')
   const runtime = openRuntime(directory, { compactionIdleMs: 600_000 })
@@ -321,14 +321,14 @@ it('arms idle compaction at open through the save timer once the first backgroun
     // A save during the window re-arms the same entry rather than adding a second timer.
     await runtime.execute({ operationId: randomUUID(), actorId: 'writer', type: 'task.create', payload: { title: 'Inside the window' } })
     assert.ok(timers.get(seeded.boardId) !== armed, 'the save re-armed the entry')
-    const before = await storedChunks(directory, seeded.boardId)
+    const before = await workspaceChunks(directory, seeded.boardId)
     const dropped = once(runtime.repo.storageSubsystem, 'doc-compaction-dropped', { signal: AbortSignal.timeout(2000) })
     await runtime.close()
     const [event] = await dropped
     assert.deepEqual(event, { documentId: seeded.boardId, reason: 'shutdown' })
     assert.equal(timers.size, 0)
     assert.deepEqual(compacted, [])
-    assert.deepEqual(await storedChunks(directory, seeded.boardId), before, 'shutdown ran no compaction')
+    assert.deepEqual(await workspaceChunks(directory, seeded.boardId), before, 'shutdown ran no compaction')
   } finally {
     await runtime.close()
     await rm(root, { recursive: true, force: true })

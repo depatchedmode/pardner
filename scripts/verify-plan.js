@@ -41,7 +41,7 @@ const groups = [
   {
     name: 'persistence', scripts: ['test:qualification', 'test:runtime'], qualification: 'Disk persistence and directory ownership',
     files: names(`lib/atomic-file.js lib/durable-repo.js lib/heads.js lib/nodefs-storage-adapter.js lib/storage-key.js lib/storage-lease.js lib/private-state.js lib/sync-guard.js
-      support/persistence-process.js support/open-process.js support/soft-due-board.js`),
+      support/persistence-process.js support/open-process.js support/soft-due-board.js support/storage-fixtures.js`),
   },
   {
     name: 'transport', scripts: ['test:qualification', 'test:runtime', 'test:cli', 'test:ui'], qualification: 'Offline reopen, authenticated transport, or acknowledgement ordering',
@@ -204,7 +204,7 @@ const equal = (left, right) => JSON.stringify(canonical(left)) === JSON.stringif
 
 const gateScripts = ['test', 'verify', 'test:acceptance', 'test:qualification', 'test:runtime', 'test:cli', 'test:ui', 'ui:build']
 const regressionScripts = new Set(['test:qualification', 'test:runtime', 'test:cli', 'test:ui'])
-const testFile = /^test\/[^\s'"`$;&|<>]+\.test\.js$/
+export const testFile = /^test\/[^\s'"`$;&|<>]+\.test\.js$/
 
 // Compare each version's gate commands with the merge base. Only a regression command whose
 // tokens are unchanged apart from inserted test files is additive; anything else is a change.

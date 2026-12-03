@@ -853,7 +853,7 @@ Re-reviewed `SyncUp`, `PersistRun`, `StoreCloseBegin` and `StoreCloseComplete`:
 
 No model action, guard, effect, atomicity assumption, anchor, invariant, witness
 or mutation text changed. Loading, the first update and a damaged chunk are
-outside the bounded model; `test/storage-durability.test.js` covers them. The
+outside the bounded model; `test/storage-persistence.test.js` covers them. The
 default check (174614 states, 679456 transitions) and the eight-mutation
 demonstration pass as before. No power-loss or real-agent claim follows from
 this.
@@ -1010,7 +1010,7 @@ a property about which timers exist, not about admission, acknowledgement or
 storage ownership. Which timer is armed is observable in real Node, so those
 checks stay as conformance tests: `lifecycle-conformance` (the open-time arming
 in the save timer map, its re-arming by a save and its `shutdown` drop) and
-`storage-durability` (a pending timer dropped on shutdown, a fired compaction
+`storage-compaction` (a pending timer dropped on shutdown, a fired compaction
 queued behind a save, a queued compaction at shutdown).
 
 The model now treats an idle compaction as what it is to the lifecycle: one more

@@ -1,11 +1,11 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, renameSync, symlinkSync, unlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, renameSync, symlinkSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { classifyPath, createPlan, gateScriptChanges, parseArguments, planForFiles } from '../scripts/verify-plan.js'
+import { classifyPath, createPlan, testFile, gateScriptChanges, parseArguments, planForFiles } from '../scripts/verify-plan.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
@@ -19,6 +19,14 @@ it('classifies every current lib, scripts, and support file explicitly', () => {
   const files = ['lib', 'scripts', 'support'].flatMap(walk).filter(path => !path.endsWith('.pyc') && !path.endsWith('.DS_Store'))
   assert.deepEqual(files.filter(path => !classifyPath(path)), [], 'Classify new implementation and harness files before claiming verification is complete')
   for (const path of ['lib/new-store.js', 'support/new-fixture.js', 'scripts/new-check.js']) assert.equal(classifyPath(path), null)
+})
+
+it('keeps every test file run by test:qualification in the qualification tier', () => {
+  const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  const files = scripts['test:qualification'].split(/\s+/).filter(word => word.includes('.test.js'))
+  assert.ok(files.length > 0, 'test:qualification names its test files')
+  assert.deepEqual(files.filter(path => !testFile.test(path)), [], 'name each test file as a plain test/ path so it can be classified')
+  assert.deepEqual(files.filter(path => classifyPath(path)?.name !== 'qualification-test'), [])
 })
 
 it('plans conservative checks without confusing routine test:qualification with the deliberate gate', () => {
