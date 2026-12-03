@@ -342,6 +342,50 @@ test('client shutdown accepts only the operator token, never a browser session',
   } finally { await client?.stop(); await rm(directory, { recursive: true, force: true }) }
 })
 
+test('client commands name a missing client-connection.json and do not start a workspace', { timeout: 15000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-no-client-'))
+  try {
+    const error = await pardnerFailure(['client', 'status', '--data', directory])
+    assert.equal(error.code, 'NO_CONNECTION')
+    assert.ok(error.message.includes(`No client-connection.json in ${directory}`), error.message)
+    assert.match(error.message, /--data/)
+    assert.match(error.message, /pardner up/)
+    assert.match(error.message, /separate workspace/)
+    await assert.rejects(stat(join(directory, 'client.log')), { code: 'ENOENT' })
+    await assert.rejects(stat(join(directory, 'client-connection.json')), { code: 'ENOENT' })
+    const missing = join(directory, 'missing')
+    const gone = await pardnerFailure(['client', 'status', '--data', missing])
+    assert.equal(gone.code, 'NO_CONNECTION')
+    assert.ok(gone.message.includes(`No client-connection.json in ${missing}`), gone.message)
+    await assert.rejects(stat(join(directory, 'client.log')), { code: 'ENOENT' })
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+test('a stopped client names its URL and a rejecting port stays PORT_IN_USE', { timeout: 15000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-client-down-'))
+  const other = createServer((_req, res) => { res.writeHead(401).end() })
+  try {
+    const closedPort = await new Promise(resolve => other.listen(0, '127.0.0.1', () => resolve(other.address().port)))
+    await new Promise(resolve => other.close(() => resolve()))
+    const closed = `http://127.0.0.1:${closedPort}`
+    await writeFile(join(directory, 'client-connection.json'), JSON.stringify({ url: closed, token: 'stale-token' }), { mode: 0o600 })
+    const stopped = await pardnerFailure(['client', 'status', '--data', directory])
+    assert.equal(stopped.code, 'CLIENT_NOT_RUNNING')
+    assert.ok(stopped.message.includes(`Could not reach the Pardner client at ${closed}`), stopped.message)
+    assert.ok(stopped.message.includes(`client-connection.json in ${directory}`))
+    assert.ok(stopped.message.includes(`pardner up --data ${directory}`))
+    assert.doesNotMatch(stopped.message, /Unauthorized|sync server/)
+    await new Promise(resolve => other.listen(0, '127.0.0.1', resolve))
+    const url = `http://127.0.0.1:${other.address().port}`
+    await writeFile(join(directory, 'client-connection.json'), JSON.stringify({ url, token: 'stale-token' }), { mode: 0o600 })
+    const foreign = await pardnerFailure(['client', 'status', '--data', directory])
+    assert.equal(foreign.code, 'PORT_IN_USE')
+    assert.ok(foreign.message.includes(url))
+    assert.ok(foreign.message.includes(`client-connection.json in ${directory}`))
+    assert.match(foreign.message, /different workspace/)
+  } finally { other.close(); await rm(directory, { recursive: true, force: true }) }
+})
+
 test('pardner up reports PORT_IN_USE for a stale port held by another process and starts nothing', { timeout: 30000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-stale-'))
   const other = createServer((_req, res) => res.writeHead(401).end())

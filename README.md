@@ -253,7 +253,11 @@ pardner tasks --assignee builder --json
 ```
 
 The CLI finds `.pardner` in the directory you run it from. From anywhere else,
-without `PARDNER_DATA_DIR` or `--data`, commands fail with `AUTH_REQUIRED`.
+without `PARDNER_DATA_DIR` or `--data`, commands fail with `NO_CONNECTION` and
+name the missing `connection.json`. Point `--data` or `PARDNER_DATA_DIR` at the
+directory `pardner serve` already uses; starting a service in the wrong directory
+creates a separate workspace. A stopped service names its URL and that file
+(`LOCAL_SERVICE_UNAVAILABLE`). A rejected credential stays `AUTH_REQUIRED`.
 It syncs with no other machine and keeps its data apart from projects you open
 with `pardner up`.
 
