@@ -8,10 +8,11 @@ but does not substitute for two human signoffs. Keep credentials out of captures
 
 ## Prepare
 
-Use the same recorded candidate revision on both machines, Node 24.11.1, matching
-root/UI lockfiles and the built UI. Use fresh private client directories and keep
-existing installations and projects running unchanged. An agent may prepare the
-checkout and dependencies; record that work as part of the setup experience.
+Use the same recorded candidate revision on both machines. From that checkout,
+`npm run setup` checks for Node 24.11.1, installs the dependencies from the
+lockfiles, builds the UI, and puts `pardner` on PATH. Use fresh private client
+directories and keep existing installations and projects running unchanged. An
+agent may run setup; record that work as part of the setup experience.
 
 For different networks, prepare a reachable HTTPS gateway for the originating
 client and start it with `--public-url HTTPS_ORIGIN`. Route only
@@ -33,10 +34,10 @@ transport arrangement; do not silently strip that control or claim native suppor
 1. Alice asks Alpha to set up and open the board. Alpha uses its actual harness:
 
    ```sh
-   node bin/pardner.js client serve --data /private/path/alice-client \
+   pardner client serve --data /private/path/alice-client \
      --harness openai-codex --name Alpha --managed-by T3
    # Another terminal; add --public-url to serve when using a remote gateway.
-   node bin/pardner.js client up --data /private/path/alice-client
+   pardner client up --data /private/path/alice-client
    ```
 
    Supply the actual model when known. Alice confirms the Git-derived identity

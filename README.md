@@ -77,16 +77,26 @@ You need Git and Node **24.11.1**. Pardner runs from a checkout:
 ```sh
 git clone https://github.com/depatchedmode/pardner.git
 cd pardner
-npm ci
-npm ci --prefix ui-prototype
-npm run ui:build
+npm run setup
 ```
 
-Nothing has put `pardner` on your PATH yet. Every example below writes
-`pardner`; from a checkout, type `node bin/pardner.js` in its place, so
-`pardner up` becomes `node bin/pardner.js up`.
+`npm run setup` checks that Node is 24.11.1, installs the dependencies, builds
+the UI, and runs `npm link` so `pardner` is on your PATH. The examples below
+run as written. The link points at this checkout and belongs to the Node
+installation that ran setup, so a later `npm ci` leaves the command in place.
+Other Node versions are not supported. If Node does not match, setup prints
+the required version and this command, then stops:
 
-Other Node versions are not supported; npm warns about a mismatch at install.
+```sh
+nvm install 24.11.1 && nvm use 24.11.1
+```
+
+Use that Node, then run `npm run setup` again. Remove the command with that
+same Node:
+
+```sh
+npm uninstall -g pardner
+```
 
 ### Open the board
 
