@@ -83,7 +83,13 @@ are refused without changing their bytes.
 
 ## Large-board reopen
 
-`test/storage-persistence.test.js` covers the direct loader and its save path. `test/storage-compaction.test.js` covers compaction policy, and `test/storage-open-compaction.test.js` covers open-time compaction.
+`test/storage-persistence.test.js` covers the loader: reopening through kills,
+overlapping snapshots, a read-only reopen, the first-edit barrier, a failed
+unlink after a published replacement, and damaged chunks.
+`test/storage-compaction.test.js` covers what a reopened document saves, idle
+and backstop compaction, and interrupted packing with a pinned checkpoint.
+`test/storage-open-compaction.test.js` covers compaction of a store opened
+soft-due.
 The reopened board has the upstream loader's heads and view, through kills
 during and just after open, with Activity equal once it is derived again;
 overlapping snapshots with concurrent incremental tails load whole. An intact
