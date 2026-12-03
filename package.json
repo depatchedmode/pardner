@@ -10,6 +10,7 @@
     "pardner": "./bin/pardner.js"
   },
   "scripts": {
+    "setup": "node scripts/setup.js",
     "sync": "node automerge-sync-server.js",
     "test": "npm run ui:build && node --test",
     "test:gaps": "node --test test/fitness-gaps.test.js test/sync-use-cases.test.js",

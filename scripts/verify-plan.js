@@ -144,6 +144,11 @@ const groups = [
     files: names('formal/lifecycle/checker.js formal/lifecycle/model.js formal/lifecycle/check.js formal/lifecycle/mutations.js formal/lifecycle/mapping.json'),
     focused: [{ command: 'npm run verify:model', note: 'Bounded model check with source/model drift detection; see docs/PARDNER-LIFECYCLE-MODEL.md' }],
   },
+  {
+    name: 'checkout-setup', scripts: [],
+    files: ['scripts/setup.js', 'test/setup.test.js'],
+    focused: [{ command: 'node --test test/setup.test.js', note: 'Node pin check before install, both packages, the UI build, and the checkout link that puts pardner on PATH' }],
+  },
 ]
 const manifests = ['package.json', 'package-lock.json', 'ui-prototype/package.json', 'ui-prototype/package-lock.json']
 const scriptOrder = ['test:verification', 'test:qualification', 'test:runtime', 'test:cli', 'test:ui', 'test:control-runtime']
