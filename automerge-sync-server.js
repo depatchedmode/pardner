@@ -100,6 +100,34 @@ function isNonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+function publicTrace(trace) {
+  const text = value => typeof value === 'string' ? value : null
+  return {
+    version: Number.isInteger(trace?.version) ? trace.version : null,
+    timestamp: text(trace?.timestamp),
+    commit: {
+      hash: text(trace?.commit?.hash),
+      message: text(trace?.commit?.message),
+      author: text(trace?.commit?.author),
+    },
+    agent: {
+      name: text(trace?.agent?.name),
+      model: text(trace?.agent?.model),
+    },
+    task: text(trace?.task),
+    diff: trace?.diff && typeof trace.diff === 'object' ? {
+      stat: text(trace.diff.stat),
+      shortstat: text(trace.diff.shortstat),
+    } : null,
+  }
+}
+
+function rejectRepositoryQuery(req, res) {
+  if (Object.keys(req.query).length === 0) return false
+  res.status(400).json({ code: 'INVALID_ARGUMENT', error: 'Repository selection is not supported' })
+  return true
+}
+
 class AutomergeSyncServer {
   constructor(options = {}) {
     const env = options.env ?? process.env
@@ -117,6 +145,8 @@ class AutomergeSyncServer {
     this.httpServer = null
     this.wsHttpServer = null
     this.host = options.host ?? env.PARDNER_BIND_HOST ?? '127.0.0.1'
+    // Repository metadata is bound by the process that constructs the server, never by an HTTP request.
+    this.repositoryPath = resolve(options.repositoryPath ?? process.cwd())
     // Host-local T3 control records; `control: false` leaves them unopened.
     this.controlOptions = options.control ?? {}
     this.control = null
@@ -946,10 +976,9 @@ class AutomergeSyncServer {
 
     this.app.get('/automerge/trace/:commitHash', async (req, res) => {
       try {
+        if (rejectRepositoryQuery(req, res)) return
         const { commitHash } = req.params
-        const repoPath = req.query.repoPath || process.cwd()
-
-        const gitRoot = findGitRoot(repoPath)
+        const gitRoot = findGitRoot(this.repositoryPath)
         if (!gitRoot) {
           return res.status(404).json({ error: 'Not a git repository' })
         }
@@ -976,7 +1005,7 @@ class AutomergeSyncServer {
 
         res.json({
           success: true,
-          trace,
+          trace: publicTrace(trace),
           githubUrl
         })
       } catch (error) {
@@ -986,8 +1015,8 @@ class AutomergeSyncServer {
 
     this.app.get('/automerge/github-remote', async (req, res) => {
       try {
-        const repoPath = req.query.repoPath || process.cwd()
-        const gitRoot = findGitRoot(repoPath)
+        if (rejectRepositoryQuery(req, res)) return
+        const gitRoot = findGitRoot(this.repositoryPath)
         
         if (!gitRoot) {
           return res.status(404).json({ error: 'Not a git repository' })
