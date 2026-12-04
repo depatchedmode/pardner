@@ -1,12 +1,12 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, statSync, chmodSync, writeFileSync, readFileSync, symlinkSync, linkSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync, chmodSync, writeFileSync, readFileSync, symlinkSync, linkSync, mkdirSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DeliveryLedger } from '../lib/delivery-ledger.js'
 import { acquireStorageLease } from '../lib/storage-lease.js'
 import { createTrace, ensureTraceDir } from '../lib/agent-trace.js'
-import { ensurePrivateFile, ensurePrivateDirectory } from '../lib/private-state.js'
+import { ensurePrivateFile, ensurePrivateDirectory, preparePrivateDatabase, _privateStateTest } from '../lib/private-state.js'
 
 const mode = path => statSync(path).mode & 0o777
 const mention = { id: 'mention', toActorId: 'builder', timestamp: '2026-10-19T00:00:00Z' }
@@ -88,4 +88,38 @@ it('rejects symbolic links, hard links and non-files without modifying their tar
     assert.throws(() => new DeliveryLedger(db))
     assert.equal(mode(target), 0o644)
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('retries when a journal sidecar is unlinked between open and fstat', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pardner-unlink-race-'))
+  try {
+    const journal = join(root, 'runtime-lock.sqlite-journal')
+    writeFileSync(journal, '', { mode: 0o600 })
+    let unlinked = 0
+    _privateStateTest.afterOpen = path => {
+      if (path === journal) {
+        unlinked++
+        unlinkSync(journal)
+      }
+    }
+    try {
+      ensurePrivateFile(journal, { create: false })
+    } finally {
+      _privateStateTest.afterOpen = null
+    }
+    assert.equal(unlinked, 1, 'the first open sees the mid-unlink window')
+    assert.throws(() => statSync(journal), { code: 'ENOENT' })
+
+    writeFileSync(journal, '', { mode: 0o666 })
+    preparePrivateDatabase(join(root, 'runtime-lock.sqlite'))
+    assert.equal(mode(join(root, 'runtime-lock.sqlite')), 0o600)
+    assert.equal(mode(journal), 0o600)
+
+    const hard = join(root, 'hard-journal')
+    linkSync(journal, hard)
+    assert.throws(() => ensurePrivateFile(hard, { create: false }), /Unsafe private state/)
+  } finally {
+    _privateStateTest.afterOpen = null
+    rmSync(root, { recursive: true, force: true })
+  }
 })
