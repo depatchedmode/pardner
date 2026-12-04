@@ -302,6 +302,70 @@ it('rejects unauthorized HTTP requests and accepts authorized ones', async () =>
   })
 })
 
+it('binds standalone operations and delivery leases to Actor credentials', async () => {
+  await withStartedServer({ actors: [], actorCredentials: true, actorCredentialKey: '11'.repeat(32) }, async server => {
+    const post = async (token, path, body) => {
+      const response = await fetch(httpUrl(server, path), { method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      return { response, value: await response.json() }
+    }
+    const operation = (token, actorId, operationId, type, payload) =>
+      post(token, '/automerge/operations', { actorId, operationId, type, payload })
+
+    const sharedBootstrap = await operation(TEST_TOKEN, 'alice', 'shared-register', 'actor.register',
+      { id: 'alice', handle: 'alice', kind: 'human' })
+    assert.equal(sharedBootstrap.response.status, 403)
+    assert.equal(sharedBootstrap.value.code, 'FORBIDDEN')
+
+    const aliceToken = server.actorToken('alice')
+    const bootstrap = await operation(aliceToken, 'alice', 'register-alice', 'actor.register',
+      { id: 'alice', handle: 'alice', kind: 'human' })
+    assert.equal(bootstrap.response.status, 200)
+    assert.equal(bootstrap.value.actorCredential.token, aliceToken)
+    const [prefix, encoded, signature] = aliceToken.split('.')
+    const noncanonical = await operation(`${prefix}.${encoded}=.${signature}`, 'alice', 'encoded-task', 'task.create', { title: 'Encoded token' })
+    assert.equal(noncanonical.response.status, 401)
+    assert.equal(noncanonical.value.code, 'AUTH_REQUIRED')
+
+    const registered = await operation(aliceToken, 'alice', 'register-builder', 'actor.register',
+      { id: 'builder', handle: 'builder', kind: 'agent' })
+    assert.equal(registered.response.status, 200)
+    const builderToken = registered.value.actorCredential.token
+    assert.notEqual(builderToken, aliceToken)
+
+    const own = await operation(aliceToken, 'alice', 'alice-task', 'task.create', { title: 'Authenticated author' })
+    assert.equal(own.response.status, 200)
+    assert.equal(own.value.actorId, 'alice')
+
+    for (const attempt of [
+      () => operation(aliceToken, 'builder', 'forged-task', 'task.create', { title: 'Forged author' }),
+      () => post(aliceToken, '/automerge/deliveries/claim', { actorId: 'builder', requestId: 'forged-claim' }),
+      () => post(aliceToken, '/automerge/deliveries/ack', { actorId: 'builder', mentionId: 'missing', claimToken: 'forged' }),
+      () => post(aliceToken, '/automerge/deliveries/release', { actorId: 'builder', mentionId: 'missing', claimToken: 'forged' }),
+      async () => {
+        const response = await fetch(httpUrl(server, '/automerge/deliveries?actor=builder'),
+          { headers: { Authorization: `Bearer ${aliceToken}` } })
+        return { response, value: await response.json() }
+      },
+    ]) {
+      const denied = await attempt()
+      assert.equal(denied.response.status, 403)
+      assert.equal(denied.value.code, 'ACTOR_MISMATCH')
+    }
+
+    const serviceSpoof = await operation(TEST_TOKEN, 'alice', 'service-task', 'task.create', { title: 'Shared token' })
+    assert.equal(serviceSpoof.response.status, 403)
+    assert.equal(serviceSpoof.value.code, 'FORBIDDEN')
+    const actorAdministration = await fetch(httpUrl(server, '/automerge/membership'),
+      { headers: { Authorization: `Bearer ${aliceToken}` } })
+    assert.equal(actorAdministration.status, 403)
+    assert.equal((await actorAdministration.json()).code, 'FORBIDDEN')
+    const ownQueue = await post(builderToken, '/automerge/deliveries/claim', { requestId: 'builder-claim' })
+    assert.equal(ownQueue.response.status, 200)
+    assert.equal(ownQueue.value.claimed, false)
+  })
+})
+
 it('does not allow legacy query tokens on HTTP requests', async () => {
   await withStartedServer({ allowLegacyWsQueryToken: true }, async server => {
     const response = await fetch(httpUrl(server, `/automerge/doc?token=${TEST_TOKEN}`))

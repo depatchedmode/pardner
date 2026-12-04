@@ -65,7 +65,8 @@ data, and use a separate directory for the bridge inbox.
    `bridge status` reports `delivery:ACTOR_ID` as `ACTOR_MISMATCH`.
    `sessionOwner: "bridge"` is your declaration of exclusive
    ownership, not automatic Desktop compatibility detection. Workspace admission
-   still uses a shared secret; Actor IDs are not cryptographic identities.
+   uses the selected Actor's credential; another Actor's token cannot claim or
+   acknowledge that delivery queue.
 4. Run and inspect the bridge:
 
    ```sh
@@ -74,10 +75,10 @@ data, and use a separate directory for the bridge inbox.
    ```
 
 `run` stays alive until SIGINT/SIGTERM. Use a supervised terminal or an existing
-process supervisor. It rereads the local service's protected `connection.json`
-when reconnecting. The inbox directory is private (0700) and contains task context
-and lease credentials; do not publish it. Credentials do not appear in prompts or
-WebSocket URLs. Both service and harness endpoints must be loopback URLs. Treat
+process supervisor. It rereads the selected credentials below the local service's
+protected `actor-credentials/` directory when reconnecting. The inbox directory is
+private (0700) and contains task context and lease credentials; do not publish it.
+Credentials do not appear in prompts or WebSocket URLs. Both service and harness endpoints must be loopback URLs. Treat
 the Codex endpoint as a trusted local control interface; do not expose it publicly.
 
 ### Attaching to a client project
@@ -105,8 +106,8 @@ ticket, which expires in 30 seconds, appears in that URL. The credential file is
 reread on every reconnect. Its path, not its token, appears in prompts so the
 agent can run coordination commands with `--token-file`.
 
-This is a minimal attach. The standalone `connection.json` mode above is
-unchanged, and moving the other integrations to client grants is later work.
+This is a minimal attach. Standalone bridges select each mapping's local Actor
+credential; client bridges continue to accept exactly one grant Actor.
 
 `status` reports persisted observations, not a process-liveness guarantee; use
 your terminal or supervisor to check whether the bridge process is still running.

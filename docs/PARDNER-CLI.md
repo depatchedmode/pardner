@@ -103,9 +103,12 @@ pardner serve --data .pardner
 
 This starts the standalone agent and integration service on loopback ports
 8004/8005: one project on this computer for agents and scripts. It generates a local
-API token and writes `.pardner/connection.json` with mode 0600. CLI commands discover
-that file; `--data`, `--server`, and `--token` override connection settings. The
-equivalent environment variables are `PARDNER_DATA_DIR`, `PARDNER_LOCAL_URL`, and
+service token and writes `.pardner/connection.json` with mode 0600. That token cannot
+author operations or use an Actor's delivery queue, including during bootstrap. The
+local CLI bootstraps the first Actor from the separate signing key. Registrations create distinct 0600 credentials below
+`.pardner/actor-credentials/`; CLI commands discover the credential for the selected
+Actor. `--data`, `--server`, and `--token` override connection settings. The equivalent
+environment variables are `PARDNER_DATA_DIR`, `PARDNER_LOCAL_URL`, and
 `PARDNER_API_TOKEN`. `npm run sync` also starts this runtime.
 
 A command that finds no `connection.json`, and was not given `--server` or a token,
@@ -139,9 +142,17 @@ pardner task create --title 'Ship Pardner' --assignee builder --actor alice --op
 pardner tasks --assignee builder --json
 ```
 
+Run the first registration through the local `--data` directory; the signing key
+is never exposed through the HTTP API or `connection.json`.
+
 Actor IDs remain stable across replicas. Handles are accepted where an Actor is
-selected. Mutations require `--actor` or `PARDNER_ACTOR`; there is no implicit
-human or agent identity. `--agent` is an Actor-selection alias.
+selected. Mutations require `--actor` or `PARDNER_ACTOR`; the selected identity must
+also have its Actor credential. The CLI-created files satisfy this automatically for
+the service data directory. Back up `actor-credential.key` together with the
+`actor-credentials/` directory; restoring one without the other cannot authenticate
+the Actors. When registering through an explicit `--server` or `--token-file`, use
+`--output-file FILE` so the new credential is saved without appearing on stdout.
+`--agent` is an Actor-selection alias.
 
 ## Another machine
 

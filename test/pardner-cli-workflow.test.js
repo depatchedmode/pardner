@@ -16,10 +16,25 @@ it('finds and completes an assigned review to-do in the same task through the pu
     return output.result
   }
   try {
-    assert.equal((await stat(join(directory, 'connection.json'))).mode & 0o777, 0o600)
+    const connectionPath = join(directory, 'connection.json'), credentialKeyPath = join(directory, 'actor-credential.key')
+    assert.equal((await stat(connectionPath)).mode & 0o777, 0o600)
+    assert.equal((await stat(credentialKeyPath)).mode & 0o777, 0o600)
+    assert.ok(!(await readFile(connectionPath, 'utf8')).includes((await readFile(credentialKeyPath, 'utf8')).trim()))
     for (const [id, kind] of [['alice', 'human'], ['bob', 'human'], ['builder', 'agent'], ['reviewer', 'agent']]) {
       await run(['actors', 'register', id, '--handle', id, '--kind', kind])
     }
+    const serviceToken = JSON.parse(await readFile(connectionPath, 'utf8')).token
+    const actorTokens = []
+    for (const id of ['alice', 'bob', 'builder', 'reviewer']) {
+      const path = join(directory, 'actor-credentials', `${id}.json`)
+      assert.equal((await stat(path)).mode & 0o777, 0o600)
+      const credential = JSON.parse(await readFile(path, 'utf8'))
+      assert.equal(credential.actorId, id)
+      assert.equal(credential.handle, id)
+      assert.notEqual(credential.token, serviceToken)
+      actorTokens.push(credential.token)
+    }
+    assert.equal(new Set(actorTokens).size, actorTokens.length)
     const description = 'Complete specification. '.repeat(100)
     const created = await run(['task', 'create', '--title', 'Ship Pardner', '--description', description, '--assignee', 'alice', '--operation-id', 'create-once'])
     const taskId = created.result.taskId
