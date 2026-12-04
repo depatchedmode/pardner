@@ -1050,3 +1050,14 @@ witnesses are reachable. The mutation demonstration passed: all nine mutations
 were caught, reported as drift and reproduced as a model counterexample.
 See `idleCompactionRestructureReview` in the
 [evidence record](evidence/lifecycle-model.json).
+
+## Standalone Actor credential mapping review
+
+The mapping records source revision `a8b8bf9232a6dc255662b63f85c1b18686d5496f` for the
+standalone Actor-credential boundary. The server now authenticates Actor tokens,
+binds Actor-bearing HTTP fields to that principal, and rejects Actor credentials on
+service-administration routes. These checks run after the existing synchronous
+stopping guard and before the unchanged operation, delivery, and persistence calls.
+The model explicitly excludes token checks; no admission, persistence-barrier,
+acknowledgement, response, idle-reclaim, or shutdown action, guard, effect,
+atomicity note, invariant, witness, or mutation changes.

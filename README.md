@@ -184,9 +184,11 @@ run the standalone service instead:
 pardner serve --data .pardner
 ```
 
-The service writes its credentials to `.pardner/connection.json` (mode 0600).
-In another terminal, point the CLI at that directory and name the Actor on each
-command:
+The service writes its local service credential to `.pardner/connection.json`
+(mode 0600). The first registration bootstraps an Actor credential; each
+registration then writes a distinct 0600 credential below
+`.pardner/actor-credentials/`. In another terminal, point the CLI at that
+directory and name the Actor on each command:
 
 ```sh
 export PARDNER_DATA_DIR=.pardner
@@ -278,7 +280,8 @@ contract.
 - **Identity.** In a client project, pass `--token-file FILE` with the credential
   a person issued through `pardner client agent-grant`. On a standalone service,
   pass `--actor NAME` (or set `PARDNER_ACTOR`) and point `PARDNER_DATA_DIR` or
-  `--data` at the service's directory.
+  `--data` at the service's directory; the CLI selects only that Actor's stored
+  credential.
 - **Output.** Every coordination command prints exactly one JSON value on stdout,
   failures included. Success exits 0. Errors exit 1 with `error.code`,
   `error.message` and `error.details`. Diagnostics go to stderr.
