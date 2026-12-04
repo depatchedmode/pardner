@@ -369,8 +369,10 @@ The local service forwards delivery requests to the hub's transactional SQLite
 ledger. A harness must durably store the claimed message in its own inbox before
 acknowledging it. Claims are delivery leases, not task execution locks. Reuse a
 claim request ID only to retry that request; subsequent polls need new IDs. An
-empty claim response is also replayable. Expired, released, or superseded tokens
-cannot acknowledge work.
+empty claim creates no durable replay record, so a later use of its request ID may
+claim newly available work. Successful claim request IDs are retained for one hour
+after lease expiry, with bounded per-Actor and ledger-wide retention. Expired,
+released, or superseded tokens cannot acknowledge work.
 
 New dispatch requires the hub. `HUB_UNAVAILABLE` does not prevent an agent from
 continuing accepted work and saving comments or task operations locally. External
