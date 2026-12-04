@@ -13,8 +13,10 @@ The CLI offers `handoff`, `mentions pending`, `mentions claim-next --request-id`
 (optional `--ttl-ms`), `mentions ack`, and `mentions release`, backed by the
 `/automerge/deliveries` routes. Register the human, builder, and reviewer Actors;
 supply the current assignment revision and the returned claim token.
-Repeating `claim-next` with the same request ID replays the same claim, and
-repeating `ack` with the same token returns `acknowledged: true, replayed: true`;
+Repeating a successful `claim-next` with the same request ID replays the same
+active claim; empty polls retain no request record. Successful request IDs expire
+from the ledger one hour after their lease, subject to per-Actor and global caps.
+As before, repeating `ack` with the same token returns `acknowledged: true, replayed: true`;
 a wrong or expired token returns `STALE_CLAIM`. A real harness must persist receipt
 before acknowledging a delivery.
 
