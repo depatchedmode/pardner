@@ -402,7 +402,7 @@ test('pardner up reports PORT_IN_USE for a stale port held by another process an
 })
 
 for (const { name, machineId, versions } of [
-  { name: 'pre-DID', machineId: 'machine-eh7ddx5bksrgcytl7bkai36se4' },
+  { name: 'no Pardner version headers', machineId: 'machine-eh7ddx5bksrgcytl7bkai36se4' },
   { name: 'different board schema', machineId: 'did:key:z6MktwupdmLXVVqTzCw4i46r4uGyosGXRnR3XjN4Zq7oMMsw',
     versions: [REGISTRY_VERSION, SCHEMA_VERSION + 1] },
   { name: 'different registry version', machineId: 'did:key:z6MktwupdmLXVVqTzCw4i46r4uGyosGXRnR3XjN4Zq7oMMsw',
@@ -431,14 +431,70 @@ for (const { name, machineId, versions } of [
     ]
     for (const args of commands) {
       const error = await pardnerFailure([...args, '--data', directory])
-      assert.equal(error.code, 'INCOMPATIBLE_SCHEMA')
-      if (!versions) assert.match(error.message, /left unchanged.*fresh data directory/)
+      assert.equal(error.code, versions ? 'INCOMPATIBLE_SCHEMA' : 'PORT_IN_USE')
+      if (!versions) {
+        assert.match(error.message, /--http-port/)
+        assert.match(error.message, /not this Pardner client/)
+        assert.doesNotMatch(error.message, /left unchanged/)
+      }
     }
     assert.deepEqual(requests, commands.map(() => ['HEAD', '/pardner/client/v1/session']))
     await assert.rejects(stat(output), { code: 'ENOENT' })
     await assert.rejects(stat(join(directory, 'client.log')), { code: 'ENOENT' })
   } finally {
     service.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('pardner up --http-port reaches this client when the saved port answers without Pardner headers', { timeout: 60000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-port-clash-'))
+  const requests = []
+  const foreign = createServer((req, res) => {
+    requests.push([req.method, req.url])
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end('<!doctype html>')
+  })
+  let client
+  try {
+    client = await startClient({ directory, port: 0 })
+    const savedUrl = client.url
+    const savedPort = Number(new URL(savedUrl).port)
+    await client.stop()
+    client = undefined
+    await new Promise((resolve, reject) => foreign.listen(savedPort, '127.0.0.1', error => error ? reject(error) : resolve()))
+    const status = await pardnerFailure(['client', 'status', '--data', directory])
+    assert.equal(status.code, 'PORT_IN_USE')
+    assert.ok(status.message.includes(savedUrl), status.message)
+    assert.match(status.message, /not this Pardner client/)
+    const blocked = await pardnerFailure(['up', '--data', directory, '--output-file', join(directory, 'blocked.txt')])
+    assert.equal(blocked.code, 'PORT_IN_USE')
+    // A command that does not start a client still reports the clash when --http-port is present.
+    const identity = await pardnerFailure(['client', 'identity', '--data', directory, '--http-port', '9', '--name', 'Ada', '--email', 'ada@example.test'])
+    assert.equal(identity.code, 'PORT_IN_USE')
+    assert.ok(requests.every(([method, url]) => method === 'HEAD' && url === '/pardner/client/v1/session'))
+    await assert.rejects(stat(join(directory, 'client.log')), { code: 'ENOENT' })
+    await assert.rejects(stat(join(directory, 'blocked.txt')), { code: 'ENOENT' })
+    const output = join(directory, 'launch.txt')
+    const started = await pardner(['up', '--data', directory, '--http-port', '0', '--output-file', output])
+    const connection = await connectionOf(directory)
+    assert.notEqual(Number(new URL(connection.url).port), savedPort)
+    assert.equal(started.localUrl, `${connection.url}/pardner/`)
+    const launch = new URL(await readFile(output, 'utf8'))
+    assert.equal(launch.origin, connection.url)
+    assert.equal(launch.pathname, '/pardner/')
+    assert.ok(launch.hash.startsWith('#grant='))
+    const head = await fetch(`${connection.url}/pardner/client/v1/session`, { method: 'HEAD',
+      headers: { Authorization: `Bearer ${connection.token}` }, signal: AbortSignal.timeout(2000) })
+    assert.equal(head.status, 200)
+    assert.equal(head.headers.get('X-Pardner-Registry-Version'), String(REGISTRY_VERSION))
+    assert.equal(head.headers.get('X-Pardner-Schema-Version'), String(SCHEMA_VERSION))
+    assert.equal(foreign.listening, true)
+    assert.ok(requests.every(([method]) => method === 'HEAD'))
+  } finally {
+    foreign.close()
+    await client?.stop()
+    await stopSpawned(directory)
     await rm(directory, { recursive: true, force: true })
   }
 })
