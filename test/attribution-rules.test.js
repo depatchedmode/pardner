@@ -11,14 +11,14 @@ import { VerificationDeferred, machineIndex } from '../lib/attribution.js'
 import { ChangeLog } from '../lib/change-log.js'
 import { generateMachineKey } from '../lib/machine-key.js'
 import { actorId as actorFor } from '../lib/client-identity.js'
-import { admitMembers, hubRuntime, testProject } from '../support/machines.js'
+import { admitMembers, hubRuntime, replicaRuntime, testProject } from '../support/machines.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { plain, requireValue } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
 import { reviewView } from '../lib/client-review.js'
 import { activityItems } from '../lib/cli.js'
 import AutomergeSyncServer from '../automerge-sync-server.js'
-import { actors, bareMember, entryOf, eventually, execute, operationOf, signerOf, stateOf, timing, unsignedTiming, withHub, writeTask } from '../support/signed-hub.js'
+import { actors, bareMember, entryOf, eventually, execute, operationOf, relay, signerOf, stateOf, timing, unsignedTiming, withHub, writeTask } from '../support/signed-hub.js'
 
 // The rules that make a signer line mean "this machine signed exactly this content" (docs/PARDNER-TRUST-DESIGN.md,
 // section 3), for every peer, even when another member's client writes unusual but well-formed data.
@@ -585,98 +585,185 @@ it('two keys sharing one 16-byte actor prefix attribute to neither', () => {
 })
 
 it('an equivocation report is kept across a restart', { timeout: 90000 }, async () => {
-  await withHub(async ({ project, server, bare }) => {
-    const [first, second] = [await bare(0), await bare(1)]
-    await eventually(() => A.getHeads(second.board.doc()).join() === A.getHeads(server.store.docHandle.doc()).join(), 'the second member never synced')
-    const base = second.board.doc(), actor = machineActor(project.keys[0])
-    const one = A.change(A.clone(base, { actor }), doc => { doc.name = new A.ImmutableString('One story') })
-    const two = A.change(A.clone(base, { actor }), doc => { doc.name = new A.ImmutableString('Another story') })
-    for (const [doc, member] of [[one, first], [two, second]]) {
-      const [hash] = A.getHeads(doc)
-      member.signatures.change(d => { d[shardOf(hash)][hash] = signChange(project.keys[0], project.projectId, hash) })
-    }
-    first.board.update(doc => A.merge(doc, one))
-    second.board.update(doc => A.merge(doc, two))
-    const report = await eventually(() => server.store.getDoc().attribution.summary.equivocations[0], 'the equivocation was never reported')
-    // Both signatures have reached the hub before anything stops, so the proof read again after the restart has them.
-    await eventually(() => report.hashes.every(hash => storedSignatures(server.store.workspace.signatures.doc(), hash).length), 'the signatures never reached the hub')
-    // Both members stop, so nothing can report it again; the hub restarts from its own directory.
-    await first.repo.shutdown(); await second.repo.shutdown()
-    const directory = server.store.directory
-    await server.store.close()
-    const reopened = hubRuntime(directory, { actors, project })
-    await reopened.init()
+  await withHub(async context => {
+    const { project, server } = context
+    const bundle = await equivocate(context, { refuser: 'second' })
     try {
-      const kept = reopened.getDoc().attribution.summary.equivocations
-      assert.equal(kept.length, 1)
-      assert.deepEqual([kept[0].machineId, kept[0].seq, [...kept[0].hashes].sort()], [report.machineId, report.seq, [...report.hashes].sort()])
-      assert.equal(kept[0].proven, true, 'its proof is checked again on reading')
-    } finally { await reopened.close() }
+      const { first, second, reporter } = bundle
+      const report = equivocationReport(reporter)
+      await eventually(() => report.hashes.every(hash => storedSignatures(server.store.workspace.signatures.doc(), hash).length),
+        'the signatures never arrived before the restart')
+      await first.close()
+      const reopened = await reopenReporter({ project, reporter: second, memberIndex: 1, server })
+      try {
+        const kept = reopened.getDoc().attribution.summary.equivocations
+        assert.equal(kept.length, 1)
+        assert.deepEqual([kept[0].machineId, kept[0].seq, [...kept[0].hashes].sort()], [report.machineId, report.seq, [...report.hashes].sort()])
+        assert.equal(kept[0].proven, true, 'its proof is checked again on reading')
+      } finally {
+        await reopened.close()
+      }
+    } finally {
+      await closeEquivocation(bundle)
+    }
   })
 })
 
-/** Two changes one member machine's key signed under one actor and sequence number, one sent by each bare member. */
-async function equivocate({ project, server, bare }, { sign: signNow = true } = {}) {
-  const [first, second] = [await bare(0), await bare(1)]
-  await eventually(() => A.getHeads(second.board.doc()).join() === A.getHeads(server.store.docHandle.doc()).join(), 'the second member never synced')
-  const base = second.board.doc(), actor = machineActor(project.keys[0])
+const equivocationReport = runtime => runtime.getDoc().attribution.summary.equivocations[0]
+
+function equivocationPair(base, actor = machineActor(base)) {
   const one = A.change(A.clone(base, { actor }), doc => { doc.name = new A.ImmutableString('One story') })
   const two = A.change(A.clone(base, { actor }), doc => { doc.name = new A.ImmutableString('Another story') })
-  const hashes = [A.getHeads(one)[0], A.getHeads(two)[0]]
-  const sign = (member, hash) => member.signatures.change(d => { d[shardOf(hash)][hash] = signChange(project.keys[0], project.projectId, hash) })
-  if (signNow) {
-    sign(first, hashes[0])
-    sign(second, hashes[1])
-    await eventually(() => hashes.every(hash => storedSignatures(server.store.workspace.signatures.doc(), hash).length), 'the signatures never arrived')
+  return { one, two, hashes: [A.getHeads(one)[0], A.getHeads(two)[0]], actor }
+}
+
+function signConflict(runtime, project, signerKey, hash) {
+  runtime.workspace.signatures.change(doc => { doc[shardOf(hash)][hash] = signChange(signerKey, project.projectId, hash) })
+}
+
+function mergeConflict(runtime, doc) {
+  runtime.docHandle.update(board => A.merge(board, doc))
+}
+
+async function syncedMemberReplica(server, project, index, root, link, owned) {
+  const directory = join(root, `replica-${index}-${randomUUID()}`)
+  const runtime = replicaRuntime(directory, project, index, { hub: server, hubWsUrl: link.url, actors, retryMs: 100, attribution: timing })
+  owned[index === 0 ? 'first' : 'second'] = runtime
+  await runtime.init()
+  await eventually(() => runtime.status().hubConnected && !runtime.status().syncPending, `replica ${index} never synced`)
+  return runtime
+}
+
+/**
+ * Two changes one member key signed under one actor and sequence number. Relay order forces which full replica
+ * refuses: `refuser` `hub` (first change reaches the hub, then the second), `first`, or `second` (that member's
+ * link is cut while the other change is published, then restored). Returns `reporter`, the runtime that refused.
+ */
+async function equivocate(context, { refuser = 'second', sign: signNow = true, prepareReport, actor: actorOverride } = {}) {
+  const { project, server, root } = context
+  const owned = { first: null, second: null, links: [] }
+  try {
+    const linkFirst = await relay(server)
+    owned.links.push(linkFirst)
+    const linkSecond = await relay(server)
+    owned.links.push(linkSecond)
+    const first = await syncedMemberReplica(server, project, 0, root, linkFirst, owned)
+    const second = await syncedMemberReplica(server, project, 1, root, linkSecond, owned)
+    await eventually(() => A.getHeads(second.docHandle.doc()).join() === A.getHeads(server.store.docHandle.doc()).join(), 'the members never converged on the hub')
+    const { one, two, hashes, actor } = equivocationPair(second.docHandle.doc(), actorOverride ?? machineActor(project.keys[0]))
+    const sign = (runtime, hash) => signConflict(runtime, project, project.keys[0], hash)
+    const reporter = { hub: server.store, first, second }[refuser]
+    if (refuser === 'hub') {
+      linkSecond.cut()
+      if (signNow) {
+        sign(first, hashes[0])
+        sign(second, hashes[1])
+      }
+      mergeConflict(first, one)
+      await eventually(() => A.hasHeads(server.store.docHandle.doc(), [hashes[0]]), 'the hub never held the first change')
+      assert.equal(A.hasHeads(server.store.docHandle.doc(), [hashes[1]]), false, 'the hub saw the second change before refusing it')
+      prepareReport?.(reporter)
+      linkSecond.restore()
+      mergeConflict(second, two)
+      await eventually(() => equivocationReport(reporter), 'the equivocation was never reported on the refusing machine')
+      assert.equal(A.hasHeads(server.store.docHandle.doc(), [hashes[1]]), false, 'the hub refused the second change')
+      if (signNow) await eventually(() => hashes.every(hash => storedSignatures(server.store.workspace.signatures.doc(), hash).length), 'the signatures never arrived')
+    } else {
+      const member = refuser === 'first' ? first : second
+      const link = refuser === 'first' ? linkFirst : linkSecond
+      const local = refuser === 'first' ? one : two
+      const remote = refuser === 'first' ? two : one
+      const [localHash, remoteHash] = refuser === 'first' ? hashes : [hashes[1], hashes[0]]
+      const peer = refuser === 'first' ? second : first
+      link.cut()
+      if (signNow) sign(member, localHash)
+      mergeConflict(member, local)
+      await eventually(() => A.hasHeads(member.docHandle.doc(), [localHash]), `member ${refuser} never held its conflicting change`)
+      if (signNow) sign(peer, remoteHash)
+      mergeConflict(peer, remote)
+      await eventually(() => A.hasHeads(server.store.docHandle.doc(), [remoteHash]), 'the hub never held the peer change')
+      assert.equal(A.hasHeads(member.docHandle.doc(), [remoteHash]), false, 'the refusing member already held its own change')
+      assert.equal(A.hasHeads(server.store.docHandle.doc(), [localHash]), false, 'the refusing member never published its change')
+      prepareReport?.(member)
+      link.restore()
+      await eventually(() => equivocationReport(reporter), 'the equivocation was never reported on the refusing machine')
+      assert.equal(A.hasHeads(member.docHandle.doc(), [remoteHash]), false, 'the refusing member never accepted the peer change')
+    }
+    return { first, second, hashes, actor, reporter, sign, links: owned.links }
+  } catch (error) {
+    await closeEquivocation(owned)
+    throw error
   }
-  first.board.update(doc => A.merge(doc, one))
-  second.board.update(doc => A.merge(doc, two))
-  return { first, second, hashes, sign }
+}
+
+async function closeEquivocation({ first, second, links } = {}) {
+  await Promise.allSettled([first?.close(), second?.close(), ...(links ?? []).map(link => link.close())])
+}
+
+async function reopenReporter({ project, reporter, memberIndex, server }) {
+  const directory = reporter.directory
+  await reporter.close()
+  const reopened = reporter.role === 'hub'
+    ? hubRuntime(directory, { actors, project })
+    : replicaRuntime(directory, project, memberIndex, { hub: server, actors, retryMs: 100, attribution: timing })
+  try {
+    await reopened.init()
+    return reopened
+  } catch (error) {
+    await Promise.allSettled([reopened.close()])
+    throw error
+  }
 }
 
 it('an equivocation report keeps the signatures that prove it, so it stays proven when they are deleted from the signature document and after a restart', { timeout: 90000 }, async () => {
   await withHub(async context => {
     const { project, server } = context
-    const { first, second, hashes } = await equivocate(context)
-    await eventually(() => server.store.getDoc().attribution.summary.equivocations[0]?.proven, 'the equivocation was never proven')
-    // A member deletes both signatures from the shared document; then both members stop.
-    second.signatures.change(d => { for (const hash of hashes) delete d[shardOf(hash)][hash] })
-    const signatures = server.store.workspace.signatures
-    await eventually(() => A.hasHeads(signatures.doc(), A.getHeads(second.signatures.doc())), 'the deletion never arrived')
-    await first.repo.shutdown(); await second.repo.shutdown()
-    const directory = server.store.directory
-    await server.store.close()
-    const reopened = hubRuntime(directory, { actors, project })
-    await reopened.init()
+    const bundle = await equivocate(context, { refuser: 'hub' })
     try {
-      const [kept] = reopened.getDoc().attribution.summary.equivocations
-      assert.deepEqual([...kept.hashes].sort(), [...hashes].sort())
-      assert.equal(kept.proven, true, 'the proof was lost with the signature document’s entries')
-    } finally { await reopened.close() }
+      const { first, second, hashes, reporter } = bundle
+      const report = await eventually(() => equivocationReport(reporter)?.proven && equivocationReport(reporter), 'the equivocation was never proven')
+      second.workspace.signatures.change(doc => { for (const hash of hashes) delete doc[shardOf(hash)][hash] })
+      const signatures = server.store.workspace.signatures
+      await eventually(() => A.hasHeads(signatures.doc(), A.getHeads(second.workspace.signatures.doc())), 'the deletion never arrived')
+      await first.close()
+      await second.close()
+      const reopened = await reopenReporter({ project, reporter: server.store, memberIndex: null, server })
+      try {
+        const [kept] = reopened.getDoc().attribution.summary.equivocations
+        assert.deepEqual([...kept.hashes].sort(), [...report.hashes].sort())
+        assert.equal(kept.proven, true, 'the proof was lost with the signature document’s entries')
+      } finally {
+        await reopened.close()
+      }
+    } finally {
+      await closeEquivocation(bundle)
+    }
   })
 })
 
 it('an equivocation report shown before both signatures arrived becomes proven when the second one arrives', { timeout: 90000 }, async () => {
   await withHub(async context => {
-    const { server, bare } = context
-    const { first, second, hashes, sign } = await equivocate(context, { sign: false })
-    await eventually(() => server.store.getDoc().attribution.summary.equivocations[0], 'the equivocation was never reported')
-    // The change the hub holds is signed and checked as usual; the one it refused is not signed yet.
-    const held = hashes.find(hash => A.hasHeads(server.store.docHandle.doc(), [hash])), refused = hashes.find(hash => hash !== held)
-    sign(held === hashes[0] ? first : second, held)
-    await eventually(() => server.store.attribution.stateOf(held).state === 'signed', 'the held change was never checked')
-    // The members that sent the two changes stop, so nothing is refused again; a third member then supplies the
-    // missing signature.
-    await first.repo.shutdown(); await second.repo.shutdown()
-    await new Promise(resolve => setTimeout(resolve, 300))
-    const report = server.store.getDoc().attribution.summary.equivocations[0]
-    assert.deepEqual(report.signed, report.hashes.map(hash => hash === held), 'only the held change is signed so far')
-    const third = await bare(2)
-    await eventually(() => A.getHeads(third.signatures.doc()).join() === A.getHeads(server.store.workspace.signatures.doc()).join(), 'the third member never synced')
-    sign(third, refused)
-    await eventually(() => storedSignatures(server.store.workspace.signatures.doc(), refused).length, 'the second signature never arrived')
-    await eventually(() => server.store.getDoc().attribution.summary.equivocations[0].proven, 'the report was not refreshed when its signature arrived', 5000)
-    assert.equal(server.store.status().attribution.equivocations, 1)
+    const { project, server, bare } = context
+    const bundle = await equivocate(context, { refuser: 'second', sign: false })
+    try {
+      const { first, second, hashes, sign, reporter } = bundle
+      const report = await eventually(() => equivocationReport(reporter), 'the equivocation was never reported')
+      const held = hashes.find(hash => A.hasHeads(server.store.docHandle.doc(), [hash])), refused = hashes.find(hash => hash !== held)
+      const heldOn = held === hashes[0] ? first : second
+      sign(heldOn, held)
+      await eventually(() => server.store.attribution.stateOf(held).state === 'signed', 'the held change was never checked')
+      await first.close()
+      await delay(300)
+      assert.deepEqual(equivocationReport(reporter).signed, equivocationReport(reporter).hashes.map(hash => hash === held), 'only the held change is signed so far')
+      const third = await bare(2)
+      await eventually(() => A.getHeads(third.signatures.doc()).join() === A.getHeads(server.store.workspace.signatures.doc()).join(), 'the third member never synced')
+      third.signatures.change(doc => { doc[shardOf(refused)][refused] = signChange(project.keys[0], project.projectId, refused) })
+      await eventually(() => storedSignatures(server.store.workspace.signatures.doc(), refused).length, 'the second signature never arrived')
+      await eventually(() => equivocationReport(reporter).proven, 'the report was not refreshed when its signature arrived', 5000)
+      await second.close()
+    } finally {
+      await closeEquivocation(bundle)
+    }
   })
 })
 
@@ -770,47 +857,64 @@ it('a change with many candidate signatures has them read once for each state of
 it('an equivocation report and the signatures that prove it are kept once saving them succeeds, also when the first save failed', { timeout: 90000 }, async () => {
   await withHub(async context => {
     const { project, server } = context
-    // The first save of the report and of each proof fails; later ones succeed.
-    const cache = server.store.signatureCache
-    const failOnce = name => { const save = cache[name].bind(cache); let failed = false; cache[name] = (...args) => { if (!failed) { failed = true; throw new Error(`disk full (${name})`) } return save(...args) } }
-    failOnce('addEquivocation')
-    failOnce('addEquivocationProof')
-    const { first, second, hashes } = await equivocate(context)
-    await eventually(() => server.store.getDoc().attribution.summary.equivocations[0]?.proven, 'the equivocation was never proven')
-    // Kept: retried after the failed saves, without another refused message or signature arriving.
-    await eventually(() => cache.equivocations(10).length === 1 && hashes.every(hash => cache.equivocationProofs(cache.equivocations(10)[0][0]).has(hash)), 'the report or a proof was never saved after its first save failed')
-    second.signatures.change(d => { for (const hash of hashes) delete d[shardOf(hash)][hash] })
-    const signatures = server.store.workspace.signatures
-    await eventually(() => A.hasHeads(signatures.doc(), A.getHeads(second.signatures.doc())), 'the deletion never arrived')
-    await first.repo.shutdown(); await second.repo.shutdown()
-    const directory = server.store.directory
-    await server.store.close()
-    const reopened = hubRuntime(directory, { actors, project })
-    await reopened.init()
+    const failOnce = (cache, name) => { const save = cache[name].bind(cache); let failed = false; cache[name] = (...args) => { if (!failed) { failed = true; throw new Error(`disk full (${name})`) } return save(...args) } }
+    let cache = null
+    const bundle = await equivocate(context, {
+      refuser: 'first',
+      prepareReport(runtime) {
+        cache = runtime.signatureCache
+        failOnce(cache, 'addEquivocation')
+        failOnce(cache, 'addEquivocationProof')
+      },
+    })
     try {
-      const [kept] = reopened.getDoc().attribution.summary.equivocations
-      assert.ok(kept, 'the report was lost after its first save failed')
-      assert.equal(kept.proven, true, 'its proof was lost after its first save failed')
-    } finally { await reopened.close() }
+      const { first, second, hashes, reporter } = bundle
+      await eventually(() => equivocationReport(reporter)?.proven, 'the equivocation was never proven')
+      await eventually(() => cache.equivocations(10).length === 1 && hashes.every(hash => cache.equivocationProofs(cache.equivocations(10)[0][0]).has(hash)), 'the report or a proof was never saved after its first save failed')
+      second.workspace.signatures.change(doc => { for (const hash of hashes) delete doc[shardOf(hash)][hash] })
+      const signatures = server.store.workspace.signatures
+      await eventually(() => A.hasHeads(signatures.doc(), A.getHeads(second.workspace.signatures.doc())), 'the deletion never arrived')
+      await second.close()
+      const reopened = await reopenReporter({ project, reporter: first, memberIndex: 0, server })
+      try {
+        const [kept] = reopened.getDoc().attribution.summary.equivocations
+        assert.ok(kept, 'the report was lost after its first save failed')
+        assert.equal(kept.proven, true, 'its proof was lost after its first save failed')
+      } finally {
+        await reopened.close()
+      }
+    } finally {
+      await closeEquivocation(bundle)
+    }
   })
 })
 
 it('an equivocation report whose first save failed is saved by the background retry also when no signature proves it', { timeout: 90000 }, async () => {
   await withHub(async context => {
     const { server } = context
-    const cache = server.store.signatureCache
     let failures = 0
-    const save = cache.addEquivocation.bind(cache)
-    cache.addEquivocation = (...args) => { if (!failures++) throw new Error('disk full (addEquivocation)'); return save(...args) }
-    // Neither change is signed, so no proof is ever added: the retry must not depend on one.
-    const { hashes } = await equivocate(context, { sign: false })
-    await eventually(() => server.store.getDoc().attribution.summary.equivocations.length === 1, 'the conflict was never reported')
-    assert.equal(server.store.getDoc().attribution.summary.equivocations[0].proven, false)
-    await eventually(() => cache.equivocations(10).length === 1, 'the report was never saved after its first save failed', 10000)
-    const held = hashes.find(hash => A.hasHeads(server.store.docHandle.doc(), [hash]))
-    assert.ok(held, 'one of the two changes is held')
-    assert.deepEqual(cache.equivocations(10)[0][1].hashes, [held, hashes.find(hash => hash !== held)])
-    assert.ok(failures >= 2, 'the save was retried')
+    let cache = null
+    const bundle = await equivocate(context, {
+      refuser: 'hub',
+      sign: false,
+      prepareReport(runtime) {
+        cache = runtime.signatureCache
+        const save = cache.addEquivocation.bind(cache)
+        cache.addEquivocation = (...args) => { if (!failures++) throw new Error('disk full (addEquivocation)'); return save(...args) }
+      },
+    })
+    try {
+      const { hashes, reporter } = bundle
+      await eventually(() => equivocationReport(reporter), 'the conflict was never reported')
+      assert.equal(equivocationReport(reporter).proven, false)
+      await eventually(() => cache.equivocations(10).length === 1, 'the report was never saved after its first save failed', 10000)
+      const held = hashes.find(hash => A.hasHeads(server.store.docHandle.doc(), [hash]))
+      assert.ok(held, 'one of the two changes is held')
+      assert.deepEqual(cache.equivocations(10)[0][1].hashes, [held, hashes.find(hash => hash !== held)])
+      assert.ok(failures >= 2, 'the save was retried')
+    } finally {
+      await closeEquivocation(bundle)
+    }
   })
 })
 
@@ -953,43 +1057,40 @@ function prepared(member, title, base = member.board.doc()) {
 }
 
 it('an equivocation under an actor ID of any length is saved, and checking goes on; a report the cache refuses is not retried forever', { timeout: 120000 }, async () => {
-  await withHub(async ({ project, server, bare }) => {
-    const attribution = server.store.attribution
-    const [first, second] = [await bare(0), await bare(1)]
-    await eventually(() => A.getHeads(second.board.doc()).join() === A.getHeads(server.store.docHandle.doc()).join(), 'the second member never synced')
-    // 240 hex characters: a legal Automerge actor, longer than any key the signature cache would take.
-    const base = second.board.doc(), actor = 'ab'.repeat(120)
-    const one = A.change(A.clone(base, { actor }), doc => { doc.name = new A.ImmutableString('One story') })
-    const two = A.change(A.clone(base, { actor }), doc => { doc.name = new A.ImmutableString('Another story') })
-    first.board.update(doc => A.merge(doc, one))
-    second.board.update(doc => A.merge(doc, two))
-    await eventually(() => attribution.equivocations.size === 1, 'the conflict was never reported')
-    await eventually(() => server.store.signatureCache.equivocations(10).length === 1, 'the report was never saved')
-    assert.equal(attribution.unsavedReports.size, 0)
-    // An honest, signed change from another member is still checked.
-    const bob = await bare(2)
-    await eventually(() => bob.board.doc().operations && bob.signatures.doc().v, 'Bob never synced')
-    const { hash } = writeTask(bob, 'Honest after the report')
-    bob.signatures.change(draft => { draft[shardOf(hash)][hash] = signChange(bob.key, project.projectId, hash) })
-    await eventually(() => attribution.stateOf(hash).state === 'signed', 'the honest change was never checked', 10000)
-    // A report the cache refuses as invalid leaves the queue as a contained failure, and stays shown.
-    const cache = server.store.signatureCache
-    const save = cache.addEquivocation
-    cache.addEquivocation = () => requireValue(false, 'Invalid equivocation report')
-    const error = console.error
-    console.error = () => {}
+  await withHub(async ({ root, project, server, bare }) => {
+    const actor = 'ab'.repeat(120)
+    const bundle = await equivocate({ root, project, server }, { refuser: 'second', sign: false, actor })
     try {
-      const report = { ...attribution.equivocations.values().next().value, seq: 99 }
-      attribution.equivocations.set('board:refused:99', report)
-      attribution.unsavedReports.add('board:refused:99')
-      const failures = attribution.failures.count
-      assert.doesNotThrow(() => attribution.saveEquivocations())
-      assert.equal(attribution.unsavedReports.size, 0, 'a report the cache refuses is retried forever')
-      assert.equal(attribution.failures.count, failures + 1)
-      assert.ok(server.store.getDoc().attribution.summary.equivocations.some(shown => shown.seq === 99), 'and it is still shown')
+      const { reporter } = bundle
+      const attribution = reporter.attribution
+      await eventually(() => attribution.equivocations.size === 1, 'the conflict was never reported')
+      await eventually(() => reporter.signatureCache.equivocations(10).length === 1, 'the report was never saved')
+      assert.equal(attribution.unsavedReports.size, 0)
+      const bob = await bare(2)
+      await eventually(() => bob.board.doc().operations && bob.signatures.doc().v, 'Bob never synced')
+      const { hash } = writeTask(bob, 'Honest after the report')
+      bob.signatures.change(draft => { draft[shardOf(hash)][hash] = signChange(bob.key, project.projectId, hash) })
+      await eventually(() => server.store.attribution.stateOf(hash).state === 'signed', 'the honest change was never checked', 10000)
+      const cache = reporter.signatureCache
+      const save = cache.addEquivocation
+      cache.addEquivocation = () => requireValue(false, 'Invalid equivocation report')
+      const error = console.error
+      console.error = () => {}
+      try {
+        const report = { ...attribution.equivocations.values().next().value, seq: 99 }
+        attribution.equivocations.set('board:refused:99', report)
+        attribution.unsavedReports.add('board:refused:99')
+        const failures = attribution.failures.count
+        assert.doesNotThrow(() => attribution.saveEquivocations())
+        assert.equal(attribution.unsavedReports.size, 0, 'a report the cache refuses is retried forever')
+        assert.equal(attribution.failures.count, failures + 1)
+        assert.ok(reporter.getDoc().attribution.summary.equivocations.some(shown => shown.seq === 99), 'and it is still shown')
+      } finally {
+        cache.addEquivocation = save
+        console.error = error
+      }
     } finally {
-      cache.addEquivocation = save
-      console.error = error
+      await closeEquivocation(bundle)
     }
   })
 })

@@ -243,8 +243,10 @@ text, or as data with `--json`.
 
 **Equivocation.** Two different changes with one actor and sequence number can't
 both be in a document: Automerge refuses the second, and automerge-repo then
-applies nothing from any message that carries it. Pardner reports such a refusal
-with both change hashes and the machine the actor names. When both changes carry
+applies nothing from any message that carries it. The machine that refuses keeps
+the report on its own board with both change hashes and the machine the actor
+names; other members are not promised to see it ([#336](https://github.com/depatchedmode/pardner/issues/336)).
+When both changes carry
 valid signatures, that machine signed both, and the board and `client review` say
 so. The report is kept in the signature cache with the signatures that prove it
 (a failed save is retried until it succeeds), so it survives a restart and the entries' deletion from the signature document. Board
