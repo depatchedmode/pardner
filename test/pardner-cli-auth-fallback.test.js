@@ -1,6 +1,6 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import { mkdtemp, writeFile, readFile, rm, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -66,7 +66,55 @@ it('reports an unavailable local service for reads and writes without opening st
       assert.match(output.result.error.message, /no connection\.json/)
       assert.doesNotMatch(output.result.error.message, /sync server/)
     }
+    const write = await cli(directory, ['comment', 'task-one', 'unsent', '--actor', 'builder', '--operation-id', 'unsent-001', '--server', server])
+    assert.deepEqual(write.result.error.details, { operationId: 'unsent-001' })
   })
+})
+it('returns the operation ID when a write reply is lost, and a retry with it applies the write once', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-lost-reply-'))
+  const data = join(directory, '.pardner')
+  const service = await startCliService(data)
+  // Forwards every request to the service, but closes the connection instead of returning the first write's reply.
+  let dropped = false
+  const proxy = createServer((req, res) => {
+    const forward = request(`${service.httpUrl}${req.url}`, { method: req.method, headers: { ...req.headers, host: new URL(service.httpUrl).host } }, reply => {
+      if (req.method === 'POST' && !dropped) {
+        dropped = true
+        reply.resume()
+        reply.once('end', () => req.socket.destroy())
+        return
+      }
+      res.writeHead(reply.statusCode, reply.headers)
+      reply.pipe(res)
+    })
+    req.pipe(forward)
+  })
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve))
+  const server = `http://127.0.0.1:${proxy.address().port}`
+  try {
+    await cli(data, ['actors', 'register', 'builder', '--handle', 'builder', '--kind', 'agent', '--actor', 'builder'])
+    const create = ['task', 'create', '--title', 'Written once', '--actor', 'builder', '--server', server]
+    const lost = await cli(data, create)
+    assert.equal(lost.code, 1)
+    assert.equal(dropped, true)
+    assert.equal(lost.result.error.code, 'LOCAL_SERVICE_UNAVAILABLE')
+    assert.match(lost.result.error.message, /may already have been applied/)
+    const { operationId, outcome, recovery } = lost.result.error.details
+    assert.ok(operationId)
+    assert.equal(outcome, 'unknown')
+    assert.equal(recovery, `Retry the same command with --operation-id ${operationId}`)
+
+    const retried = await cli(data, [...create, '--operation-id', operationId])
+    assert.equal(retried.code, 0, retried.stdout + retried.stderr)
+    assert.equal(retried.result.replayed, true)
+    const tasks = await cli(data, ['tasks'])
+    assert.deepEqual(tasks.result.tasks.map(task => task.title), ['Written once'])
+    assert.equal(tasks.result.tasks[0].id, retried.result.result.taskId)
+  } finally {
+    await new Promise(resolve => proxy.close(resolve))
+    await service.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 it('does not commit when the service is unreachable', async () => {
   await fixture(async (directory, server, listener) => {
