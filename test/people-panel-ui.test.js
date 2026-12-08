@@ -110,6 +110,14 @@ for (const engine of [chromium, webkit]) it(`shows each role what it may do, cha
       const removed = owner.getByRole('region', { name: /^Removed/ })
       await removed.getByRole('listitem', { name: 'Alice’s laptop (Alice’s machine), removed' }).getByText(/^Removed by Alice\./).waitFor({ timeout: 30000 })
       assert.equal(await aliceMachines.count(), 1)
+      // Alice's profile still lists the removed machine's device, marked removed rather than looking offline (#175).
+      await member(owner, 'Alice').getByRole('button', { name: 'View profile' }).click()
+      const profileDevices = alicePage.getByRole('dialog', { name: /^Alice\b/ }).getByRole('region', { name: 'Identity' }).getByRole('listitem')
+      await profileDevices.filter({ has: alicePage.locator('.removed-tag', { hasText: /^Removed$/ }) }).waitFor({ timeout: 30000 })
+      assert.equal(await profileDevices.count(), 2)
+      assert.equal(await profileDevices.locator('.removed-tag').count(), 1)
+      await alicePage.keyboard.press('Escape')
+      await alicePage.getByRole('dialog', { name: /^Alice\b/ }).waitFor({ state: 'hidden' })
 
       // Removing a person says what loses access, what stays, and how they could come back.
       await member(owner, 'Carol').getByRole('button', { name: 'Remove Carol', exact: true }).click()

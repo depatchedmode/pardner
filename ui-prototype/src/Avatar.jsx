@@ -121,7 +121,8 @@ export function ProfileDialog({ actor, actors, entry, tasks, currentActorId, ret
         </>}
         <dt>Devices</dt>
         <dd>{devices.length ? <ul className="plain-list">{devices.map(device =>
-          <li key={device.id ?? device.name}>{device.name || device.id}</li>)}</ul> : value(null)}</dd>
+          <li key={device.id ?? device.name}>{device.name || device.id}
+            {device.removed && <> <span className="tag removed-tag">Removed</span></>}</li>)}</ul> : value(null)}</dd>
       </dl>
       {actor.kind !== 'agent' && <p className="muted small">Name and email are profile information. They do not sign anyone in.</p>}
     </section>

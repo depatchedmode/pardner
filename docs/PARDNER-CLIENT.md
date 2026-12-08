@@ -458,7 +458,8 @@ can invite people. Pending requests appear above the member roster.
   people and machines removed from the project, with who removed
   them or that the person left, distinct from offline (#175). The board's avatar
   stack no longer lists a removed person, and their profile says they were
-  removed; their earlier work keeps their name.
+  removed; their earlier work keeps their name. A profile's Devices list marks
+  the device of a removed machine **Removed**.
 - **Invitation history:** newest first, with what each was for, who issued it and when,
   its state, and who used or revoked it. It shows ten at a time, up to the newest
   fifty, refreshes while open, and offers **Revoke** for unused ones (#183). The
