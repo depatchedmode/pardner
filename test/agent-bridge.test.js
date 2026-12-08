@@ -273,6 +273,20 @@ it('disabled, unauthorized, and retargeted mappings never dispatch', async () =>
   })
 })
 
+it('a mapping to a human Actor leaves their mentions pending and reports ACTOR_MISMATCH', () => fixture(async state => {
+  state.config.mappings[0].actorId = 'alice'
+  const human = { ...mention, fromActorId: 'builder', toActorId: 'alice' }
+  state.source.mentions.push(human)
+  await state.bridge.wake()
+  assert.deepEqual(state.source.claimIds, [])
+  assert.deepEqual(state.source.acks, [])
+  assert.equal(state.inbox.hasClaim('alice'), false)
+  assert.deepEqual(state.inbox.rows(), [])
+  assert.deepEqual(state.source.mentions, [human])
+  assert.equal(state.inbox.statuses().find(row => row.actor === 'delivery:alice').state, 'ACTOR_MISMATCH')
+  assert.equal(state.harness.calls.length, 0)
+}))
+
 it('waits for originating task context to reach the local replica before dispatch', () => fixture(async state => {
   state.source.mentions.push(mention); state.source.contextMissing = true
   await state.bridge.wake()
