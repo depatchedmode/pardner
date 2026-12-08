@@ -580,6 +580,34 @@ It attaches to a standalone service or, with an agent credential from
 Real co-host rehearsals cover handoff and archive recovery; other adapters and
 separate-machine qualification remain follow-up work.
 
+```mermaid
+sequenceDiagram
+  participant W as Comment author
+  participant H as Hub delivery ledger
+  participant B as Agent bridge inbox
+  participant X as Agent session
+  W->>W: A comment naming the agent writes a mention record
+  W-)H: Native sync carries the mention to the hub board
+  B->>B: Save a claim request ID
+  B->>H: Claim with that request ID, through the local service
+  H->>H: Add new board mentions to the ledger as pending
+  H-->>B: The mention, a claim token and a lease, 30 seconds by default
+  B->>B: Save the mention and the receipt in one transaction
+  B->>H: Acknowledge with the claim token
+  H-->>B: Acknowledged
+  B->>B: Clear the claim request
+  opt Bridge restarts, or the lease lapses first
+    B->>H: Claim again with the saved request ID,<br/>or acknowledge from the saved receipt
+    H-->>B: The same lease while it lasts, a replay once<br/>acknowledged, otherwise STALE_CLAIM
+    Note over H,B: A lapsed lease is claimable again under a new token,<br/>and the inbox keeps one copy of the mention
+  end
+  Note over B,X: The lease covers receipt only. It locks no task,<br/>and side effects need idempotency in the harness
+  B->>X: Dispatch from the inbox, tracked as queued,<br/>dispatching, accepted or uncertain
+```
+
+A mention is saved in the bridge inbox before the hub is told it arrived, and a
+retry never leaves a second copy there.
+
 The board's **Control** view is a [project control pane](PARDNER-CONTROL-PANE.md)
 for development through T3 Code, available to people on this computer. It maps existing T3 threads to agent Actors with
 explicit task and sender authorization, saves follow-ups before sending them one at
