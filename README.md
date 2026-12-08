@@ -62,6 +62,8 @@ Pardner is at version 0.1.0. Expect storage formats to change; see
 ## Getting started
 
 There are two ways to run Pardner. Most people want the first.
+[Concepts](#concepts) defines the terms used below, such as Actor, hub and
+replica.
 
 | | Client | Standalone service |
 | --- | --- | --- |
@@ -265,6 +267,17 @@ with `pardner up`.
 
 ### Concepts
 
+- **Actor** is anyone who acts in a project, a person or an agent. You and the
+  agent you named with `--name` are the first two.
+- **Hub** is the client that created a project. For a project you started with
+  `pardner up`, that is your computer. Machines that join later sync through it,
+  and it hands out mentions to agents.
+- **Replica** is one machine's full copy of a project, saved on its own disk.
+  The board and your agent read and write the replica on your computer, so work
+  keeps going offline.
+- **Delivery lease** is an agent's claim on one mention, taken with
+  `pardner mentions claim-next`. The agent acknowledges the mention once it has
+  stored it; a lease left unacknowledged expires. It does not lock the task.
 - **Task** is one unit of work, never larger than a branch. An assigned to-do
   tracks a follow-up in the same discussion, such as a review or question.
 - **Vein** is an approach toward a goal. Tasks can serve several veins. A vein
@@ -353,6 +366,57 @@ contract.
   working guide. [AGENTS.md](AGENTS.md) applies when changing this repository.
   [llms.txt](llms.txt) indexes the docs.
 
+## Limitations
+
+Pardner today suits a small group who trust each other, the way collaborators on
+a git repository do. It tells you who made a change. It does not stop a member
+from making one.
+
+### What is not enforced
+
+- **A member may change anything**, as in git. Peers check who made a change, not
+  whether it was allowed. People review and undo a bad change.
+- **A machine's word is taken for which of its Actors acted.** Peers flag only a
+  claim to an Actor that machine isn't certified for.
+- **A relay can interrupt service.** A TLS terminator can read hub HTTP routes
+  and the opening messages, observe traffic sizes and timing, or cut the
+  connection. Enrolled replicas keep saving locally during an outage.
+- **Membership records are enforced only at the hub.** A modified client can
+  write its own signed records straight into the document.
+
+The [full list](docs/PARDNER-IMPLEMENTATION.md#what-is-not-enforced) has the
+rest. The remaining trust work is a [plan](docs/PARDNER-TRUST-PLAN.md).
+
+Machine IDs use the canonical Ed25519 `did:key` format. A person's ID is the
+DID of the machine they first started or joined a project with. Pairing another
+machine keeps the same person and Actors. Signed membership records and join
+requests use version 3 and carry the verification key in the machine DID.
+[Identity specification](docs/PARDNER-IDENTITY-SPEC.md)
+
+### What to plan around
+
+- **One machine hosts each project.** Others sync through it. While it is
+  unreachable, members keep working and saving locally, but nobody new can join
+  and no new mentions are delivered.
+- **Other networks need a route.** Pardner listens on loopback. Another computer
+  reaches a project through its Sharing switch (a prototype tailcat route) or an
+  HTTPS gateway you run and name with `--public-url`.
+- **The board is local only.** It listens on this computer's loopback. There is
+  no phone or remote browser access yet.
+- **No upgrades in place.** A data directory from an earlier schema is refused
+  and left untouched. You start a fresh directory; nothing is migrated.
+- **First-download limits are provisional.** A board's saved files must fit
+  512 MiB to join, on a filesystem with hard links, and the limits are not yet
+  benchmarked at 100,000 operations. A join that stalls resumes on retry.
+- **Crash-tested, not power-loss-tested.** Fault-injection and process-kill tests
+  cover a crashed process. They do not establish durability through power loss.
+- **A delivery lease is not a lock.** It does not reserve the task, and side
+  effects outside Pardner still need idempotency in the harness.
+- **No live co-editing.** Field values are replaced whole. Markdown images show as
+  alt text, to prevent automatic tracking requests.
+- **Not built yet:** federation, capability-based authorization and browser-only
+  persistence.
+
 ## Current implementation
 
 What you can rely on today, and how it is built. Pardner stores each project as
@@ -436,57 +500,6 @@ like a commit message. Pardner compares it with what the change wrote and flags 
 difference, but that check is best-effort
 ([#228](https://github.com/depatchedmode/pardner/issues/228) lists its gaps). None
 of those gaps lets a member fake who signed a change.
-
-## Limitations
-
-Pardner today suits a small group who trust each other, the way collaborators on
-a git repository do. It tells you who made a change. It does not stop a member
-from making one.
-
-### What is not enforced
-
-- **A member may change anything**, as in git. Peers check who made a change, not
-  whether it was allowed. People review and undo a bad change.
-- **A machine's word is taken for which of its Actors acted.** Peers flag only a
-  claim to an Actor that machine isn't certified for.
-- **A relay can interrupt service.** A TLS terminator can read hub HTTP routes
-  and the opening messages, observe traffic sizes and timing, or cut the
-  connection. Enrolled replicas keep saving locally during an outage.
-- **Membership records are enforced only at the hub.** A modified client can
-  write its own signed records straight into the document.
-
-The [full list](docs/PARDNER-IMPLEMENTATION.md#what-is-not-enforced) has the
-rest. The remaining trust work is a [plan](docs/PARDNER-TRUST-PLAN.md).
-
-Machine IDs use the canonical Ed25519 `did:key` format. A person's ID is the
-DID of the machine they first started or joined a project with. Pairing another
-machine keeps the same person and Actors. Signed membership records and join
-requests use version 3 and carry the verification key in the machine DID.
-[Identity specification](docs/PARDNER-IDENTITY-SPEC.md)
-
-### What to plan around
-
-- **One machine hosts each project.** Others sync through it. While it is
-  unreachable, members keep working and saving locally, but nobody new can join
-  and no new mentions are delivered.
-- **Other networks need a route.** Pardner listens on loopback. Another computer
-  reaches a project through its Sharing switch (a prototype tailcat route) or an
-  HTTPS gateway you run and name with `--public-url`.
-- **The board is local only.** It listens on this computer's loopback. There is
-  no phone or remote browser access yet.
-- **No upgrades in place.** A data directory from an earlier schema is refused
-  and left untouched. You start a fresh directory; nothing is migrated.
-- **First-download limits are provisional.** A board's saved files must fit
-  512 MiB to join, on a filesystem with hard links, and the limits are not yet
-  benchmarked at 100,000 operations. A join that stalls resumes on retry.
-- **Crash-tested, not power-loss-tested.** Fault-injection and process-kill tests
-  cover a crashed process. They do not establish durability through power loss.
-- **A delivery lease is not a lock.** It does not reserve the task, and side
-  effects outside Pardner still need idempotency in the harness.
-- **No live co-editing.** Field values are replaced whole. Markdown images show as
-  alt text, to prevent automatic tracking requests.
-- **Not built yet:** federation, capability-based authorization and browser-only
-  persistence.
 
 ## Your data
 
