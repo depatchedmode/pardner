@@ -57,6 +57,36 @@ that refuses removed machines and signers without the needed role. A removed
 machine or person returns only as a new machine key or a new person. A person
 can leave a project from their own machine; the owner can't.
 
+```mermaid
+sequenceDiagram
+  participant A as Approver (owner or admin)
+  participant H as Hub
+  participant J as Joining client
+  A->>H: Store an offer signed by the approving machine
+  A-->>J: Invitation, passed on by hand
+  J->>J: Save a join request signed by its own machine key
+  J->>H: Send the request, keyed with the invitation secret
+  H-->>J: Pending, in a bounded queue for at most 30 minutes
+  Note right of J: Hub unreachable until the approval is saved here<br/>means HUB_UNAVAILABLE, and a retry asks again
+  A->>H: Open the request, which fixes the approver nonce
+  J->>H: Retry with the same operation ID
+  H-->>J: Pending, with the nonce
+  Note over A,J: Both sides derive the same eight-digit code<br/>and compare it by voice or in person
+  A->>H: Once the codes match, send the admission record it signed
+  J->>H: Retry with the same operation ID
+  H-->>J: Approved, with a reply signed by the hub
+  J->>J: Save the approval, so a retry never asks for it again
+  J->>H: First download over an admitted session
+  H-->>J: Signed manifest and pinned chunk files
+  Note right of J: Hub lost before install means FIRST_DOWNLOAD_PENDING,<br/>verified parts are kept, and the next retry resumes
+  J->>J: Install the board and signature document
+  J->>H: Native sync from the installed heads
+  Note right of J: From here the project reopens<br/>and saves work without the hub
+```
+
+A new machine joining by invitation, from its request to first sync; the
+approver may be the hub's own client.
+
 ## Sync admission
 
 **Only member machines sync.** Machines authenticate to each other with their
