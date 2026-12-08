@@ -279,13 +279,19 @@ needs the revisions it observed, so a link another replica added concurrently st
 ## Pursue goals through veins
 
 A vein is a line of work toward a goal. Every vein pursues exactly one goal.
-`--goal` takes an existing goal ID, or the title of a new goal to create in the
-same operation. A mistyped generated goal ID is rejected rather than becoming a
-title.
+`--goal` takes a goal ID or a goal title. A title joins the open goal with that
+title, ignoring case; when no open goal has it, the goal is created in the same
+operation and the result reports `createdGoal: true`. When several open goals
+share the title, the command fails with `AMBIGUOUS_GOAL` and lists their IDs in
+`details.goalIds`; pass one of them to `--goal`. `--new-goal` always creates a
+goal with the given title, even when one already has it. A value that starts
+with `goal-` but is not a known goal ID fails with `NOT_FOUND` rather than
+becoming a title.
 
 ```sh
 pardner vein create --title 'Edge caching' --goal 'p95 under 200ms' --actor alice
 pardner vein create --title 'Rewrite the hot path' --goal GOAL --actor alice
+pardner vein create --title 'Load shedding' --new-goal 'p99 under 500ms' --actor alice
 pardner task create --title 'Add latency instrumentation' --vein VEIN_A,VEIN_B --actor builder
 pardner vein add VEIN TASK --actor builder
 pardner tasks --vein VEIN --json
