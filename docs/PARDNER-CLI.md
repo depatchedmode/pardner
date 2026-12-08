@@ -237,8 +237,13 @@ values keep their authors. Use `resolve TASK --field FIELD --value VALUE
 
 For transport failures, retry the **same payload with the same operation ID**.
 An existing matching operation is replayed; reuse for a different payload returns
-`OPERATION_ID_REUSED`. `pardner operation --request JSON` exposes the complete
-shared-operation envelope for deterministic agent clients.
+`OPERATION_ID_REUSED`. A write without `--operation-id` gets a generated one, and
+a write that fails with `LOCAL_SERVICE_UNAVAILABLE` names it in
+`details.operationId`. When the request was sent but no reply arrived (a timeout
+or a dropped connection), the change may already have been applied: the details
+also carry `outcome: "unknown"` and a `recovery` that says to rerun the same
+command with `--operation-id` set to that ID. `pardner operation --request JSON`
+exposes the complete shared-operation envelope for deterministic agent clients.
 
 The request's `operationId` is a caller-selected retry key. Receipts and history
 return it as `requestId`; their `operationId` is a service-derived SHA-256 identity
