@@ -102,26 +102,21 @@ it('shows a restored hub that waits, two copies of one machine and a hub catchin
 
 it('replaces the startup hint with one diagnosis when the client fails to load or JavaScript is off', { timeout: 60000 }, async () => {
   const shell = await readFile(new URL('../ui-prototype/index.html', import.meta.url), 'utf8')
+  // Chromium still parses <noscript> as raw text when Playwright disables JavaScript, so the JavaScript-off rule is checked in the shell itself.
+  const noscript = shell.match(/<noscript><style>([^<]*)<\/style>/)?.[1] ?? ''
+  assert.match(noscript, /#startup-hint\b[^{]*\{\s*display:\s*none/, 'the noscript rule hides the startup hint')
   const origin = 'http://pardner.test'
   const browser = await chromium.launch({ headless: true })
   try {
-    for (const javaScriptEnabled of [true, false]) {
-      const page = await browser.newPage({ javaScriptEnabled })
-      // Serve only the static shell; the client bundle request fails as it does when the build is missing.
-      await page.route(`${origin}/**`, route => new URL(route.request().url()).pathname === '/'
-        ? route.fulfill({ contentType: 'text/html', body: shell })
-        : route.abort())
-      await page.goto(`${origin}/`)
-      const hint = page.getByText('If this page does not open')
-      if (javaScriptEnabled) {
-        await page.getByText('Pardner could not finish loading').waitFor()
-      } else {
-        await page.getByText('Enable JavaScript to open Pardner.').waitFor()
-        assert.equal(await page.getByText('Opening your workspace').isVisible(), false)
-      }
-      assert.equal(await hint.isVisible(), false, `stale startup hint hidden with JavaScript ${javaScriptEnabled ? 'on' : 'off'}`)
-      await page.close()
-    }
+    const page = await browser.newPage()
+    // Serve only the static shell; the client bundle request fails as it does when the build is missing.
+    await page.route(`${origin}/**`, route => new URL(route.request().url()).pathname === '/'
+      ? route.fulfill({ contentType: 'text/html', body: shell })
+      : route.abort())
+    await page.goto(`${origin}/`)
+    await page.getByText('Pardner could not finish loading').waitFor()
+    assert.equal(await page.getByText('If this page does not open').isVisible(), false, 'stale startup hint hidden after a load failure')
+    await page.close()
   } finally {
     await browser.close()
   }
