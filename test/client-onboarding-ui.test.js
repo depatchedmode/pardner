@@ -922,3 +922,47 @@ it('tells two people’s default agents apart in the header and Actor pickers in
   assert.deepEqual(options.filter(option => option.endsWith(' · agent')).sort(), ['Marcus’s Codex · agent', 'Priya’s Codex · agent'])
   assert.deepEqual(errors, [])
 })
+
+it('names a project whose runtime fails to start and keeps the other projects in its switcher in chromium', { timeout: 120000 }, async t => {
+  const { startClient } = await import(serviceModule)
+  const { ClientRuntime } = await import(new URL('../lib/client-runtime.js', import.meta.url))
+  // A long backoff keeps the failure in place while the page is checked.
+  const rosa = await person(t, options => startClient({ ...options, restartBackoffMs: 60000 }), 'Rosa')
+  await rosa.call('/identity', { name: 'Rosa', email: 'rosa@example.test', operationId: 'identity' })
+  await rosa.call('/projects', { name: 'Working board', operationId: 'create-working' })
+  const { project: broken } = await rosa.call('/projects', { name: 'Broken board', operationId: 'create-broken' })
+  // Only the broken project's runtime fails to start, as with an unreadable project directory.
+  const start = ClientRuntime.start
+  ClientRuntime.start = function (directory, project, ...rest) {
+    if (project.id === broken.id) return Promise.reject(Object.assign(new Error('simulated start failure'), { code: 'RUNTIME_FAILED' }))
+    return start.call(this, directory, project, ...rest)
+  }
+  t.after(() => { ClientRuntime.start = start })
+  const runtime = await rosa.client.runtime(rosa.client.project(broken.id))
+  runtime.child.kill('SIGKILL')
+  await new Promise(resolve => runtime.child.once('exit', resolve))
+  await assert.rejects(rosa.client.runtime(rosa.client.project(broken.id)), /simulated start failure/)
+
+  const browser = await chromium.launch({ headless: true })
+  t.after(() => browser.close())
+  const errors = []
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage()
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto(await rosa.open())
+  await page.getByRole('button', { name: /^Project: .+\. Switch project$/ }).waitFor({ timeout: 30000 })
+  // The failed project is the one last opened, so a reload returns to it.
+  await page.evaluate(id => localStorage.setItem('pardner:client:last-project', id), broken.id)
+  await page.reload()
+
+  await page.getByRole('heading', { name: 'Broken board didn’t open.' }).waitFor({ timeout: 30000 })
+  await page.getByRole('alert').getByText('Project runtime failed to start', { exact: false }).waitFor()
+  await page.getByRole('button', { name: 'Retry connection' }).waitFor()
+  await page.getByRole('button', { name: 'Project: Broken board. Switch project' }).click()
+  await page.getByRole('menuitem', { name: 'Start or join a project…' }).waitFor()
+  assert.equal(await page.getByRole('menuitem', { name: 'Agent setup' }).count(), 0, 'agent setup needs the board')
+  await page.getByRole('menuitemradio', { name: /^Working board/ }).click()
+  await page.getByRole('button', { name: 'Project: Working board. Switch project' }).waitFor({ timeout: 30000 })
+  await page.getByRole('button', { name: 'New task' }).waitFor({ timeout: 30000 })
+  assert.equal(await page.getByRole('heading', { name: 'Broken board didn’t open.' }).count(), 0)
+  assert.deepEqual(errors, [])
+})
