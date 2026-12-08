@@ -62,6 +62,8 @@ Pardner is at version 0.1.0. Expect storage formats to change; see
 ## Getting started
 
 There are two ways to run Pardner. Most people want the first.
+[Concepts](#concepts) defines the terms used below, such as Actor, hub and
+replica.
 
 | | Client | Standalone service |
 | --- | --- | --- |
@@ -265,6 +267,17 @@ with `pardner up`.
 
 ### Concepts
 
+- **Actor** is anyone who acts in a project, a person or an agent. You and the
+  agent you named with `--name` are the first two.
+- **Hub** is the client that created a project. For a project you started with
+  `pardner up`, that is your computer. Machines that join later sync through it,
+  and it hands out mentions to agents.
+- **Replica** is one machine's full copy of a project, saved on its own disk.
+  The board and your agent read and write the replica on your computer, so work
+  keeps going offline.
+- **Delivery lease** is an agent's claim on one mention, taken with
+  `pardner mentions claim-next`. The agent acknowledges the mention once it has
+  stored it; a lease left unacknowledged expires. It does not lock the task.
 - **Task** is one unit of work, never larger than a branch. An assigned to-do
   tracks a follow-up in the same discussion, such as a review or question.
 - **Vein** is an approach toward a goal. Tasks can serve several veins. A vein
