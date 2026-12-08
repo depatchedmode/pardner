@@ -495,6 +495,38 @@ Different-field edits merge; same-field alternatives retain their authors and
 require explicit resolution. A synced indicator requires an explicit hub
 persistence acknowledgement covering the displayed document heads.
 
+```mermaid
+sequenceDiagram
+  participant P as Browser or CLI
+  participant R as Local service on a member machine
+  participant D as Local disk
+  participant H as Hub
+  P->>R: Operation with an operation ID
+  R->>D: Write the board chunk to a temporary file, fsync, rename
+  alt Write confirmed
+    R->>D: Save the signature of the change in the signature cache
+    R-->>P: Receipt with savedLocally true and syncPending true
+    Note over P: The board shows Waiting to replicate
+  else Write fails
+    R-->>P: STORAGE_FAILED, retry with the same operation ID
+    Note over P: The board shows Local save failed
+  end
+  R-)H: Native sync sends the change and its signature
+  R->>H: Signed request to acknowledge the board and signature heads
+  alt Hub holds both
+    H->>H: Save both documents to disk
+    H-->>R: Acknowledged, with the heads the hub saved
+    R->>R: Record those heads if the board is unchanged and holds the hub heads
+    Note over P: syncPending false, the indicator clears,<br/>lastSyncedAt is set
+  else Hub lacks them or cannot be reached
+    H-->>R: Not acknowledged, or no answer
+    Note over R: Still saved locally, syncPending stays true,<br/>and the request repeats
+  end
+```
+
+On a member machine an operation is saved once its receipt returns, and counts
+as synced only when the hub acknowledges heads it has saved itself.
+
 The local client serves the task board at `/pardner/`: full task context,
 revision-aware edits, atomic handoffs, comments, read receipts, conflict
 alternatives, history, and commit evidence, authored by the signed-in Actor. The
