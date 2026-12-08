@@ -23,6 +23,8 @@ it('installs the local package with the pardner executable and matching help', {
     assert.match(stdout, /PARDNER_ACTOR/)
     // A client bridge's reconcile needs its agent credential like every other client bridge command.
     assert.match(stdout, /pardner bridge reconcile [^\n]*\[--token-file FILE\]/)
+    // Deleting a comment keeps its text in Activity, so help warns before a secret is assumed gone.
+    assert.match(stdout, /pardner comment-delete [^\n]*\n {4}[^\n]*text stays in Activity and history on every replica[^\n]*\n {4}[^\n]*rotate any secret/)
     assert.doesNotMatch(stdout, /\bmc\b|MC_|Mission Control/)
   } finally {
     await rm(prefix, { recursive: true, force: true })
