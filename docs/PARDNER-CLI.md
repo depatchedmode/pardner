@@ -170,7 +170,10 @@ How machines authenticate:
   answer can confirm hub persistence or trigger a session retry.
 - `pardner status` and `pardner client status` include `hubRefusal` with the
   protocol explanation and proof status. A dial failure is reported separately
-  in `syncError`. The replica requires signed membership records before
+  in `syncError`, which stays set while the replica redials and clears when
+  the socket connects. A failed request for the hub's persistence
+  acknowledgement is reported in `acknowledgementError` and clears on the next
+  answered request. The replica requires signed membership records before
   treating a refusal as removal.
 - **Inside one machine.** The client's own loopback hop to its project runtime keeps
   its local token and ticket, as do browser cookies, the operator token and agent
