@@ -229,6 +229,13 @@ even when the parent task has ended. Use `todos --assignee ACTOR` to look up
 someone else’s open to-dos. The request stays as written and findings can be
 added as ordinary comments in the same discussion.
 
+`comment-delete COMMENT --revisions '["REVISION"]'` removes a comment from the
+conversation. Only its author can delete it, and an assigned to-do cannot be
+deleted; either refusal returns `FORBIDDEN`. Supply the comment revisions from
+`show`. Deletion is not redaction: the comment's text stays in Activity and in
+the operation log on every replica. Rotate any credential or secret a deleted
+comment contained.
+
 `handoff TASK --to ACTOR --message TEXT --revisions JSON` changes the task's
 assignee, adds a comment and mentions the recipient in one operation. Supply the
 `assignee` revision from `show`. Fields edited independently merge. Competing

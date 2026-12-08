@@ -325,7 +325,8 @@ A few rules keep concurrent work safe:
 - **Comments belong to their author.** Editing, resolving and deleting a comment
   are author-only, with no moderator exception; other Actors receive `FORBIDDEN`.
   Delete your own with `comment-delete COMMENT --revisions '["REVISION"]'`.
-  Deletion removes the comment from the conversation, not from its audit history.
+  Deletion removes the comment from the conversation, not from its audit history;
+  rotate any secret it contained.
 
 The [CLI reference](docs/PARDNER-CLI.md) covers every command.
 
