@@ -62,3 +62,59 @@ it('pursues a goal through veins and tasks with the public CLI', { timeout: 3000
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+it('joins an open goal by its title and creates a same-titled goal only with --new-goal', { timeout: 30000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-vein-goals-'))
+  const service = await startCliService(directory)
+  const attempt = (args, actor = 'alice') => cli(directory, [...args, '--actor', actor])
+  const run = async (args, actor) => {
+    const output = await attempt(args, actor)
+    assert.equal(output.code, 0, output.stdout + output.stderr)
+    assert.equal(output.result.success, true)
+    return output.result
+  }
+  const goalsTitled = async title => (await run(['goals'])).goals.filter(goal => goal.title.toLowerCase() === title.toLowerCase())
+  try {
+    await run(['actors', 'register', 'alice', '--handle', 'alice', '--kind', 'human'])
+    await run(['actors', 'register', 'bob', '--handle', 'bob', '--kind', 'human'])
+
+    const original = (await run(['vein', 'create', '--title', 'Edge caching', '--goal', 'p95 under 200ms'])).result
+    assert.equal(original.createdGoal, true)
+    const joined = (await run(['vein', 'create', '--title', 'Rewrite hot path', '--goal', 'P95 under 200MS'], 'bob')).result
+    assert.equal(joined.goalId, original.goalId, 'an open goal title, in any case, joins that goal')
+    assert.notEqual(joined.createdGoal, true)
+    assert.equal((await goalsTitled('p95 under 200ms')).length, 1)
+
+    const mistyped = await attempt(['vein', 'create', '--title', 'Typo', '--goal', 'goal-2adcfd'])
+    assert.notEqual(mistyped.code, 0)
+    assert.equal(mistyped.result.error.code, 'NOT_FOUND', 'a malformed goal ID is not turned into a goal title')
+    assert.equal((await goalsTitled('goal-2adcfd')).length, 0)
+
+    const forced = (await run(['vein', 'create', '--title', 'Load shedding', '--new-goal', 'p95 under 200ms'], 'bob')).result
+    assert.equal(forced.createdGoal, true)
+    assert.notEqual(forced.goalId, original.goalId)
+
+    const ambiguous = await attempt(['vein', 'create', '--title', 'Which one', '--goal', 'p95 under 200ms'])
+    assert.notEqual(ambiguous.code, 0)
+    assert.equal(ambiguous.result.error.code, 'AMBIGUOUS_GOAL')
+    assert.deepEqual(ambiguous.result.error.details.goalIds.sort(), [original.goalId, forced.goalId].sort())
+    assert.match(ambiguous.result.error.message, /--goal <goal ID>/)
+
+    const duplicate = await run(['goal', 'show', forced.goalId])
+    await run(['goal', 'update', forced.goalId, '--outcome', 'abandoned', '--revisions', JSON.stringify({ outcome: duplicate.revisions.outcome })], 'bob')
+    const afterEnding = (await run(['vein', 'create', '--title', 'Which one', '--goal', 'p95 under 200ms'])).result
+    assert.equal(afterEnding.goalId, original.goalId, 'an ended goal with the same title is not joined')
+
+    // A retry finds the goal its first attempt created and still replays that attempt.
+    const retry = ['vein', 'create', '--title', 'Retried', '--goal', 'p99 under 500ms', '--operation-id', 'vein-goal-retry']
+    const first = await run(retry)
+    assert.equal(first.result.createdGoal, true)
+    const again = await run(retry)
+    assert.equal(again.replayed, true)
+    assert.deepEqual(again.result, first.result)
+    assert.equal((await goalsTitled('p99 under 500ms')).length, 1)
+  } finally {
+    await service.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
