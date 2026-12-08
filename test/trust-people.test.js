@@ -181,6 +181,10 @@ test('removal is shown as removed, with who removed it, to everyone and to the r
   const carolActors = actors.filter(actor => actor.humanId === carolId)
   assert.ok(carolActors.length > 0 && carolActors.every(actor => actor.removed === true))
   assert.ok(actors.filter(actor => actor.humanId === bob.personId).every(actor => !actor.removed))
+  // A removed machine's device stays on its person's profile, marked removed rather than looking offline (#175).
+  const bobHuman = actors.find(actor => actor.kind === 'human' && actor.humanId === bob.personId)
+  assert.deepEqual(bobHuman.devices.map(device => [device.name, device.removed === true]).sort(), [['Bob desktop laptop', true], ['Bob laptop', false]])
+  assert.ok(carolActors.every(actor => actor.devices.length > 0 && actor.devices.every(device => device.removed === true)))
   // The machine that hosts the project can't be removed, even by another of the owner's machines.
   const refused = await alice.fail(`/projects/${project.id}/revoke`, { kind: 'machine', id: alice.machineId, operationId: 'remove-hub' })
   assert.equal(refused.error, 'This machine hosts the project, so it can’t be removed.')
