@@ -416,6 +416,10 @@ it('a restored hub that nobody can vouch for waits until its operator confirms n
       return hubRefusal?.code === 'HUB_WAITING' && hubRefusal
     }, 'the restored hub served before it was confirmed')
     assert.equal(refusal.authenticated, true)
+    // Saved work the waiting hub will not acknowledge keeps the acknowledgement loop retrying beside the socket (#319).
+    await member.execute({ operationId: randomUUID(), actorId: 'alice', type: 'task.create', payload: { title: 'Saved while the hub waits' } })
+    const ackRefused = 'Project authority unavailable; retry this attempt'
+    await eventually(() => member.status().acknowledgementError === ackRefused, 'the acknowledgement failure was never reported')
     const dial = member.adapter.getUrl
     const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 })
     relay.on('connection', socket => socket.once('message', () => socket.close(4403, 'REVOKED')))
@@ -423,19 +427,42 @@ it('a restored hub that nobody can vouch for waits until its operator confirms n
     try {
       member.adapter.getUrl = async () => { throw Object.assign(new Error('Fixture dial refused'), { code: 'ECONNREFUSED' }) }
       await eventually(() => member.status().syncError === 'Fixture dial refused', 'the transport failure was never reported')
+      // Acknowledgement retries run every 100 ms meanwhile; neither they nor the next dial replace the dial's diagnostic.
+      const redialled = new Promise(resolve => member.adapter.on('transport-state', function dialling({ state }) {
+        if (state !== 'connecting') return
+        member.adapter.off('transport-state', dialling)
+        resolve(member.status())
+      }))
+      const dialling = await redialled
+      assert.equal(dialling.syncError, 'Fixture dial refused')
+      assert.equal(dialling.acknowledgementError, ackRefused)
+      assert.equal(dialling.syncPending, true)
       assert.deepEqual(member.status().hubRefusal, refusal)
       member.adapter.getUrl = async () => `ws://127.0.0.1:${relay.address().port}`
       await eventually(() => member.status().syncError === 'The hub connection closed before sync started', 'the early close was never reported')
+      assert.equal(member.status().acknowledgementError, ackRefused)
       assert.deepEqual(member.status().hubRefusal, refusal)
     } finally {
       member.adapter.getUrl = dial
       for (const socket of relay.clients) socket.terminate()
       await new Promise(resolve => relay.close(resolve))
     }
+    // The socket recovers while acknowledgements still fail: only its own diagnostic clears.
+    const requestHub = member.requestHub
+    member.requestHub = (path, options) => path === '/automerge/sync-ack'
+      ? Promise.reject(new Error('Fixture acknowledgement refused')) : requestHub.call(member, path, options)
     const resumed = await (await fetch(`${httpRoute(server)}/automerge/hub/resume`, { method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}' })).json()
     assert.equal(resumed.waiting, false); assert.equal(resumed.resumedBy, 'operator')
+    await eventually(() => {
+      const { hubConnected, syncError, acknowledgementError } = member.status()
+      return hubConnected && syncError === null && acknowledgementError === 'Fixture acknowledgement refused'
+    }, 'the reconnected socket did not clear its diagnostic, or kept none for the failing acknowledgement')
+    assert.equal(member.status().syncPending, true)
+    delete member.requestHub
     await eventually(() => member.status().hubConnected && !member.status().syncPending, 'the member never resumed syncing')
+    assert.equal(member.status().acknowledgementError, null)
+    assert.equal(member.status().syncError, null)
     // Its new checkpoints are ahead of the old run's, so a later restart is not mistaken for another restore.
     const reopened = new AutomergeSyncServer({ store: hubRuntime(join(root, 'restored'), {}), env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
     await member.close()

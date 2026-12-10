@@ -386,6 +386,47 @@ test('a stopped client names its URL and a rejecting port stays PORT_IN_USE', { 
   } finally { other.close(); await rm(directory, { recursive: true, force: true }) }
 })
 
+test('a client that stops between the readiness check and the request reports CLIENT_NOT_RUNNING', { timeout: 30000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-client-stopping-'))
+  const requests = []
+  // Answers the readiness check as this client, then drops every request as a client that has just stopped would.
+  const service = createServer((req, res) => {
+    requests.push([req.method, req.url])
+    if (req.method !== 'HEAD') return req.socket.destroy()
+    res.setHeader('X-Pardner-Registry-Version', REGISTRY_VERSION)
+    res.setHeader('X-Pardner-Schema-Version', SCHEMA_VERSION)
+    // A fresh connection for the request, so it is the request itself that meets the closed socket.
+    res.setHeader('Connection', 'close')
+    res.end()
+  })
+  try {
+    await new Promise(resolve => service.listen(0, '127.0.0.1', resolve))
+    const url = `http://127.0.0.1:${service.address().port}`
+    await writeFile(join(directory, 'client-connection.json'), JSON.stringify({ url, token: 'test-token' }), { mode: 0o600 })
+    const exported = join(directory, 'export.json'), launch = join(directory, 'launch.txt')
+    const commands = [
+      [['client', 'status'], ['GET', '/pardner/client/v1/session']],
+      [['client', 'list'], ['GET', '/pardner/client/v1/session']],
+      [['client', 'export', '--project', 'p1', '--output-file', exported], ['GET', '/pardner/client/v1/projects/p1/export']],
+      [['up', '--output-file', launch], ['POST', '/pardner/client/v1/open']],
+    ]
+    for (const [args, sent] of commands) {
+      requests.length = 0
+      const error = await pardnerFailure([...args, '--data', directory])
+      assert.equal(error.code, 'CLIENT_NOT_RUNNING', `${args.join(' ')}: ${error.code} ${error.message}`)
+      assert.ok(error.message.includes(`Could not reach the Pardner client at ${url}`), error.message)
+      assert.ok(error.message.includes(`pardner up --data ${directory}`), error.message)
+      assert.deepEqual(requests, [['HEAD', '/pardner/client/v1/session'], sent])
+    }
+    await assert.rejects(stat(exported), { code: 'ENOENT' })
+    await assert.rejects(stat(launch), { code: 'ENOENT' })
+    await assert.rejects(stat(join(directory, 'client.log')), { code: 'ENOENT' })
+  } finally {
+    service.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test('pardner up reports PORT_IN_USE for a stale port held by another process and starts nothing', { timeout: 30000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-stale-'))
   const other = createServer((_req, res) => res.writeHead(401).end())

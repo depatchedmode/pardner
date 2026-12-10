@@ -8,7 +8,6 @@ export const OUTCOME_LABELS = table(STATE_LABELS)
 
 const own = (map, key) => (map && typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : null)
 const outcomeLabel = value => (typeof value === 'string' && Object.hasOwn(OUTCOME_LABELS, value) ? OUTCOME_LABELS[value] : String(value ?? ''))
-const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 const quote = value => `“${value}”`
 const DELETED_NOTE = 'This comment was later deleted'
 const EXCERPT_LIMIT = 140
@@ -87,6 +86,9 @@ function detailParts(changes, lookups) {
   return lines.length ? lines.flatMap((line, index) => (index ? [' · ', ...line] : line)) : null
 }
 
+/** A rename's detail: the title its change replaced and the one it wrote, or only the one it wrote when the board did not then hold the old one. */
+const renameDetail = change => [verifiedOld(change) ? `${quote(change.old ?? '')} → ${quote(change.new ?? '')}` : `Now ${quote(change.new ?? '')}`]
+
 const collapse = value => String(value ?? '').replace(/\s+/g, ' ').trim()
 
 /**
@@ -163,7 +165,6 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
   const vein = named('vein', lookups.veins, 'an unknown vein')
   const goal = named('goal', lookups.goals, 'an unknown goal')
   const outcome = key => ({ status: key, label: outcomeLabel(key) })
-  const plainTitle = (map, id, fallback) => own(map, id)?.title ?? fallback
 
   const changes = meaningfulChanges(event)
   const only = field => changes.length === 1 && changes[0].field === field ? changes[0] : null
@@ -200,7 +201,7 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
         if (first.new) say(' assigned ', task(event.taskId), ' to ', actorPart(lookups.actors, first.new))
         else say(' unassigned ', task(event.taskId))
       } else if (first.field === 'priority') say(' changed the priority of ', task(event.taskId), ` to ${formatValue('priority', first.new)}`)
-      else if (first.field === 'title') { say(' renamed ', task(event.taskId)); detail = verifiedOld(first) ? [`Was ${quote(first.old ?? '')}`] : [`Now ${quote(first.new ?? '')}`] }
+      else if (first.field === 'title') { say(' renamed ', task(event.taskId)); detail = renameDetail(first) }
       else if (first.field === 'description') say(' edited the description of ', task(event.taskId))
       else if (first.field === 'tags') { say(' changed the tags on ', task(event.taskId)); detail = [`Tags: ${formatValue('tags', first.new)}`] }
       else if (first.field === 'order') say(' reordered ', task(event.taskId))
@@ -286,7 +287,7 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
         if (first.new === null) say(' reopened goal ', goal(result.goalId))
         else say(' marked goal ', goal(result.goalId), ' ', outcome(first.new))
       }
-      else if (changes.length === 1 && first.field === 'title') { say(' renamed goal ', goal(result.goalId)); detail = verifiedOld(first) ? [`Was ${quote(first.old ?? '')}`] : [`Now ${quote(first.new ?? '')}`] }
+      else if (changes.length === 1 && first.field === 'title') { say(' renamed goal ', goal(result.goalId)); detail = renameDetail(first) }
       else if (changes.length === 1 && first.field === 'description') say(' edited the description of goal ', goal(result.goalId))
       else { say(' edited goal ', goal(result.goalId)); detail = detailLine(changes, lookups) }
       break
@@ -301,7 +302,7 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
         else say(' marked vein ', vein(result.veinId), ' ', outcome(first.new))
       }
       else if (changes.length === 1 && first.field === 'goalId') say(' moved vein ', vein(result.veinId), ' to goal ', goal(first.new))
-      else if (changes.length === 1 && first.field === 'title') say(' renamed vein ', vein(result.veinId))
+      else if (changes.length === 1 && first.field === 'title') { say(' renamed vein ', vein(result.veinId)); detail = renameDetail(first) }
       else if (changes.length === 1 && first.field === 'description') say(' edited the description of vein ', vein(result.veinId))
       else { say(' edited vein ', vein(result.veinId)); detail = detailLine(changes, lookups) }
       break
