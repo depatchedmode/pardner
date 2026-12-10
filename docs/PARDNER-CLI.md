@@ -170,7 +170,10 @@ How machines authenticate:
   answer can confirm hub persistence or trigger a session retry.
 - `pardner status` and `pardner client status` include `hubRefusal` with the
   protocol explanation and proof status. A dial failure is reported separately
-  in `syncError`. The replica requires signed membership records before
+  in `syncError`, which stays set while the replica redials and clears when
+  the socket connects. A failed request for the hub's persistence
+  acknowledgement is reported in `acknowledgementError` and clears on the next
+  answered request. The replica requires signed membership records before
   treating a refusal as removal.
 - **Inside one machine.** The client's own loopback hop to its project runtime keeps
   its local token and ticket, as do browser cookies, the operator token and agent
@@ -229,6 +232,13 @@ even when the parent task has ended. Use `todos --assignee ACTOR` to look up
 someone else’s open to-dos. The request stays as written and findings can be
 added as ordinary comments in the same discussion.
 
+`comment-delete COMMENT --revisions '["REVISION"]'` removes a comment from the
+conversation. Only its author can delete it, and an assigned to-do cannot be
+deleted; either refusal returns `FORBIDDEN`. Supply the comment revisions from
+`show`. Deletion is not redaction: the comment's text stays in Activity and in
+the operation log on every replica. Rotate any credential or secret a deleted
+comment contained.
+
 `handoff TASK --to ACTOR --message TEXT --revisions JSON` changes the task's
 assignee, adds a comment and mentions the recipient in one operation. Supply the
 `assignee` revision from `show`. Fields edited independently merge. Competing
@@ -237,8 +247,13 @@ values keep their authors. Use `resolve TASK --field FIELD --value VALUE
 
 For transport failures, retry the **same payload with the same operation ID**.
 An existing matching operation is replayed; reuse for a different payload returns
-`OPERATION_ID_REUSED`. `pardner operation --request JSON` exposes the complete
-shared-operation envelope for deterministic agent clients.
+`OPERATION_ID_REUSED`. A write without `--operation-id` gets a generated one, and
+a write that fails with `LOCAL_SERVICE_UNAVAILABLE` names it in
+`details.operationId`. When the request was sent but no reply arrived (a timeout
+or a dropped connection), the change may already have been applied: the details
+also carry `outcome: "unknown"` and a `recovery` that says to rerun the same
+command with `--operation-id` set to that ID. `pardner operation --request JSON`
+exposes the complete shared-operation envelope for deterministic agent clients.
 
 The request's `operationId` is a caller-selected retry key. Receipts and history
 return it as `requestId`; their `operationId` is a service-derived SHA-256 identity

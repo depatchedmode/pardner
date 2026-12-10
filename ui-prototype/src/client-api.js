@@ -53,16 +53,6 @@ export function invitationPreview(text) {
   } catch { return null }
 }
 
-/** The purpose a pasted invitation declares, or null when no single invitation envelope is present. */
-export function invitationPurpose(text) {
-  return invitationPreview(text)?.purpose ?? null
-}
-
-export function isClientConfiguration(config) {
-  return config?.mode === 'client' && typeof config.clientApiBase === 'string' &&
-    /^\/(?!\/)[^?#\\]*$/.test(config.clientApiBase)
-}
-
 export function bootstrapPath(config) {
   return typeof config.bootstrapPath === 'string' && /^\/(?!\/)[^?#\\]*$/.test(config.bootstrapPath)
     ? config.bootstrapPath : `${config.clientApiBase}/bootstrap`
