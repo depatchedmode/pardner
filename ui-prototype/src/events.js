@@ -8,7 +8,6 @@ export const OUTCOME_LABELS = table(STATE_LABELS)
 
 const own = (map, key) => (map && typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : null)
 const outcomeLabel = value => (typeof value === 'string' && Object.hasOwn(OUTCOME_LABELS, value) ? OUTCOME_LABELS[value] : String(value ?? ''))
-const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 const quote = value => `“${value}”`
 const DELETED_NOTE = 'This comment was later deleted'
 const EXCERPT_LIMIT = 140
@@ -163,7 +162,6 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
   const vein = named('vein', lookups.veins, 'an unknown vein')
   const goal = named('goal', lookups.goals, 'an unknown goal')
   const outcome = key => ({ status: key, label: outcomeLabel(key) })
-  const plainTitle = (map, id, fallback) => own(map, id)?.title ?? fallback
 
   const changes = meaningfulChanges(event)
   const only = field => changes.length === 1 && changes[0].field === field ? changes[0] : null
