@@ -1,5 +1,7 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { chromium } from 'playwright'
 import { createConnection, loadConfiguration, websocketUrl } from '../ui-prototype/src/connection.js'
 import { hubNotice, syncLabel } from '../ui-prototype/src/client-api.js'
 
@@ -96,4 +98,26 @@ it('shows a restored hub that waits, two copies of one machine and a hub catchin
   assert.equal(syncLabel({ ...synced, hubRefusal: { code: 'HUB_WAITING', authenticated: false } }), null)
   assert.equal(syncLabel({ ...synced, hubRefusal: { code: 'HUB_WAITING', authenticated: true } }), 'Saved locally · the hub is catching up after a restore')
   assert.match(syncLabel({ ...synced, hubRefusal: { code: 'HANDSHAKE_VERSION' } }), /reported a version mismatch/)
+})
+
+it('replaces the startup hint with one diagnosis when the client fails to load or JavaScript is off', { timeout: 60000 }, async () => {
+  const shell = await readFile(new URL('../ui-prototype/index.html', import.meta.url), 'utf8')
+  // Chromium still parses <noscript> as raw text when Playwright disables JavaScript, so the JavaScript-off rule is checked in the shell itself.
+  const noscript = shell.match(/<noscript><style>([^<]*)<\/style>/)?.[1] ?? ''
+  assert.match(noscript, /#startup-hint\b[^{]*\{\s*display:\s*none/, 'the noscript rule hides the startup hint')
+  const origin = 'http://pardner.test'
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage()
+    // Serve only the static shell; the client bundle request fails as it does when the build is missing.
+    await page.route(`${origin}/**`, route => new URL(route.request().url()).pathname === '/'
+      ? route.fulfill({ contentType: 'text/html', body: shell })
+      : route.abort())
+    await page.goto(`${origin}/`)
+    await page.getByText('Pardner could not finish loading').waitFor()
+    assert.equal(await page.getByText('If this page does not open').isVisible(), false, 'stale startup hint hidden after a load failure')
+    await page.close()
+  } finally {
+    await browser.close()
+  }
 })

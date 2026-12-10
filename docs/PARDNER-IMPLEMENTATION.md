@@ -57,6 +57,36 @@ that refuses removed machines and signers without the needed role. A removed
 machine or person returns only as a new machine key or a new person. A person
 can leave a project from their own machine; the owner can't.
 
+```mermaid
+sequenceDiagram
+  participant A as Approver (owner or admin)
+  participant H as Hub
+  participant J as Joining client
+  A->>H: Store an offer signed by the approving machine
+  A-->>J: Invitation, passed on by hand
+  J->>J: Save a join request signed by its own machine key
+  J->>H: Send the request, keyed with the invitation secret
+  H-->>J: Pending, in a bounded queue for at most 30 minutes
+  Note right of J: Hub unreachable until the approval is saved here<br/>means HUB_UNAVAILABLE, and a retry asks again
+  A->>H: Open the request, which fixes the approver nonce
+  J->>H: Retry with the same operation ID
+  H-->>J: Pending, with the nonce
+  Note over A,J: Both sides derive the same eight-digit code<br/>and compare it by voice or in person
+  A->>H: Once the codes match, send the admission record it signed
+  J->>H: Retry with the same operation ID
+  H-->>J: Approved, with a reply signed by the hub
+  J->>J: Save the approval, so a retry never asks for it again
+  J->>H: First download over an admitted session
+  H-->>J: Signed manifest and pinned chunk files
+  Note right of J: Hub lost before install means FIRST_DOWNLOAD_PENDING,<br/>verified parts are kept, and the next retry resumes
+  J->>J: Install the board and signature document
+  J->>H: Native sync from the installed heads
+  Note right of J: From here the project reopens<br/>and saves work without the hub
+```
+
+A new machine joining by invitation, from its request to first sync; the
+approver may be the hub's own client.
+
 ## Sync admission
 
 **Only member machines sync.** Machines authenticate to each other with their
@@ -495,6 +525,38 @@ Different-field edits merge; same-field alternatives retain their authors and
 require explicit resolution. A synced indicator requires an explicit hub
 persistence acknowledgement covering the displayed document heads.
 
+```mermaid
+sequenceDiagram
+  participant P as Browser or CLI
+  participant R as Local service on a member machine
+  participant D as Local disk
+  participant H as Hub
+  P->>R: Operation with an operation ID
+  R->>D: Write the board chunk to a temporary file, fsync, rename
+  alt Write confirmed
+    R->>D: Save the signature of the change in the signature cache
+    R-->>P: Receipt with savedLocally true and syncPending true
+    Note over P: The board shows Waiting to replicate
+  else Write fails
+    R-->>P: STORAGE_FAILED, retry with the same operation ID
+    Note over P: The board shows Local save failed
+  end
+  R-)H: Native sync sends the change and its signature
+  R->>H: Signed request to acknowledge the board and signature heads
+  alt Hub holds both
+    H->>H: Save both documents to disk
+    H-->>R: Acknowledged, with the heads the hub saved
+    R->>R: Record those heads if the board is unchanged and holds the hub heads
+    Note over P: syncPending false, the indicator clears,<br/>lastSyncedAt is set
+  else Hub lacks them or cannot be reached
+    H-->>R: Not acknowledged, or no answer
+    Note over R: Still saved locally, syncPending stays true,<br/>and the request repeats
+  end
+```
+
+On a member machine an operation is saved once its receipt returns, and counts
+as synced only when the hub acknowledges heads it has saved itself.
+
 The local client serves the task board at `/pardner/`: full task context,
 revision-aware edits, atomic handoffs, comments, read receipts, conflict
 alternatives, history, and commit evidence, authored by the signed-in Actor. The
@@ -517,6 +579,34 @@ It attaches to a standalone service or, with an agent credential from
 `client agent-grant`, to one agent Actor of a client project.
 Real co-host rehearsals cover handoff and archive recovery; other adapters and
 separate-machine qualification remain follow-up work.
+
+```mermaid
+sequenceDiagram
+  participant W as Comment author
+  participant H as Hub delivery ledger
+  participant B as Agent bridge inbox
+  participant X as Agent session
+  W->>W: A comment naming the agent writes a mention record
+  W-)H: Native sync carries the mention to the hub board
+  B->>B: Save a claim request ID
+  B->>H: Claim with that request ID, through the local service
+  H->>H: Add new board mentions to the ledger as pending
+  H-->>B: The mention, a claim token and a lease, 30 seconds by default
+  B->>B: Save the mention and the receipt in one transaction
+  B->>H: Acknowledge with the claim token
+  H-->>B: Acknowledged
+  B->>B: Clear the claim request
+  opt Bridge restarts, or the lease lapses first
+    B->>H: Claim again with the saved request ID,<br/>or acknowledge from the saved receipt
+    H-->>B: The same lease while it lasts, a replay once<br/>acknowledged, otherwise STALE_CLAIM
+    Note over H,B: A lapsed lease is claimable again under a new token,<br/>and the inbox keeps one copy of the mention
+  end
+  Note over B,X: The lease covers receipt only. It locks no task,<br/>and side effects need idempotency in the harness
+  B->>X: Dispatch from the inbox, tracked as queued,<br/>dispatching, accepted or uncertain
+```
+
+A mention is saved in the bridge inbox before the hub is told it arrived, and a
+retry never leaves a second copy there.
 
 The board's **Control** view is a [project control pane](PARDNER-CONTROL-PANE.md)
 for development through T3 Code, available to people on this computer. It maps existing T3 threads to agent Actors with

@@ -60,7 +60,10 @@ data, and use a separate directory for the bridge inbox.
 
    Replace example values. The policy above is illustrative: use the full inspected
    object, including additional sandbox fields. Authorization requires IDs, not
-   handles or wildcards. `sessionOwner: "bridge"` is your declaration of exclusive
+   handles or wildcards. Each `actorId` must be a registered agent Actor: a mapping
+   to a human Actor claims nothing, leaves that person's mentions pending, and
+   `bridge status` reports `delivery:ACTOR_ID` as `ACTOR_MISMATCH`.
+   `sessionOwner: "bridge"` is your declaration of exclusive
    ownership, not automatic Desktop compatibility detection. Workspace admission
    still uses a shared secret; Actor IDs are not cryptographic identities.
 4. Run and inspect the bridge:
