@@ -696,7 +696,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
       <div className="client-identity">{cloneElement(session.projectSwitcher, { onAgentSetup: undefined })}</div>
     </header>
     <main className="connection">
-      {connectionError && <h1><bdi>{session.project.name}</bdi> didn’t open.</h1>}
+      <h1><bdi>{session.project.name}</bdi>{connectionError && ' didn’t open.'}</h1>
       <p role="status">{connectionError ? 'The project board isn’t reachable yet.' : 'Opening the project board…'}</p>
       {connectionError && <div role="alert" className="error" ref={connectionAlert}><p>{connectionError.message}</p>
         <button type="button" onClick={retryConnection}>Retry connection</button>
