@@ -370,7 +370,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     fair: true,
     maps: [
       { file: RUNTIME, anchor: 'if (sameHeads(getHeads(doc), requestedHeads) && hasHeads(doc, receipt.hubHeads) && signaturesHeld) {', note: 'first guard, before the local flush; the hub’s reported heads must be held for both documents' },
-      { file: RUNTIME, anchor: 'if (!this.stopController.signal.aborted) this.lastSyncError = error.message', note: 'requests with a rejected reply, including a bad response signature, do not advance acknowledged heads' },
+      { file: RUNTIME, anchor: 'if (!this.stopController.signal.aborted) this.acknowledgementError = error.message', note: 'requests with a rejected reply, including a bad response signature, do not advance acknowledged heads' },
     ],
     apply: state => {
       const current = state.requests[index]
