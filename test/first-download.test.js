@@ -13,6 +13,7 @@ import { FRAME, PHASE_FRAMES, channel } from '../lib/machine-channel.js'
 import { PROOF_MAX_RECORDS, initiateHandshake, withinProofLimits } from '../lib/machine-handshake.js'
 import { decodeDocument, digestOf, manifestId, manifestParts, readManifest, receiptBody, signReceipt } from '../lib/first-download.js'
 import { FirstDownloadStaging } from '../lib/first-download-staging.js'
+import { DownloadClient } from '../lib/first-download-session.js'
 import { signaturesDocumentId } from '../lib/change-signatures.js'
 import { DurableRepo } from '../lib/durable-repo.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
@@ -423,6 +424,29 @@ it('download sessions bound membership proofs before evaluating them', () => {
   assert.equal(withinProofLimits([{ recordId: 'x', payload: 'y'.repeat(9 * 1024 * 1024) }]), false)
   assert.equal(withinProofLimits([{ recordId: 'x' }]), true)
   assert.equal(withinProofLimits(null), false)
+})
+
+it('a failed part fetch settles only after every started save finishes, and starts no further part', async () => {
+  // Part 1 arrives and its save is held; part 2 fails, as when closing the runtime ends the session.
+  const saving = Promise.withResolvers()
+  const held = Promise.withResolvers()
+  const requested = []
+  const session = { part: (manifestId, ordinal) => {
+    requested.push(ordinal)
+    return ordinal === 1 ? Promise.resolve(Buffer.from('one')) : Promise.reject(new Error('The download connection closed'))
+  } }
+  let saved = false
+  const fetching = DownloadClient.prototype.fetch.call(session, 'manifest', [1, 2, 3, 4, 5, 6].map(ordinal => ({ ordinal })),
+    async () => { saving.resolve(); await held.promise; saved = true })
+  let settled = false
+  fetching.then(() => { settled = true }, () => { settled = true })
+  await saving.promise
+  await delay(20)
+  assert.equal(settled, false, 'the fetch gave up while a part was still being saved')
+  held.resolve()
+  await assert.rejects(fetching, /The download connection closed/)
+  assert.equal(saved, true)
+  assert.deepEqual(requested.sort(), [1, 2, 3, 4], 'only the parts already requested when the first failed')
 })
 
 it('a damaged kept part is rehashed away after a restart and fetched again', { timeout: 60000 }, async () => {
