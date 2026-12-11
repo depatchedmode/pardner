@@ -1,6 +1,6 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cli, startCliService } from '../support/cli-resources.js'
@@ -125,6 +125,22 @@ it('reports an author-only comment deletion refusal and supports author retries 
     assert.equal((await run(['show', taskId])).comments.length, 0)
   } finally {
     await service.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('refuses standalone data from before Actor credentials and data whose credential key is lost', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-credential-key-'))
+  try {
+    await (await startCliService(directory)).stop()
+    const workspace = await readFile(join(directory, 'workspace.json'), 'utf8')
+    await rm(join(directory, 'actor-credential.key'))
+    // As an earlier version left it: workspace data and no key.
+    await assert.rejects(startCliService(directory), /INCOMPATIBLE_SCHEMA/)
+    await mkdir(join(directory, 'actor-credentials'))
+    await assert.rejects(startCliService(directory), /MISSING_CREDENTIAL_KEY/)
+    assert.equal(await readFile(join(directory, 'workspace.json'), 'utf8'), workspace)
+  } finally {
     await rm(directory, { recursive: true, force: true })
   }
 })

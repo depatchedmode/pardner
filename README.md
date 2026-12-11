@@ -243,9 +243,10 @@ pardner serve --data .pardner
 ```
 
 The service writes its local service credential to `.pardner/connection.json`
-(mode 0600). The first registration bootstraps an Actor credential; each
-registration then writes a distinct 0600 credential below
-`.pardner/actor-credentials/`. In another terminal, point the CLI at that
+(mode 0600). Registering an Actor uses that credential and writes the Actor's own
+0600 credential below `.pardner/actor-credentials/`; an Actor's credential cannot
+register Actors. A data directory from before per-Actor credentials is refused;
+start the service with a new one. In another terminal, point the CLI at that
 directory and name the Actor on each command:
 
 ```sh

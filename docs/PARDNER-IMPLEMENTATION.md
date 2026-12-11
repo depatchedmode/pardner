@@ -504,8 +504,8 @@ project on this computer whose attributed operation API agents and integrations 
 through the `pardner` CLI. It serves no other machine, and its data is separate from
 the client's projects. Its `/pardner/` page serves no board; it points people to
 `pardner up`. Its shared service token cannot author operations or access delivery
-queues; a private local signing key issues a distinct credential bound to each
-Actor. Only the client hosts a project for other machines or joins one.
+queues, but only it can register Actors; a private local signing key issues a
+distinct credential bound to each registered Actor. Only the client hosts a project for other machines or joins one.
 Each service owns a persisted Automerge replica; a hub relays changes and owns a
 transactional SQLite delivery ledger. Actor identity is separate from replica
 identity, so the same Actor can work from more than one machine.
