@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { chromium, webkit } from 'playwright'
 import { bootstrapPath, createClientApi, projectConfiguration, takeBootstrapGrant } from '../ui-prototype/src/client-api.js'
 import { createConnection } from '../ui-prototype/src/connection.js'
-import { sameComputerRoute, showTaskActions } from '../support/client-workspace.js'
+import { collectPageErrors, sameComputerRoute, showTaskActions } from '../support/client-workspace.js'
 import { fakeTunnel } from '../support/fake-tunnel.js'
 import { joinApproved } from '../support/enrollment.js'
 import { buildOffer, encodeInvitation } from '../lib/enrollment.js'
@@ -254,7 +254,7 @@ for (const engine of [chromium, webkit]) it(`signs in, starts and joins projects
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     if (engine === chromium) await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: alice.client.url })
     const page = await context.newPage()
-    page.on('pageerror', error => errors.push(error.message))
+    collectPageErrors(page, errors)
 
     // Agent-led opening: the grant leaves the address bar and browser storage holds no credential.
     const openUrl = await alice.open()
@@ -341,7 +341,7 @@ for (const engine of [chromium, webkit]) it(`signs in, starts and joins projects
     // Bob joins with his own identity from his own client.
     const bobContext = await browser.newContext({ viewport: { width: 1280, height: 720 } })
     const bobPage = await bobContext.newPage()
-    bobPage.on('pageerror', error => errors.push(error.message))
+    collectPageErrors(bobPage, errors)
     await bobPage.goto(await bob.open())
     await bobPage.getByRole('button', { name: 'Continue as Bob' }).click()
     await bobPage.getByRole('button', { name: 'Join a project' }).click()
@@ -491,7 +491,7 @@ for (const engine of [chromium, webkit]) it(`links a second device from the iden
     t.after(() => browser.close())
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
     const errors = []
-    page.on('pageerror', error => errors.push(error.message))
+    collectPageErrors(page, errors)
     await page.goto(await desktop.open())
     await page.getByRole('button', { name: 'Link this device instead' }).click()
     const form = page.getByRole('form', { name: 'Link this device' })
@@ -621,7 +621,7 @@ for (const engine of [chromium, webkit]) it(`recovers a loopback-only invitation
     const errors = []
     const newPage = async () => {
       const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
-      page.on('pageerror', error => errors.push(error.message))
+      collectPageErrors(page, errors)
       return page
     }
     const openInvite = async (page, projectName, { item = /^Human/, title = 'Invite a person' } = {}) => {
@@ -785,7 +785,7 @@ it('explains sign-in, the Git prefill, invitation follow-up and People focus in 
   t.after(() => browser.close())
   const errors = []
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage()
-  page.on('pageerror', error => errors.push(error.message))
+  collectPageErrors(page, errors)
 
   // Signed out: the person can run the command; a reused link says why it failed.
   const { url: openUrl } = await call('/open', {})
@@ -870,7 +870,7 @@ it('shows letter initials and keeps an owner’s Git details off agent profiles 
   t.after(() => browser.close())
   const errors = []
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage()
-  page.on('pageerror', error => errors.push(error.message))
+  collectPageErrors(page, errors)
   await page.goto(await alice.open())
   const stack = page.getByRole('group', { name: 'People in this project' })
   const cursor = stack.getByRole('button', { name: /^Cursor \(ci\), agent, / })
@@ -908,7 +908,7 @@ it('tells two people’s default agents apart in the header and Actor pickers in
   t.after(() => browser.close())
   const errors = []
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage()
-  page.on('pageerror', error => errors.push(error.message))
+  collectPageErrors(page, errors)
   await page.goto(await priya.open())
   const stack = page.getByRole('group', { name: 'People in this project' })
   const initials = []
@@ -947,7 +947,7 @@ it('names a project whose runtime fails to start and keeps the other projects in
   t.after(() => browser.close())
   const errors = []
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage()
-  page.on('pageerror', error => errors.push(error.message))
+  collectPageErrors(page, errors)
   await page.goto(await rosa.open())
   await page.getByRole('button', { name: /^Project: .+\. Switch project$/ }).waitFor({ timeout: 30000 })
   // The failed project is the one last opened, so a reload returns to it.

@@ -83,13 +83,32 @@ async function registerActors(person, project, actors) {
   }
 }
 
+/**
+ * Collects the page's errors into `errors`, which each UI test expects to stay empty.
+ *
+ * WebKit logs a fetch that a page starts while it unloads (from pagehide until a reload or navigation tears the
+ * document down) as "Fetch API cannot load <url> due to access control checks.", and Playwright's WebKit backend
+ * reports that console line as a page error even when the page caught the rejection. Pardner's same-origin API calls
+ * do not redirect, so they fail that check only then; the line is skipped for the page's own origin. Every other
+ * error is kept, the same line for another origin included.
+ */
+export function collectPageErrors(page, errors) {
+  page.on('pageerror', error => { if (!unloadingFetch(page, error)) errors.push(error.message) })
+}
+
+function unloadingFetch(page, error) {
+  const match = /^Fetch API cannot load (\S+) due to access control checks\.$/.exec(String(error.stack).split('\n')[0])
+  if (!match) return false
+  try { return new URL(match[1]).origin === new URL(page.url()).origin } catch { return false }
+}
+
 function browserPages(browser, defaults, errors) {
   const contexts = []
   const newPage = async (contextOptions = defaults) => {
     const context = await browser.newContext(contextOptions)
     contexts.push(context)
     const page = await context.newPage()
-    page.on('pageerror', error => errors.push(error.message))
+    collectPageErrors(page, errors)
     return page
   }
   return { newPage, contexts }
