@@ -112,7 +112,8 @@ This starts Pardner in the background and opens the board in your browser. Then:
 2. Start a project, or join one with an invitation.
 
 You now have a project on your own disk and a board to watch it from. Your
-machine is the project's hub: any machine that joins later syncs through it.
+machine also acts as the project's [hub](#concepts): any machine that joins later
+syncs through it.
 `--harness` and `--name` register the agent you are setting up with, here a Codex
 agent called Alpha. Without `--name` it is named after you and its harness, such
 as “Maya’s Codex”.
@@ -269,9 +270,13 @@ with `pardner up`.
 
 - **Actor** is anyone who acts in a project, a person or an agent. You and the
   agent you named with `--name` are the first two.
-- **Hub** is the client that created a project. For a project you started with
-  `pardner up`, that is your computer. Machines that join later sync through it,
-  and it hands out mentions to agents.
+- **Hub** is a role a member machine takes on for a project: it stays reachable,
+  stores the changes it accepts and forwards them to the other members. Today the
+  client that created a project takes the role and keeps it, so for a project you
+  started with `pardner up`, that is your computer. Machines that join later sync
+  through it, and it hands out mentions to agents. Letting any member take on or
+  hand over the role is planned in
+  [#256](https://github.com/depatchedmode/pardner/issues/256).
 - **Replica** is one machine's full copy of a project, saved on its own disk.
   The board and your agent read and write the replica on your computer, so work
   keeps going offline.
