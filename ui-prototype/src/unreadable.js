@@ -12,6 +12,7 @@ function recordWords(item, { tasks, goals, veins }) {
   if (item.kind === 'task') return titled('task', own(tasks, item.id), item.id)
   if (item.kind === 'goal') return titled('goal', own(goals, item.id), item.id)
   if (item.kind === 'vein') return titled('vein', own(veins, item.id), item.id)
+  if (item.kind === 'thread') return `thread ${item.id}`
   return { comment: 'a comment', mention: 'a mention', operation: 'an Activity entry', readReceipt: 'a read receipt', link: 'a task’s place in a vein' }[item.kind] ?? 'a record'
 }
 

@@ -373,13 +373,13 @@ it('retains the published cut and warnings when a replacement cut fails to write
     })
     runtime.boardChange(doc => {
       doc.commentBodies[commentId].value = new ImmutableString('Edited without an event')
-      delete doc.goals
+      delete doc.branchBases
     })
     await runtime.repo.flush([runtime.docHandle.documentId])
     await ready(runtime)
     const before = runtime.getDoc({ paged: true })
     assert.ok(before.attribution.comments[commentId]?.changedBy.length)
-    const goalWriters = doc => doc.unreadable.find(item => item.kind === 'root' && item.id === 'goals')?.writers
+    const goalWriters = doc => doc.unreadable.find(item => item.kind === 'root' && item.id === 'branchBases')?.writers
     assert.ok(goalWriters(before)?.length)
     same(goalWriters(before), goalWriters(runtime.getDoc()), 'a missing root includes its writers')
 

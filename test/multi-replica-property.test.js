@@ -44,7 +44,8 @@ function requests(rand) {
   const mention = () => (rand() < 0.4 ? ` @${pick(HANDLES)}` : '')
   const ids = map => Object.keys(map ?? {})
   return (doc, actorId) => {
-    const tasks = ids(doc.tasks), goals = ids(doc.goals), veins = ids(doc.veins)
+    const threads = ids(doc.threads), ofKind = kind => threads.filter(id => id.startsWith(`${kind}-`))
+    const tasks = ofKind('task'), goals = ofKind('goal'), veins = ofKind('vein')
     const comments = ids(doc.comments).filter(id => !doc.deletedComments[id])
     const own = comments.filter(id => plain(doc.comments[id]).actorId === actorId)
     const choices = []
