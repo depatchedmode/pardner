@@ -618,8 +618,14 @@ for (const engine of [chromium, webkit]) it(`uses one type size with quieter aut
         }
       }
     }
+    // The signed-in Actor's own presence on this task arrives with a presence poll (every 5 s), and its avatar is a
+    // Tab stop between Close and Task actions. Wait for it, so the order checked does not depend on how fast we got here.
+    const here = panel.getByRole('button', { name: 'Alice, human, active, on this task. Open profile', exact: true })
+    await here.waitFor({ timeout: 15000 })
     const close = panel.getByRole('button', { name: 'Close', exact: true })
     await close.focus()
+    await page.keyboard.press(engine === webkit ? 'Alt+Tab' : 'Tab')
+    assert.ok(await here.evaluate(element => element === document.activeElement))
     await page.keyboard.press(engine === webkit ? 'Alt+Tab' : 'Tab')
     assert.ok(await panel.getByText('Task actions', { exact: true }).evaluate(element => element === document.activeElement))
     for (const name of ['Table', 'Code block']) {
