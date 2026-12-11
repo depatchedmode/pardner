@@ -24,7 +24,7 @@ it('a register whose operation ID is __proto__, written by a change in review, d
     // A modified client writes field values naming odd operation IDs; its change is unsigned, so it is in review.
     member.board.change(doc => {
       for (const [index, name] of NAMES.entries()) {
-        doc.taskFields[`${result.taskId}:${index ? `extra${index}` : 'title'}`] = storageValue({ value: `By ${name}`, operationId: name, actorId: 'alice', replicaId: 'replica-x', timestamp: '2026-01-01T00:00:00.000Z' })
+        doc.threadFields[`${result.taskId}:${index ? `extra${index}` : 'title'}`] = storageValue({ value: `By ${name}`, operationId: name, actorId: 'alice', replicaId: 'replica-x', timestamp: '2026-01-01T00:00:00.000Z' })
       }
     })
     const hash = A.getHeads(member.board.doc())[0]
@@ -35,12 +35,12 @@ it('a register whose operation ID is __proto__, written by a change in review, d
     assert.ok(Array.isArray(doc.activity) && doc.activity.length > 0, 'Activity loads')
     const registers = doc.attribution.registers
     assert.equal(Object.getPrototypeOf(JSON.parse(JSON.stringify({}))), Object.prototype)
-    const title = JSON.parse(JSON.stringify(registers))[`taskFields:${result.taskId}:title`]
+    const title = JSON.parse(JSON.stringify(registers))[`threadFields:${result.taskId}:title`]
     assert.ok(title && Object.hasOwn(title, '__proto__'), 'the value is listed under its own operation ID')
     assert.equal(title.__proto__.changedBy[0].change, hash)
     for (const [index, name] of NAMES.entries()) {
       if (!index) continue
-      const listed = JSON.parse(JSON.stringify(registers))[`taskFields:${result.taskId}:extra${index}`]
+      const listed = JSON.parse(JSON.stringify(registers))[`threadFields:${result.taskId}:extra${index}`]
       assert.ok(Object.hasOwn(listed, name), `${name} is listed as data`)
     }
     assert.equal(Object.prototype.changedBy, undefined, 'no shared prototype was changed')
@@ -72,9 +72,9 @@ it('the board view reads vein links, issue links, mentions and tasks keyed by na
     }
     // Tasks named like inherited properties (Automerge hides a key named __proto__ from every enumeration).
     for (const name of NAMES.slice(1)) {
-      draft.tasks[name] = storageValue({ id: name, actorId: 'bob', created_at: '2026-01-01T00:00:00.000Z' })
+      draft.threads[name] = storageValue({ id: name, actorId: 'bob', created_at: '2026-01-01T00:00:00.000Z' })
       for (const field of ['title', 'description', 'outcome', 'priority', 'assignee', 'tags', 'order', 'type']) {
-        draft.taskFields[`${name}:${field}`] = register(field === 'title' ? `Task ${name}` : field === 'tags' ? [] : field === 'order' ? 1 : field === 'outcome' ? name : null)
+        draft.threadFields[`${name}:${field}`] = register(field === 'title' ? `Task ${name}` : field === 'tags' ? [] : field === 'order' ? 1 : field === 'outcome' ? name : null)
       }
     }
   })
@@ -86,11 +86,11 @@ it('the board view reads vein links, issue links, mentions and tasks keyed by na
   assert.deepEqual(snapshot.tasks[taskId].veinIds, [veinId, ...NAMES].sort(), 'every vein link is kept as data')
   assert.deepEqual(snapshot.tasks[taskId].issues.map(link => `${link.repository}#${link.number}`), ['example/pardner#3'], 'the ordinary issue link is kept')
   assert.ok(Object.values(snapshot.mentions).some(mention => mention.commentId === comment.event.result.commentId), 'the ordinary mention is kept')
-  // A task under such a key (no write path makes one) is listed as unreadable, with why; it never borrows inherited values.
+  // A thread under such a key (no write path makes one) names no kind: it is never shown as a task, and is listed as
+  // unreadable, with why.
   for (const name of NAMES.slice(1)) {
-    const odd = Object.hasOwn(snapshot.tasks, name) ? snapshot.tasks[name] : null
-    if (odd) assert.ok(Array.isArray(odd.veinIds) && Array.isArray(odd.issues), `task ${name} has lists, not inherited values`)
-    else assert.ok(snapshot.unreadable.some(item => item.kind === 'task' && item.id === name && item.reason), `task ${name} is neither shown nor listed`)
+    assert.equal(Object.hasOwn(snapshot.tasks, name), false, `thread ${name} is shown as a task`)
+    assert.ok(snapshot.unreadable.some(item => item.kind === 'thread' && item.id === name && item.reason), `thread ${name} is not listed`)
   }
   assert.ok(Object.hasOwn(snapshot.tasks, taskId), 'the ordinary task is shown')
   assert.doesNotThrow(() => JSON.stringify(snapshot))
@@ -120,7 +120,7 @@ it('an invalid outcome named like an inherited property is flagged', () => {
     const { doc, hash } = bobWrites(task.doc, draft => {
       draft.operations[event.operationId] = storageValue(event)
       draft.operationRequests[event.requestId] = storageValue(event.operationId)
-      draft.taskFields[`${task.event.result.taskId}:outcome`] = storageValue({ value: name, operationId: event.operationId, actorId: event.actorId, replicaId: event.replicaId, timestamp: event.timestamp })
+      draft.threadFields[`${task.event.result.taskId}:outcome`] = storageValue({ value: name, operationId: event.operationId, actorId: event.actorId, replicaId: event.replicaId, timestamp: event.timestamp })
       draft.supersededRevisions[`${task.event.result.taskId}:outcome:${task.event.operationId}`] = true
     })
     const entry = activityView({ entries: deriveAll(doc).values(), stateOf: signedByActor(doc), actorsOf }).find(item => item.changes.some(change => change.hash === hash))

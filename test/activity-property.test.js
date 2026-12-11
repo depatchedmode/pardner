@@ -227,7 +227,7 @@ function unusualWrite(doc, next, actor) {
     // A copied event holding a value JSON cannot hold exactly, or collaborative text.
     () => event && (d => { d.operations[`op-odd${words}`] = storageValue(event); d.operations[`op-odd${words}`].payload.odd = pick(odd) }),
     // Side effects with no event.
-    () => (d => { d.taskFields[`task-${words}:title`] = storageValue({ value: words, operationId: 'op-none', actorId: 'alice', replicaId: 'r', timestamp: '2026-01-01T00:00:00.000Z' }) }),
+    () => (d => { d.threadFields[`task-${words}:title`] = storageValue({ value: words, operationId: 'op-none', actorId: 'alice', replicaId: 'r', timestamp: '2026-01-01T00:00:00.000Z' }) }),
     // A top-level write, including making `operations` itself again.
     () => (d => { if (next() < 0.5) d.name = new A.ImmutableString(words); else d.operations = {} }),
     // Two events in one change.
