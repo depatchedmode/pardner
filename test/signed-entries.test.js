@@ -230,7 +230,7 @@ it('a comment entry whose change writes other words into the comment than the en
     const alice = await replica(0)
     const { result } = await alice.execute({ operationId: randomUUID(), actorId: member, type: 'task.create', payload: { title: 'Ship it' } })
     const bob = await bare(1)
-    await eventually(() => bob.board.doc().tasks?.[result.taskId] && bob.board.doc().actors?.[bobActor], 'Bob never synced')
+    await eventually(() => bob.board.doc().threads?.[result.taskId] && bob.board.doc().actors?.[bobActor], 'Bob never synced')
     // Bob's client prepares his own comment exactly as the write path does, then writes other words into its text.
     const prepared = prepareOperation(bob.board.doc(), { operationId: randomUUID(), actorId: bobActor, type: 'comment.add', payload: { taskId: result.taskId, text: 'Ready for review' } },
       { replicaId: 'replica-bob', timestamp: new Date().toISOString() })

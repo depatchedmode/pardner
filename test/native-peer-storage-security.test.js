@@ -76,7 +76,7 @@ it('valid peers still synchronize and persist decodable sync state in the existi
     try {
       await peer.init()
       const taskId = await create({ title: 'Valid native sync' })
-      await waitFor(() => peer.workspace.handle.doc().tasks[taskId])
+      await waitFor(() => peer.workspace.handle.doc().threads[taskId])
       assert.equal(peer.workspace.taskContext(taskId).task.title, 'Valid native sync')
       const storageId = await peer.repo.storageId()
       const documentId = peer.workspace.handle.documentId
@@ -102,7 +102,7 @@ it('replicas refuse unsafe storage metadata from the hub without a storage error
       await waitFor(() => peer.status().hubRefusal?.code === 'CHANNEL_INVALID')
       const taskId = await create({ title: 'Hostile hub' })
       await new Promise(resolve => setTimeout(resolve, 500))
-      assert.equal(peer.workspace.handle.doc().tasks[taskId], undefined)
+      assert.equal(peer.workspace.handle.doc().threads[taskId], undefined)
       assert.equal(peer.status().hubConnected, false)
       assert.equal(peer.status().storageError, null)
       await assert.rejects(fs.stat(join(replicaDirectory, 'escaped')), { code: 'ENOENT' })

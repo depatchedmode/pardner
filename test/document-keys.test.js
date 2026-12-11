@@ -20,7 +20,7 @@ it('a register whose operation ID is __proto__, written by a change in review, d
     const writer = await replica(0)
     const { result } = await execute(writer, 'Plain task')
     const member = await bare(1)
-    await eventually(() => member.board.doc().tasks?.[result.taskId], 'the member never synced')
+    await eventually(() => member.board.doc().threads?.[result.taskId], 'the member never synced')
     // A modified client writes field values naming odd operation IDs; its change is unsigned, so it is in review.
     member.board.change(doc => {
       for (const [index, name] of NAMES.entries()) {
