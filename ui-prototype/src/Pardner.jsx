@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, cloneElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { OUTCOMES, STATE_LABELS as LABELS, WORK_STATES } from '@pardner/domain-vocab'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { Dialog, DialogContent } from '@ui-sdk/react/dialog'
@@ -688,13 +688,20 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const refusedOutcome = useRefusedOutcome(request, error,
     error?.code === 'STALE_UPDATE' ? errorOrigin?.outcomeSelect ?? null : null, actor,
     `${doc?.heads?.join(',')}|${doc?.activityPage?.version}`)
-  if (!doc) return <main className="connection">
-    <h1>Pardner</h1>
-    <p role="status">{connectionError ? 'The project board isn’t reachable yet.' : 'Opening the project board…'}</p>
-    {connectionError && <div role="alert" className="error" ref={connectionAlert}><p>{connectionError.message}</p>
-      <button type="button" onClick={retryConnection}>Retry connection</button>
-    </div>}
-  </main>
+  // A board that can't open names its project and keeps the switcher, so other projects stay one step away (#167).
+  // Agent setup needs the board, so the switcher here offers only projects.
+  if (!doc) return <>
+    <header className="client-header">
+      <div className="client-identity">{cloneElement(session.projectSwitcher, { onAgentSetup: undefined })}</div>
+    </header>
+    <main className="connection">
+      <h1><bdi>{session.project.name}</bdi>{connectionError && ' didn’t open.'}</h1>
+      <p role="status">{connectionError ? 'The project board isn’t reachable yet.' : 'Opening the project board…'}</p>
+      {connectionError && <div role="alert" className="error" ref={connectionAlert}><p>{connectionError.message}</p>
+        <button type="button" onClick={retryConnection}>Retry connection</button>
+      </div>}
+    </main>
+  </>
   // The client's Actors carry each person's current profile name (and removal); the document keeps enrollment names.
   // Each is held without a prototype (boardData), so a lookup by an ID from the board finds only what the board holds.
   const actors = session.actorsById ? dictionary(doc.actors, session.actorsById) : doc.actors
