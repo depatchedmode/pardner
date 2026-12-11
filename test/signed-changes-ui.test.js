@@ -1,7 +1,7 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
-import { withClientReplicas, showTaskActions } from '../support/client-workspace.js'
+import { collectPageErrors, withClientReplicas, showTaskActions } from '../support/client-workspace.js'
 import * as A from '@automerge/automerge'
 import { alterEntry, signedWrite, unsignedWrite } from '../support/unsigned-peer.js'
 
@@ -164,7 +164,7 @@ for (const engine of [chromium, webkit]) it(`a board holding an Actor that is no
       await eventually(async () => (await bob.doc()).tasks[result.taskId], 'the task never reached Bob')
       const page = await newPage()
       const errors = []
-      page.on('pageerror', error => errors.push(error.message))
+      collectPageErrors(page, errors)
       await alice.open(page)
       const card = page.locator(`.task-card[data-task-id="${result.taskId}"]`)
       await card.waitFor({ timeout: 30000 })

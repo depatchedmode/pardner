@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { chromium, webkit } from 'playwright'
-import { eventually, showTaskActions, withClientReplicas, withClientWorkspace } from '../support/client-workspace.js'
+import { collectPageErrors, eventually, showTaskActions, withClientReplicas, withClientWorkspace } from '../support/client-workspace.js'
 import { startCliService } from '../support/cli-resources.js'
 
 for (const engine of [chromium, webkit]) it(`switches board views by keyboard in ${engine.name()}`,
@@ -107,7 +107,7 @@ for (const uuidAvailable of [true, false]) it(
             else socket.send(message)
           })
         })
-        page.on('pageerror', (error) => errors.push(error.message))
+        collectPageErrors(page, errors)
         await person.open(page)
         pages.push(page)
       }
@@ -2285,7 +2285,7 @@ for (const engine of [chromium, webkit]) it(`shows the standalone service page a
   try {
     const page = await browser.newPage()
     const errors = []
-    page.on('pageerror', error => errors.push(error.message))
+    collectPageErrors(page, errors)
     await page.goto(`${service.httpUrl}/pardner/`)
     await page.getByText('This is the standalone agent and integration service, for agents and scripts on this computer. It serves no other machine.', { exact: true }).waitFor()
     await page.getByText('People use the Pardner client: run pardner up. The client keeps its own projects, so this service’s tasks do not appear there.', { exact: true }).waitFor()
