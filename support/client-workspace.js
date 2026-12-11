@@ -115,10 +115,12 @@ function browserPages(browser, defaults, errors) {
 }
 
 // Opens `page` on the person's client: `/open` mints a one-time grant that main.jsx exchanges for a session cookie.
+// The switcher also shows while the board is still opening (#363); the status button shows only on the open board.
 async function openBoard(person, project, page) {
   const { url } = await person.call('/open', {})
   await page.goto(url)
   await page.getByRole('button', { name: `Project: ${project.name}. Switch project` }).waitFor({ timeout: 30000 })
+  await page.getByRole('button', { name: /^Project status, / }).waitFor({ timeout: 30000 })
 }
 
 /**

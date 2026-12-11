@@ -470,6 +470,8 @@ for (const engine of [chromium, webkit]) it(`signs in, starts and joins projects
     await page.getByLabel('Project name').fill('Side project')
     await page.getByRole('button', { name: 'Start project' }).click()
     await page.getByRole('button', { name: 'Project: Side project. Switch project' }).waitFor({ timeout: 30000 })
+    // The switcher also shows while the board opens; a menu opened then closes when the board replaces that screen.
+    await page.getByRole('button', { name: /^Project status, / }).waitFor({ timeout: 30000 })
     assert.equal(await page.getByText('Renamed twice by Bob').count(), 0, 'another project’s tasks are not shown')
     await page.getByRole('button', { name: 'Project: Side project. Switch project' }).click()
     await page.getByRole('menuitemradio', { name: /^Shared board/ }).click()
