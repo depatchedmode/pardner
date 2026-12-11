@@ -545,8 +545,11 @@ describe('idle snapshot compaction', () => {
       const compacted = []
       repo.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') compacted.push(metric) })
       // Hold the persistence queue, so the fired timer's compaction is still queued when shutdown begins.
-      let release
-      const held = repo.enqueue(() => new Promise(resolve => { release = resolve }))
+      const holding = Promise.withResolvers()
+      const gate = Promise.withResolvers()
+      const held = repo.enqueue(() => { holding.resolve(); return gate.promise })
+      await holding.promise
+      const release = gate.resolve
       assert.equal(idle.fire(), 1)
       assert.equal(repo.idleCompactionTimers.has(seeded.documentId), false, 'the idle timer fired and queued its compaction')
       const shuttingDown = repo.shutdown()
