@@ -103,9 +103,13 @@ pardner serve --data .pardner
 
 This starts the standalone agent and integration service on loopback ports
 8004/8005: one project on this computer for agents and scripts. It generates a local
-API token and writes `.pardner/connection.json` with mode 0600. CLI commands discover
-that file; `--data`, `--server`, and `--token` override connection settings. The
-equivalent environment variables are `PARDNER_DATA_DIR`, `PARDNER_LOCAL_URL`, and
+service token and writes `.pardner/connection.json` with mode 0600. That token cannot
+author operations or use an Actor's delivery queue; it is the only credential that can
+register Actors. Each registration writes the new Actor's own 0600 credential below
+`.pardner/actor-credentials/`, and CLI commands use the stored credential of the selected
+Actor. A data directory made before per-Actor credentials is refused
+(`INCOMPATIBLE_SCHEMA`) and left unchanged; start `pardner serve` with a new one. `--data`, `--server`, and `--token` override connection settings. The equivalent
+environment variables are `PARDNER_DATA_DIR`, `PARDNER_LOCAL_URL`, and
 `PARDNER_API_TOKEN`. `npm run sync` also starts this runtime.
 
 A command that finds no `connection.json`, and was not given `--server` or a token,
@@ -139,9 +143,22 @@ pardner task create --title 'Ship Pardner' --assignee builder --actor alice --op
 pardner tasks --assignee builder --json
 ```
 
+Register Actors through the local `--data` directory. The signing key is never
+exposed through the HTTP API or `connection.json`, and an Actor's own credential
+cannot register Actors, so an agent given only its credential file cannot create
+another identity.
+
 Actor IDs remain stable across replicas. Handles are accepted where an Actor is
-selected. Mutations require `--actor` or `PARDNER_ACTOR`; there is no implicit
-human or agent identity. `--agent` is an Actor-selection alias.
+selected. Mutations require `--actor` or `PARDNER_ACTOR`; the selected identity must
+also have its Actor credential. The CLI-created files satisfy this automatically for
+the service data directory; an Actor registered with `--output-file` uses that file
+with `--token-file`. Anyone who can read that directory can act as any of
+its Actors: the key derives every Actor's credential. An agent that must act only as
+itself gets its own credential file, used with `--token-file`, and not the directory.
+Back up `actor-credential.key` with the service data; without it no stored or issued
+credential authenticates. When registering with an explicit `--token` (the service token), use
+`--output-file FILE` so the new credential is saved without appearing on stdout.
+`--agent` is an Actor-selection alias.
 
 ## Another machine
 

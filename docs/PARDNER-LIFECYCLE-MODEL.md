@@ -1109,3 +1109,22 @@ the same mapped guards and effects. The checker reached all twelve witnesses acr
 344,898 states. The interrupted and incomplete input checks run in
 `test/first-download.test.js`. The damaged-signatures regression holds the
 board read open while signature validation fails.
+
+## Standalone Actor credential mapping review
+
+The mapping records source revision `eeef7313fef1f3eceec743f7ac8f0925b98c7ec0` for the standalone Actor-credential
+boundary (#353). `automerge-sync-server.js` now resolves a principal from each
+request's token, binds every Actor-bearing HTTP field to it, refuses Actor
+credentials on service-administration routes, and lets only the local service
+credential register Actors. These checks run in middleware and route bodies after
+the synchronous stopping guard (`Arrive`), and before the unchanged operation,
+delivery and persistence calls. In `lib/workspace-runtime.js`, `init()` also lets
+a new standalone directory hold its `actor-credential.key` before the workspace
+is created; this runs before the store admits any request.
+
+Re-reviewed `Arrive`, `UpgradeArrive`, `StopBegin`, `IdleConnectionEnds`,
+`Respond`, `ReclaimIdle`, `ListenerClosed`, `StoreCloseBegin`, `ReplicaEdit`,
+`SyncDown`, `ReplicaSendAck`, `Handle`, `BackgroundEnqueue`, `ReplicaReceive`,
+`ReplicaAckCommit` and `StoreCloseComplete`. The model excludes authentication,
+so a refused request is one more early response, which `Respond` already covers.
+No anchor, guard, effect, atomicity note, invariant, witness or mutation changed.

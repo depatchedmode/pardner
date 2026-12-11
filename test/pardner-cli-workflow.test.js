@@ -1,6 +1,6 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cli, startCliService } from '../support/cli-resources.js'
@@ -16,10 +16,25 @@ it('finds and completes an assigned review to-do in the same task through the pu
     return output.result
   }
   try {
-    assert.equal((await stat(join(directory, 'connection.json'))).mode & 0o777, 0o600)
+    const connectionPath = join(directory, 'connection.json'), credentialKeyPath = join(directory, 'actor-credential.key')
+    assert.equal((await stat(connectionPath)).mode & 0o777, 0o600)
+    assert.equal((await stat(credentialKeyPath)).mode & 0o777, 0o600)
+    assert.ok(!(await readFile(connectionPath, 'utf8')).includes((await readFile(credentialKeyPath, 'utf8')).trim()))
     for (const [id, kind] of [['alice', 'human'], ['bob', 'human'], ['builder', 'agent'], ['reviewer', 'agent']]) {
       await run(['actors', 'register', id, '--handle', id, '--kind', kind])
     }
+    const serviceToken = JSON.parse(await readFile(connectionPath, 'utf8')).token
+    const actorTokens = []
+    for (const id of ['alice', 'bob', 'builder', 'reviewer']) {
+      const path = join(directory, 'actor-credentials', `${id}.json`)
+      assert.equal((await stat(path)).mode & 0o777, 0o600)
+      const credential = JSON.parse(await readFile(path, 'utf8'))
+      assert.equal(credential.actorId, id)
+      assert.equal(credential.handle, id)
+      assert.notEqual(credential.token, serviceToken)
+      actorTokens.push(credential.token)
+    }
+    assert.equal(new Set(actorTokens).size, actorTokens.length)
     const description = 'Complete specification. '.repeat(100)
     const created = await run(['task', 'create', '--title', 'Ship Pardner', '--description', description, '--assignee', 'alice', '--operation-id', 'create-once'])
     const taskId = created.result.taskId
@@ -110,6 +125,22 @@ it('reports an author-only comment deletion refusal and supports author retries 
     assert.equal((await run(['show', taskId])).comments.length, 0)
   } finally {
     await service.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('refuses standalone data from before Actor credentials and data whose credential key is lost', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-credential-key-'))
+  try {
+    await (await startCliService(directory)).stop()
+    const workspace = await readFile(join(directory, 'workspace.json'), 'utf8')
+    await rm(join(directory, 'actor-credential.key'))
+    // As an earlier version left it: workspace data and no key.
+    await assert.rejects(startCliService(directory), /INCOMPATIBLE_SCHEMA/)
+    await mkdir(join(directory, 'actor-credentials'))
+    await assert.rejects(startCliService(directory), /MISSING_CREDENTIAL_KEY/)
+    assert.equal(await readFile(join(directory, 'workspace.json'), 'utf8'), workspace)
+  } finally {
     await rm(directory, { recursive: true, force: true })
   }
 })

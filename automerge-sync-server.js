@@ -31,6 +31,7 @@ import { T3Busy, T3Rejected, T3Unknown } from './lib/t3-mcp-client.js'
 import { HandshakeError, refusalFrame, respondHandshake } from './lib/machine-handshake.js'
 import { SessionServer, signedBody, signedHeaders } from './lib/machine-session.js'
 import { signJsonResponse } from './lib/machine-response.js'
+import { actorFromToken, createActorToken } from './lib/actor-token.js'
 import { AUTOMERGE_PATHS, DEFAULT_HTTP_PORT, DEFAULT_WS_PORT, NATIVE_AUTOMERGE_WS_PATH, TICKET_PURPOSE } from './lib/sync-protocol.js'
 
 const REQUEST_LIMIT = '100kb'
@@ -157,6 +158,13 @@ class AutomergeSyncServer {
     this.httpPort = parsePort(options.httpPort ?? env.PARDNER_HTTP_PORT ?? DEFAULT_HTTP_PORT, 'PARDNER_HTTP_PORT')
     this.wsPort = parsePort(options.wsPort ?? env.PARDNER_WS_PORT ?? DEFAULT_WS_PORT, 'PARDNER_WS_PORT')
     this.apiToken = options.apiToken ?? env.PARDNER_API_TOKEN ?? ''
+    // Standalone callers use per-Actor credentials. The shared token remains a local service credential for
+    // bootstrap and non-Actor administration; the client's private child runtime keeps its trusted proxy mode.
+    this.actorCredentials = options.actorCredentials ?? false
+    this.actorCredentialKey = options.actorCredentialKey ?? null
+    if (this.actorCredentials && (!isNonEmptyString(this.actorCredentialKey) || this.actorCredentialKey === this.apiToken)) {
+      throw new Error('Actor credentials require a private signing key distinct from the API token')
+    }
     // The client's loopback hop to this runtime's native socket: its own process proves it with this token. It is
     // a credential inside one machine; other machines prove themselves only with the handshake.
     this.nativeToken = options.nativeToken ?? null
@@ -427,6 +435,48 @@ class AutomergeSyncServer {
     return null
   }
 
+  actorToken(actorId) {
+    return createActorToken(this.actorCredentialKey, this.store.manifest.workspaceId, actorId)
+  }
+
+  actorFromToken(token) {
+    if (!this.actorCredentials || typeof token !== 'string') return null
+    return actorFromToken(this.actorCredentialKey, this.store.manifest.workspaceId, token)
+  }
+
+  principalForToken(token) {
+    if (!this.apiToken) return { kind: 'service' }
+    if (token === this.apiToken) return { kind: 'service' }
+    const actorId = this.actorFromToken(token)
+    return actorId ? { kind: 'actor', actorId } : null
+  }
+
+  requestActor(req, claimed) {
+    if (!this.actorCredentials) return claimed
+    if (req.principal?.kind === 'actor') {
+      if (claimed !== undefined && claimed !== null && claimed !== req.principal.actorId) {
+        throw Object.assign(new Error('Actor must match authenticated participant'), { code: 'ACTOR_MISMATCH' })
+      }
+      return req.principal.actorId
+    }
+    // The service credential acts as no Actor. Naming one it cannot use still reports an Actor that does not exist.
+    if (typeof claimed === 'string' && claimed
+      && !this.store.workspace.actors().some(actor => actor.id === claimed || actor.handle === claimed.toLowerCase())) {
+      throw Object.assign(new Error(`Unknown Actor: ${claimed}`), { code: 'UNKNOWN_ACTOR' })
+    }
+    throw Object.assign(new Error('Use an Actor credential for this request'), { code: 'FORBIDDEN' })
+  }
+
+  isActorRoute(req) {
+    if (req.path === '/pardner/control' || req.path.startsWith('/pardner/control/')) return true
+    if (req.method === 'GET') {
+      return [AUTOMERGE_PATHS.doc, AUTOMERGE_PATHS.activity, AUTOMERGE_PATHS.status, AUTOMERGE_PATHS.url, AUTOMERGE_PATHS.deliveries]
+        .includes(req.path) || /^\/automerge\/(task|vein|goal)\/[A-Za-z0-9_-]+\/context$/.test(req.path)
+    }
+    return req.method === 'POST' && [AUTOMERGE_PATHS.operations, AUTOMERGE_PATHS.wait, AUTOMERGE_PATHS.wsTicket,
+      AUTOMERGE_PATHS.deliveriesClaim, AUTOMERGE_PATHS.deliveriesAck, AUTOMERGE_PATHS.deliveriesRelease].includes(req.path)
+  }
+
   wsTicketFromRequest(req) {
     try {
       const url = new URL(req.url || '', 'http://localhost')
@@ -461,9 +511,7 @@ class AutomergeSyncServer {
   }
 
   isAuthorizedRequest(req) {
-    if (!this.apiToken) return true
-    const token = this.tokenFromRequest(req)
-    return token === this.apiToken
+    return Boolean(this.principalForToken(this.tokenFromRequest(req)))
   }
 
   isAuthorizedWebSocketRequest(req) {
@@ -475,14 +523,16 @@ class AutomergeSyncServer {
     if (!this.apiToken) return true
 
     const token = this.tokenFromRequest(req, { allowLegacyWsQueryToken: true })
-    if (token === this.apiToken) return true
+    if (this.principalForToken(token)) return true
 
     const ticket = this.wsTicketFromRequest(req)
     return this.consumeWsTicket(ticket)
   }
 
   authMiddleware(req, res, next) {
-    if (this.isAuthorizedRequest(req)) {
+    const principal = this.principalForToken(this.tokenFromRequest(req))
+    if (principal) {
+      req.principal = principal
       const workspaceId = req.headers['x-pardner-workspace']
       if (workspaceId && workspaceId !== this.store.manifest.workspaceId) {
         return res.status(409).json({ code: 'WORKSPACE_MISMATCH', error: 'The service workspace changed. Reload before continuing.' })
@@ -682,6 +732,7 @@ class AutomergeSyncServer {
    */
   setupControlAPI() {
     const statuses = { NOT_FOUND: 404, ROUTE_REJECTED: 403, FORBIDDEN: 403, LOCAL_ADMIN_REQUIRED: 403, AMBIGUOUS_ROUTE: 409,
+      ACTOR_MISMATCH: 403,
       CONTROLLER_CONFLICT: 409, INVALID_EXECUTION_STATE: 409, OPERATION_ID_REUSED: 409, UNREVIEWED_RUN: 409, HOLD_CHANGED: 409,
       CREDENTIAL_CHANGED: 409, UNQUALIFIED_THREAD: 409, VERSION_ACCEPTANCE_REQUIRED: 409, UNKNOWN_ACTOR: 400, CONTROL_UNAVAILABLE: 503 }
     const failure = (res, error) => {
@@ -690,12 +741,15 @@ class AutomergeSyncServer {
       res.status(t3 ?? statuses[error.code] ?? (error.code ? 400 : 500)).json({ success: false, error: error.message,
         code: t3 ? `T3_${error.name.slice(2).toUpperCase()}` : error.code ?? 'INTERNAL_ERROR', ...(t3 && error.code ? { t3Code: error.code } : {}) })
     }
-    const handle = (path, action, { admin = false } = {}) => this.app.post(`/pardner/control${path}`, async (req, res) => {
+    const handle = (path, action, { admin = false, actorField = null } = {}) => this.app.post(`/pardner/control${path}`, async (req, res) => {
       res.set('Cache-Control', 'no-store')
       try {
         if (!this.control) throw Object.assign(new Error('The control pane is not running in this service'), { code: 'CONTROL_UNAVAILABLE' })
         if (admin && !isLoopbackRequest(req)) throw Object.assign(new Error('Open Pardner on this computer through its loopback address to change control settings.'), { code: 'LOCAL_ADMIN_REQUIRED' })
-        res.json({ success: true, result: await action(req.body ?? {}) })
+        if (admin && this.actorCredentials && req.principal?.kind !== 'service') throw Object.assign(new Error('Local service authority required'), { code: 'FORBIDDEN' })
+        const body = { ...(req.body ?? {}) }
+        if (actorField) body[actorField] = this.requestActor(req, body[actorField])
+        res.json({ success: true, result: await action(body) })
       } catch (error) { failure(res, error) }
     })
     this.app.get('/pardner/control', (_req, res) => {
@@ -706,23 +760,23 @@ class AutomergeSyncServer {
     handle('/cloud/contexts', body => this.control.registerCloud(body), { admin: true })
     handle('/cloud/contexts/authorize', body => this.control.authorizeCloud(body), { admin: true })
     handle('/cloud/contexts/release', body => this.control.cloud.release(body), { admin: true })
-    handle('/cloud/executions', body => this.control.cloud.enqueue(body))
-    handle('/cloud/executions/cancel', body => this.control.cloud.cancel(body))
+    handle('/cloud/executions', body => this.control.cloud.enqueue(body), { actorField: 'fromActorId' })
+    handle('/cloud/executions/cancel', body => this.control.cloud.cancel(body), { actorField: 'fromActorId' })
     handle('/cloud/executions/reconcile', body => this.control.cloud.reconcile(body.executionId))
     handle('/cloud/executions/acceptance', body => this.control.cloud.establishAcceptance(body), { admin: true })
-    handle('/cloud/executions/verdicts', body => this.control.recordCloudVerdict(body))
+    handle('/cloud/executions/verdicts', body => this.control.recordCloudVerdict(body), { actorField: 'actorId' })
     handle('/cloud/executions/freeze', body => this.control.cloud.freeze(body), { admin: true })
     handle('/credential', body => this.control.pair(body), { admin: true })
     handle('/projects', body => this.control.registerProject(body), { admin: true })
     handle('/sessions', body => this.control.mapSession(body), { admin: true })
     handle('/sessions/authorize', body => this.control.authorize(body), { admin: true })
     handle('/sessions/release', body => this.control.release(body), { admin: true })
-    handle('/executions', body => this.control.dispatch(body))
+    handle('/executions', body => this.control.dispatch(body), { actorField: 'fromActorId' })
     handle('/executions/cancel', body => this.control.cancel(body.id))
     handle('/executions/reconcile', body => this.control.reconcile(body.id))
     handle('/executions/resolve', body => this.control.resolve(body.id, body.decision, body.evidence), { admin: true })
-    handle('/executions/artifacts', body => this.control.recordArtifact(body))
-    handle('/executions/verdicts', body => this.control.recordVerdict(body))
+    handle('/executions/artifacts', body => this.control.recordArtifact(body), { actorField: 'actorId' })
+    handle('/executions/verdicts', body => this.control.recordVerdict(body), { actorField: 'actorId' })
     handle('/poll', async () => { await this.control.poll(); return this.control.snapshot() })
   }
 
@@ -792,6 +846,12 @@ class AutomergeSyncServer {
       setHeaders: res => res.setHeader('Cache-Control', 'no-cache'),
     }))
     this.app.use((req, res, next) => this.authMiddleware(req, res, next))
+    this.app.use((req, res, next) => {
+      if (req.principal?.kind === 'actor' && !this.isActorRoute(req)) {
+        return res.status(403).json({ code: 'FORBIDDEN', error: 'Actor credentials cannot administer the service' })
+      }
+      next()
+    })
     this.setupControlAPI()
     const commands = new Set([
       AUTOMERGE_PATHS.operations, AUTOMERGE_PATHS.syncAck, '/automerge/attribution', AUTOMERGE_PATHS.wsTicket, '/automerge/membership/records',
@@ -828,7 +888,8 @@ class AutomergeSyncServer {
     const operationFailure = (res, error) => {
       const statuses = { NOT_FOUND: 404, STALE_UPDATE: 409, OPERATION_ID_REUSED: 409, OPERATION_INTEGRITY_CONFLICT: 409,
         CONFLICT_REQUIRES_RESOLUTION: 409, ACTIVITY_CURSOR_EXPIRED: 409, WORKSPACE_MISMATCH: 409, STORAGE_FAILED: 507,
-        LOCAL_SERVICE_UNAVAILABLE: 503, SERVICE_STOPPING: 503, HUB_UNAVAILABLE: 503, HUB_REQUIRED: 409, STALE_CLAIM: 409, TOO_MANY_REQUESTS: 429, AUTH_REQUIRED: 401, RECORD_REFUSED: 403 }
+        LOCAL_SERVICE_UNAVAILABLE: 503, SERVICE_STOPPING: 503, HUB_UNAVAILABLE: 503, HUB_REQUIRED: 409, STALE_CLAIM: 409,
+        TOO_MANY_REQUESTS: 429, AUTH_REQUIRED: 401, FORBIDDEN: 403, ACTOR_MISMATCH: 403, RECORD_REFUSED: 403 }
       res.status(statuses[error.code] ?? (error.code ? 400 : 500)).json({
         success: false, error: error.message, code: error.code ?? 'INTERNAL_ERROR', details: error.details ?? null,
       })
@@ -851,7 +912,17 @@ class AutomergeSyncServer {
 
     this.app.post(AUTOMERGE_PATHS.operations, async (req, res) => {
       try {
-        res.json({ success: true, ...await this.store.execute(req.body) })
+        const request = { ...(req.body ?? {}) }
+        // Registering an Actor issues its credential, so only the local service credential, held by whoever has the
+        // service's data directory, may do it; the registrar it names is recorded as the author.
+        if (this.actorCredentials && request.type === 'actor.register') {
+          if (req.principal?.kind !== 'service') throw Object.assign(new Error('Register Actors with the local service credential'), { code: 'FORBIDDEN' })
+        } else request.actorId = this.requestActor(req, request.actorId)
+        const receipt = await this.store.execute(request)
+        const actorCredential = this.actorCredentials && request.type === 'actor.register'
+          ? { actorId: receipt.result.actorId, workspaceId: this.store.manifest.workspaceId, token: this.actorToken(receipt.result.actorId) }
+          : null
+        res.json({ success: true, ...receipt, ...(actorCredential ? { actorCredential } : {}) })
       } catch (error) { operationFailure(res, error) }
     })
 
@@ -867,7 +938,9 @@ class AutomergeSyncServer {
       const controller = new AbortController()
       res.once('close', () => controller.abort())
       try {
-        const result = await this.waits.wait(req.body, controller.signal)
+        const input = { ...(req.body ?? {}) }
+        if (input.actorId !== undefined || (req.principal?.kind === 'actor' && !input.taskId)) input.actorId = this.requestActor(req, input.actorId)
+        const result = await this.waits.wait(input, controller.signal)
         if (!res.destroyed) res.json(result)
       } catch (error) { if (!res.destroyed) operationFailure(res, error) }
     })
@@ -912,21 +985,24 @@ class AutomergeSyncServer {
 
     this.app.get(AUTOMERGE_PATHS.deliveries, async (req, res) => {
       try {
-        res.json(await this.store.pendingDeliveries(req.query.actor))
+        res.json(await this.store.pendingDeliveries(this.requestActor(req, req.query.actor)))
       } catch (error) { operationFailure(res, error) }
     })
 
     for (const [action, method] of [['claim', 'claimDelivery'], ['ack', 'acknowledgeDelivery'], ['release', 'releaseDelivery']]) {
       this.app.post(`${AUTOMERGE_PATHS.deliveries}/${action}`, async (req, res) => {
         try {
-          res.json(await this.store[method](req.body))
+          const input = { ...(req.body ?? {}) }
+          input.actorId = this.requestActor(req, input.actorId)
+          res.json(await this.store[method](input))
         } catch (error) { operationFailure(res, error) }
       })
     }
 
     this.app.get('/automerge/task/:taskId/context', (req, res) => {
       try {
-        res.json({ ...this.store.taskContext(req.params.taskId, req.query.actor, req.query.view === 'board'), status: this.store.status() })
+        const actor = req.query.actor === undefined ? undefined : this.requestActor(req, req.query.actor)
+        res.json({ ...this.store.taskContext(req.params.taskId, actor, req.query.view === 'board'), status: this.store.status() })
       } catch (error) { operationFailure(res, error) }
     })
 
