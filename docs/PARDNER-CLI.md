@@ -152,7 +152,7 @@ the service data directory. Anyone who can read that directory can act as any of
 its Actors: the key derives every Actor's credential. An agent that must act only as
 itself gets its own credential file, used with `--token-file`, and not the directory.
 Back up `actor-credential.key` with the service data; without it no stored or issued
-credential authenticates. When registering through an explicit `--server` or `--token-file`, use
+credential authenticates. When registering with an explicit `--token` or `--token-file`, use
 `--output-file FILE` so the new credential is saved without appearing on stdout.
 `--agent` is an Actor-selection alias.
 
