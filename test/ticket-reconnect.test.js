@@ -151,6 +151,9 @@ it('native transport runs a fresh machine handshake after repeated disconnects w
       assert.equal(new Set(tickets).size, tickets.length)
       assert.ok(tickets.length >= 4, 'initial connection plus three fresh authenticated connections')
       assert.equal(server.securityCounters.wsUnauthorized, 0)
+      // The hub also offers a document this Repo never opened. Let it arrive before shutting down: automerge-repo
+      // waits up to 60 s for a document a peer has, and that wait outlives shutdown and then rejects unhandled.
+      await Promise.all(Object.values(repo.handles).map(handle => handle.whenReady()))
     } finally {
       await repo.shutdown()
       cleanupTempDir(directory)
