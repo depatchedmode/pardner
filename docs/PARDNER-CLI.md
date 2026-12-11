@@ -148,9 +148,11 @@ is never exposed through the HTTP API or `connection.json`.
 Actor IDs remain stable across replicas. Handles are accepted where an Actor is
 selected. Mutations require `--actor` or `PARDNER_ACTOR`; the selected identity must
 also have its Actor credential. The CLI-created files satisfy this automatically for
-the service data directory. Back up `actor-credential.key` together with the
-`actor-credentials/` directory; restoring one without the other cannot authenticate
-the Actors. When registering through an explicit `--server` or `--token-file`, use
+the service data directory. Anyone who can read that directory can act as any of
+its Actors: the key derives every Actor's credential. An agent that must act only as
+itself gets its own credential file, used with `--token-file`, and not the directory.
+Back up `actor-credential.key` with the service data; without it no stored or issued
+credential authenticates. When registering through an explicit `--server` or `--token-file`, use
 `--output-file FILE` so the new credential is saved without appearing on stdout.
 `--agent` is an Actor-selection alias.
 

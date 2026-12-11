@@ -358,8 +358,10 @@ contract.
 - **Identity.** In a client project, pass `--token-file FILE` with the credential
   a person issued through `pardner client agent-grant`. On a standalone service,
   pass `--actor NAME` (or set `PARDNER_ACTOR`) and point `PARDNER_DATA_DIR` or
-  `--data` at the service's directory; the CLI selects only that Actor's stored
-  credential.
+  `--data` at the service's directory; the CLI uses that Actor's stored
+  credential. Anyone who can read that directory can act as any of its Actors,
+  so give an agent that must act only as itself its own credential file
+  (`--token-file .pardner/actor-credentials/ID.json`) and not the directory.
 - **Output.** Every coordination command prints exactly one JSON value on stdout,
   failures included. Success exits 0. Errors exit 1 with `error.code`,
   `error.message` and `error.details`. Diagnostics go to stderr.
