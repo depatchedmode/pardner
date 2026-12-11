@@ -270,7 +270,7 @@ it('preserves human and agent alternatives across an offline partition and conve
     }
     const created = await api(replicas[0], '/automerge/operations', { operationId: randomUUID(), actorId: 'alice', type: 'task.create', payload: { title: 'Resolve together' } })
     const taskId = created.result.taskId
-    await eventually(() => replicas.every(replica => !replica.store.status().syncPending && replica.store.workspace.handle.doc().tasks[taskId]))
+    await eventually(() => replicas.every(replica => !replica.store.status().syncPending && replica.store.workspace.handle.doc().threads[taskId]))
     const before = await api(replicas[0], `/automerge/task/${taskId}/context`)
     await hub.stop()
     hub = null

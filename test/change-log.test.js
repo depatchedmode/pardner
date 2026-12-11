@@ -99,7 +99,7 @@ test('what later changes do to the board never changes an entry: its time, text 
   // Another member renames the task, renames Alice, rewrites the comment's body and marks it deleted.
   const commentId = comment.event.result.commentId
   const doc = A.change(A.clone(comment.doc, { actor: bob(2) }), draft => {
-    draft.taskFields[`${task.event.result.taskId}:title`] = storageValue({ value: 'Renamed later', operationId: 'op-other', actorId: 'bob', replicaId: 'r', timestamp: '2027-01-01T00:00:00.000Z' })
+    draft.threadFields[`${task.event.result.taskId}:title`] = storageValue({ value: 'Renamed later', operationId: 'op-other', actorId: 'bob', replicaId: 'r', timestamp: '2027-01-01T00:00:00.000Z' })
     draft.actors.alice = storageValue({ id: 'alice', handle: 'alice', kind: 'human', displayName: 'Someone else' })
     draft.commentBodies[commentId] = storageValue({ value: 'Words put in Alice’s mouth', operationId: comment.event.operationId, actorId: 'alice', replicaId: 'r', timestamp: '2026-11-01T09:30:00.000Z', mentionedActorIds: [] })
     draft.deletedComments[commentId] = true
@@ -161,7 +161,7 @@ test('one operation retried on two replicas is one entry listing both changes, e
 
 test('a change too large to read is listed for review without being decoded', () => {
   const { doc: start } = board()
-  const big = A.change(A.clone(start, { actor: bob(5) }), draft => { draft.name = new A.ImmutableString('x'); for (let index = 0; index <= MAX_CHANGE_OPS; index++) draft.taskFields[`k${index}`] = index })
+  const big = A.change(A.clone(start, { actor: bob(5) }), draft => { draft.name = new A.ImmutableString('x'); for (let index = 0; index <= MAX_CHANGE_OPS; index++) draft.threadFields[`k${index}`] = index })
   const [hash] = A.getHeads(big)
   const log = new ChangeLog({ board: { doc: () => big } })
   log.note(A.getChangesMetaSince(big, []))
@@ -233,7 +233,7 @@ test('a records change that also writes anything else is flagged', () => {
   const { project, doc: start } = board()
   const doc = A.change(A.clone(start, { actor: bob(10) }), draft => {
     draft.membership[project.records[0].recordId] = storageValue(project.records[0])
-    draft.taskFields['task-x:title'] = storageValue({ value: 'Beside a record', operationId: 'op-x', actorId: 'alice', replicaId: 'r', timestamp: '2026-01-01T00:00:00.000Z' })
+    draft.threadFields['task-x:title'] = storageValue({ value: 'Beside a record', operationId: 'op-x', actorId: 'alice', replicaId: 'r', timestamp: '2026-01-01T00:00:00.000Z' })
   })
   const record = view(doc, () => true).find(entry => entry.kind === 'record' && entry.key === project.records[0].recordId)
   assert.equal(record.flags.alsoWrote, true)

@@ -409,7 +409,7 @@ describe('the edit form’s newer-field notice', async () => {
   it('says unconfirmed while that change’s signature is pending, or another change wrote into the value, or changes are still being read', () => {
     const pending = { ...alice, changes: [{ hash: 'op-alice-change', state: 'pending' }] }
     assert.deepEqual(notice({ activity: [copy, pending] }), [{ by: 'alice', unconfirmed: true, fields: ['title'] }])
-    const altered = { ...attribution, registers: { 'taskFields:t1:title': { 'op-alice': { changedBy: [{ change: 'x', actorId: null, state: 'signed', review: true }] } } } }
+    const altered = { ...attribution, registers: { 'threadFields:t1:title': { 'op-alice': { changedBy: [{ change: 'x', actorId: null, state: 'signed', review: true }] } } } }
     assert.deepEqual(notice({ attribution: altered }), [{ by: null, unconfirmed: true, fields: ['title'] }])
     assert.deepEqual(notice({ attribution: { ...attribution, summary: { notDerived: 3 } } }), [{ by: 'alice', unconfirmed: true, fields: ['title'] }])
   })
@@ -423,7 +423,7 @@ describe('a refused Outcome select', () => {
   })
   const read = {
     record: { id: 'vein-1', outcome: 'dead-end' }, revisions: { outcome: ['op-builder'] },
-    activity: [entry('op-builder', 'builder')], register: 'veinFields',
+    activity: [entry('op-builder', 'builder')], register: 'threadFields',
   }
   const actors = { builder: { displayName: 'Builder', kind: 'agent' } }
   const actorLabel = id => (actors[id] ? `${actors[id].displayName} · ${actors[id].kind}` : null)
@@ -438,7 +438,7 @@ describe('a refused Outcome select', () => {
 
   it('names the stored outcome without an author while that write is unconfirmed or altered', () => {
     assert.equal(notice({ read: { ...read, activity: [entry('op-builder', 'builder', 'pending')] } }).heading, 'Outcome now shows Dead end')
-    const altered = { registers: { 'veinFields:vein-1:outcome': { 'op-builder': { changedBy: [{ actorId: 'alice' }] } } }, summary: {} }
+    const altered = { registers: { 'threadFields:vein-1:outcome': { 'op-builder': { changedBy: [{ actorId: 'alice' }] } } }, summary: {} }
     assert.deepEqual(notice({ attribution: altered }), { heading: 'Outcome now shows Dead end', detail: saved, by: null })
     assert.equal(notice({ read: { ...read, activity: [] } }).heading, 'Outcome now shows Dead end', 'the writing entry is not available')
   })

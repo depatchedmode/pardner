@@ -1139,3 +1139,18 @@ That is read-side projection under the existing service lifecycle. It admits no
 request and touches no persistence barrier, acknowledgement or shutdown step.
 Re-reviewed `ReplicaEdit`, `Handle` and `Respond`: no guard, effect, atomicity
 note, anchor, invariant, witness or mutation text changed.
+
+## One thread collection mapping review (#294)
+
+The mapping records source revision `0b82afb5fec0e1b3b7dcb5b6e41695ba3afc4883`. Schema 14 stores tasks, veins and
+goals in one `threads` collection with one `threadFields` register map. The mapped
+changes rename board maps: `BOARD_MAPS` in `lib/workspace.js` and `REGISTER_MAPS`
+in `lib/workspace-runtime.js` name `threads` and `threadFields` in place of the six
+per-kind maps, and the snapshot lists a stored thread whose ID names no kind as
+unreadable. Requests still go through the same prepare, change and flush sequence,
+and signature review still covers every field register map. Re-reviewed
+`ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`, `BackgroundEnqueue`,
+`Respond`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive` and
+`ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant, witness or
+mutation text changed.
+

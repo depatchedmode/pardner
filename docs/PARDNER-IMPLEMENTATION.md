@@ -16,6 +16,12 @@ equivocation reports with the signatures that prove them and the Activity entry
 derived from each change, refuses earlier storage directories, and version 5 client
 directories refuse earlier ones, without migrating or deleting them.
 
+Schema 14 stores tasks, veins and goals as threads in one collection: one record
+per thread in `threads` and one field register per field in `threadFields`, keyed
+`id:field`. A thread's kind is the prefix of its ID (`task-`, `vein-`, `goal-`),
+so it is fixed when the thread is created. Reads still show tasks, veins and goals
+separately, and a stored thread whose ID names no kind is listed as unreadable.
+
 ## Machine keys and membership records
 
 Each client directory has its own Ed25519 machine key, created on first start and

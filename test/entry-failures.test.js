@@ -75,9 +75,9 @@ test('the board view shows every record it can read when one change left another
   const huge = run(broken.doc, { type: 'task.create', payload: { title: 'Huge' } })
   const comment = run(huge.doc, { type: 'comment.add', payload: { taskId: kept.event.result.taskId, text: 'Kept words' } })
   const doc = A.change(A.clone(comment.doc, { actor: bob(4) }), draft => {
-    draft.taskFields[`${broken.event.result.taskId}:title`] = 5
-    draft.taskFields[`${huge.event.result.taskId}:order`] = storageValue({ ...JSON.parse(JSON.stringify(draft.taskFields[`${huge.event.result.taskId}:order`])) })
-    draft.taskFields[`${huge.event.result.taskId}:order`].value = 2 ** 60
+    draft.threadFields[`${broken.event.result.taskId}:title`] = 5
+    draft.threadFields[`${huge.event.result.taskId}:order`] = storageValue({ ...JSON.parse(JSON.stringify(draft.threadFields[`${huge.event.result.taskId}:order`])) })
+    draft.threadFields[`${huge.event.result.taskId}:order`].value = 2 ** 60
     draft.comments['comment-orphan'] = storageValue({ id: 'comment-orphan', taskId: kept.event.result.taskId, actorId: 'bob', created_at: '2026-01-01T00:00:00.000Z' })
     draft.operations['op-odd-link'] = storageValue({ type: 'task.link-issue', operationId: 'op-odd-link' })
   })

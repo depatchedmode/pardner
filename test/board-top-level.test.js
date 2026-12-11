@@ -27,7 +27,7 @@ const JUNK = {
   map: () => ({ odd: 5, other: ['x'] }),
 }
 /** The collections the board shows, and the top-level maps each is read from. */
-const NEEDS = { tasks: ['tasks', 'taskFields'], goals: ['goals', 'goalFields'], veins: ['veins', 'veinFields'], comments: ['comments', 'commentBodies'], actors: ['actors'] }
+const NEEDS = { tasks: ['threads', 'threadFields'], goals: ['threads', 'threadFields'], veins: ['threads', 'threadFields'], comments: ['comments', 'commentBodies'], actors: ['actors'] }
 /**
  * Whether `kind` written at `key` is of the wrong kind there: anything but a map where a map belongs (a map of another
  * shape is a map, whose entries are each read on their own), anything but text for the name and creation time, and
@@ -84,11 +84,11 @@ it('each top-level key holding a value of the wrong kind is listed as unreadable
 
 it('a write that needs a top-level map holding a value of the wrong kind is refused as unreadable, never as an internal error', async () => {
   const { doc: start, taskId } = populated()
-  const doc = A.change(A.clone(start, { actor: `${BOB}${'32'.repeat(8)}` }), draft => { draft.taskFields = null })
+  const doc = A.change(A.clone(start, { actor: `${BOB}${'32'.repeat(8)}` }), draft => { draft.threadFields = null })
   const handle = { doc: () => doc, documentId: 'board' }
   const workspace = new Workspace({ repo: { flush: async () => {} }, handle, replicaId: 'replica-test', workspaceId: plain(doc.workspaceId), change: () => { throw new Error('nothing may be written') } })
   await assert.rejects(workspace.execute({ operationId: randomUUID(), actorId: 'alice', type: 'task.update', payload: { taskId, updates: { title: 'x' }, expectedRevisions: { title: [] } } }),
-    error => error.code === 'UNREADABLE' && /taskFields/.test(error.message))
+    error => error.code === 'UNREADABLE' && /threadFields/.test(error.message))
 })
 
 it('each top-level key replaced by a value of the wrong kind leaves the board, Activity, review and every CLI read command readable, and says which change by which signer wrote it', { timeout: 900000 }, async () => {
@@ -179,12 +179,12 @@ it('a board whose schema version and project ID a change rewrote reopens, names 
 
 it('a top-level map written concurrently with another is read as the one Automerge picks, not as empty, and listed', () => {
   const { doc: start, taskId } = populated()
-  const copy = actor => A.change(A.clone(start, { actor }), draft => { draft.tasks = storageValue(plain(start.tasks)) })
+  const copy = actor => A.change(A.clone(start, { actor }), draft => { draft.threads = storageValue(plain(start.threads)) })
   const doc = A.merge(copy(`${BOB}${'33'.repeat(8)}`), copy(`${BOB}${'34'.repeat(8)}`))
-  assert.equal(A.getBackend(doc).getAll('_root', 'tasks').length, 2, 'the two maps are concurrent')
+  assert.equal(A.getBackend(doc).getAll('_root', 'threads').length, 2, 'the two maps are concurrent')
   const snapshot = new Workspace({ handle: { doc: () => doc }, replicaId: 'replica-test', workspaceId: plain(doc.workspaceId) }).snapshot()
-  assert.deepEqual(Object.keys(snapshot.tasks).sort(), Object.keys(doc.tasks).sort())
+  assert.deepEqual(Object.keys(snapshot.tasks).sort(), Object.keys(doc.threads).filter(id => id.startsWith('task-')).sort())
   assert.ok(Object.hasOwn(snapshot.tasks, taskId), 'the tasks were read as empty')
-  assert.ok(snapshot.unreadable.some(item => item.kind === 'root' && item.id === 'tasks' && item.concurrent === true && /2 values written concurrently/.test(item.reason)),
+  assert.ok(snapshot.unreadable.some(item => item.kind === 'root' && item.id === 'threads' && item.concurrent === true && /2 values written concurrently/.test(item.reason)),
     'the concurrent values are not listed as such')
 })

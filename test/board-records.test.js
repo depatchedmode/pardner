@@ -20,9 +20,9 @@ import { eventually, withHub } from '../support/signed-hub.js'
 /** The kind of each field of each stored record, as the views read it: an independent statement of lib/workspace-schema.js SHAPES. */
 const RECORDS = {
   actor: { map: 'actors', fields: { id: 'key', handle: 'text', kind: 'text', displayName: 'text' } },
-  task: { map: 'tasks', fields: { id: 'text', actorId: 'text', created_at: 'text', branch: 'branch' } },
-  goal: { map: 'goals', fields: { id: 'text', actorId: 'text', created_at: 'text' } },
-  vein: { map: 'veins', fields: { id: 'text', actorId: 'text', created_at: 'text' } },
+  task: { map: 'threads', fields: { id: 'text', actorId: 'text', created_at: 'text', branch: 'branch' } },
+  goal: { map: 'threads', fields: { id: 'text', actorId: 'text', created_at: 'text' } },
+  vein: { map: 'threads', fields: { id: 'text', actorId: 'text', created_at: 'text' } },
   comment: { map: 'comments', fields: { id: 'key', taskId: 'text', actorId: 'text', created_at: 'text', assignedTo: 'text' } },
   mention: { map: 'mentions', fields: { id: 'key', idempotency_key: 'text', taskId: 'text', commentId: 'text', toActorId: 'text', fromActorId: 'text', operationId: 'text', timestamp: 'text', commentDigest: 'text' } },
   operation: { map: 'operations', fields: { operationId: 'key', requestId: 'text', type: 'text', actorId: 'text', replicaId: 'text', timestamp: 'text', fingerprint: 'text', payload: 'map', taskId: 'text', recordIds: 'texts', changes: 'changes', result: 'map' } },
@@ -31,9 +31,9 @@ const RECORDS = {
 /** Each revision (one value of a record's field) and what it holds besides its value. */
 const REVISION = { operationId: 'key', actorId: 'text', replicaId: 'text', timestamp: 'text', branchBaseIds: 'texts' }
 const REVISIONS = {
-  task: { map: 'taskFields', values: { title: 'text', description: 'text', outcome: 'outcome', priority: 'text', assignee: 'textOrNull', tags: 'texts', order: 'number', type: 'text' } },
-  goal: { map: 'goalFields', values: { title: 'text', description: 'text', outcome: 'outcome' } },
-  vein: { map: 'veinFields', values: { title: 'text', description: 'text', outcome: 'outcome', goalId: 'text' } },
+  task: { map: 'threadFields', values: { title: 'text', description: 'text', outcome: 'outcome', priority: 'text', assignee: 'textOrNull', tags: 'texts', order: 'number', type: 'text' } },
+  goal: { map: 'threadFields', values: { title: 'text', description: 'text', outcome: 'outcome' } },
+  vein: { map: 'threadFields', values: { title: 'text', description: 'text', outcome: 'outcome', goalId: 'text' } },
   comment: { map: 'commentBodies', values: { text: 'text' }, also: { mentionedActorIds: 'texts' } },
   link: { map: 'veinLinks', values: { value: 'boolean' } },
 }
@@ -163,7 +163,8 @@ const shownIn = { actor: 'actors', task: 'tasks', goal: 'goals', vein: 'veins', 
 it('the table of field kinds covers every field each record on the board holds', () => {
   const { doc, ids } = populated()
   for (const [kind, { map, fields }] of Object.entries(RECORDS)) {
-    for (const [id, record] of Object.entries(plain(doc[map]))) {
+    // Threads of every kind share one map; each is a thread of the kind its ID prefix names.
+    for (const [id, record] of Object.entries(plain(doc[map])).filter(([id]) => map !== 'threads' || id.startsWith(`${kind}-`))) {
       for (const field of Object.keys(record)) assert.ok(Object.hasOwn(fields, field), `${kind} ${id} holds ${field}, which the table does not name`)
     }
   }
@@ -245,7 +246,7 @@ it('every revision of a field, a comment’s text and a vein link holding a valu
 
 it('a null Actor and a task whose tags are a number are named as unreadable, and the task still reads with no tags', () => {
   const start = populated()
-  const doc = write(start.doc, draft => { draft.actors.bad = null; draft.taskFields[`${start.taskId}:tags`].value = 7 })
+  const doc = write(start.doc, draft => { draft.actors.bad = null; draft.threadFields[`${start.taskId}:tags`].value = 7 })
   const workspace = workspaceOf(doc)
   const snapshot = workspace.snapshot()
   assert.ok(!Object.hasOwn(snapshot.actors, 'bad'))
@@ -300,19 +301,19 @@ it('a board holding records of the wrong kind leaves the hub, Activity, its Acto
         change: doc => {
           doc.actors.bad = null
           doc.actors.alice.handle = 7
-          doc.taskFields[`${taskId}:tags`].value = 7
-          doc.taskFields[`${taskId}:title`].value = storageValue(['x'])
-          doc.taskFields[`${taskId}:priority`].timestamp = 9
-          doc.tasks[branchId].branch = 7
-          doc.goalFields[`${goalId}:outcome`].value = storageValue({ x: 1 })
-          doc.veinFields[`${veinId}:goalId`].value = 7
+          doc.threadFields[`${taskId}:tags`].value = 7
+          doc.threadFields[`${taskId}:title`].value = storageValue(['x'])
+          doc.threadFields[`${taskId}:priority`].timestamp = 9
+          doc.threads[branchId].branch = 7
+          doc.threadFields[`${goalId}:outcome`].value = storageValue({ x: 1 })
+          doc.threadFields[`${veinId}:goalId`].value = 7
           doc.commentBodies[commentId].mentionedActorIds = storageValue([7])
           // An author that is a list whose element cannot be turned into text: nothing may call its toString.
           doc.comments[commentId].actorId = storageValue([{ toString: 7, valueOf: 7 }])
           doc.operations[operationKey('task.link-commit')].payload.commit = 7
           doc.operations[operationKey('comment.add')].recordIds = storageValue(['x', 7])
           doc.operations[operationKey('goal.create')].changes = storageValue([{ field: 7 }])
-          doc.tasks['task-bad'] = 7
+          doc.threads['task-bad'] = 7
           doc.mentions['mention-bad'] = storageValue('x')
           doc.readReceipts['receipt-bad'] = storageValue([])
         },
@@ -322,7 +323,7 @@ it('a board holding records of the wrong kind leaves the hub, Activity, its Acto
       {
         change: doc => {
           doc.comments[commentId] = null
-          doc.goals[goalId] = 7
+          doc.threads[goalId] = 7
           doc.veinLinks[`${taskId}:${veinId}`] = storageValue('x')
           doc.operations[operationKey('task.create')] = storageValue(['x'])
         },

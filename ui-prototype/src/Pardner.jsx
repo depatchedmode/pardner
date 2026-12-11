@@ -131,7 +131,7 @@ function useRefusedOutcome(request, error, target, actor, version) {
         if (stale) return
         setRead(current => ({
           error, record: context[kind], revisions: context.revisions, activity: context.revisionActivity ?? null,
-          register: `${kind}Fields`, settled: current?.error === error ? current.settled : null,
+          register: 'threadFields', settled: current?.error === error ? current.settled : null,
         }))
       })
       .catch(() => { /* Keep the last reading; without one the notice says only that the outcome changed. */ })
@@ -1164,7 +1164,7 @@ function Goals({ goals, veins, openTodos, showVein, actor, actors, attribution =
       kind={kind} record={record} actors={actors} goals={goals} labels={LABELS} labelActor={labelActor}
       submit={submit} disabled={!actor || disabled} onDone={keptRecord}
       authorship={(field, operationIds, authors) => authorshipNote(attribution,
-        operationIds.some(id => alternativeChangedBySomeoneElse(attribution, `${kind}Fields`, `${record.id}:${field}`, id)), authors)}
+        operationIds.some(id => alternativeChangedBySomeoneElse(attribution, 'threadFields', `${record.id}:${field}`, id)), authors)}
     />
   )
   // The notice sits by its record: under a goal's heading, or in the first row that lists a vein.
@@ -1807,7 +1807,7 @@ function TaskDetail({
             <div key={choice.operationId}>
               <strong>{labelActor(actors[choice.actorId])}</strong>
               <AuthorshipNote attribution={lookups.attribution} author={labelActor(actors[choice.actorId])}
-                changed={alternativeChangedBySomeoneElse(lookups.attribution, 'taskFields', `${taskId}:${field}`, choice.operationId)} />
+                changed={alternativeChangedBySomeoneElse(lookups.attribution, 'threadFields', `${taskId}:${field}`, choice.operationId)} />
               <p>
                 {field === 'outcome' ? LABELS[choice.value] ?? 'No outcome'
                   : typeof choice.value === 'string' ? choice.value : JSON.stringify(choice.value)}
