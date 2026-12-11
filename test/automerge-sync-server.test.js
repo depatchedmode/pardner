@@ -312,26 +312,28 @@ it('binds standalone operations and delivery leases to Actor credentials', async
     const operation = (token, actorId, operationId, type, payload) =>
       post(token, '/automerge/operations', { actorId, operationId, type, payload })
 
-    const sharedBootstrap = await operation(TEST_TOKEN, 'alice', 'shared-register', 'actor.register',
-      { id: 'alice', handle: 'alice', kind: 'human' })
-    assert.equal(sharedBootstrap.response.status, 403)
-    assert.equal(sharedBootstrap.value.code, 'FORBIDDEN')
-
-    const aliceToken = server.actorToken('alice')
-    const bootstrap = await operation(aliceToken, 'alice', 'register-alice', 'actor.register',
+    const bootstrap = await operation(TEST_TOKEN, 'alice', 'register-alice', 'actor.register',
       { id: 'alice', handle: 'alice', kind: 'human' })
     assert.equal(bootstrap.response.status, 200)
-    assert.equal(bootstrap.value.actorCredential.token, aliceToken)
+    const aliceToken = bootstrap.value.actorCredential.token
+    assert.equal(aliceToken, server.actorToken('alice'))
     const [prefix, encoded, signature] = aliceToken.split('.')
     const noncanonical = await operation(`${prefix}.${encoded}=.${signature}`, 'alice', 'encoded-task', 'task.create', { title: 'Encoded token' })
     assert.equal(noncanonical.response.status, 401)
     assert.equal(noncanonical.value.code, 'AUTH_REQUIRED')
 
-    const registered = await operation(aliceToken, 'alice', 'register-builder', 'actor.register',
+    const registered = await operation(TEST_TOKEN, 'alice', 'register-builder', 'actor.register',
       { id: 'builder', handle: 'builder', kind: 'agent' })
     assert.equal(registered.response.status, 200)
     const builderToken = registered.value.actorCredential.token
     assert.notEqual(builderToken, aliceToken)
+    // An Actor credential cannot mint another identity, such as a human to accept its own work.
+    for (const [token, author] of [[builderToken, 'builder'], [aliceToken, 'alice']]) {
+      const puppet = await operation(token, author, `puppet-${author}`, 'actor.register', { id: 'puppet', handle: 'puppet', kind: 'human' })
+      assert.equal(puppet.response.status, 403)
+      assert.equal(puppet.value.code, 'FORBIDDEN')
+      assert.equal(puppet.value.actorCredential, undefined)
+    }
 
     const own = await operation(aliceToken, 'alice', 'alice-task', 'task.create', { title: 'Authenticated author' })
     assert.equal(own.response.status, 200)
@@ -356,6 +358,11 @@ it('binds standalone operations and delivery leases to Actor credentials', async
     const serviceSpoof = await operation(TEST_TOKEN, 'alice', 'service-task', 'task.create', { title: 'Shared token' })
     assert.equal(serviceSpoof.response.status, 403)
     assert.equal(serviceSpoof.value.code, 'FORBIDDEN')
+    const serviceUnknown = await operation(TEST_TOKEN, 'nobody', 'service-unknown', 'task.create', { title: 'Shared token' })
+    assert.equal(serviceUnknown.response.status, 400)
+    assert.equal(serviceUnknown.value.code, 'UNKNOWN_ACTOR')
+    const actors = await fetch(httpUrl(server, '/automerge/doc'), { headers: { Authorization: `Bearer ${TEST_TOKEN}` } })
+    assert.deepEqual(Object.keys((await actors.json()).doc.actors).sort(), ['alice', 'builder'])
     const actorAdministration = await fetch(httpUrl(server, '/automerge/membership'),
       { headers: { Authorization: `Bearer ${aliceToken}` } })
     assert.equal(actorAdministration.status, 403)

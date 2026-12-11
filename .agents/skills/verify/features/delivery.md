@@ -28,7 +28,7 @@ It also checks that standalone registration creates distinct 0600 Actor credenti
 and that each Actor's ordinary operations and delivery calls continue through its
 own credential. `test/automerge-sync-server.test.js` directly asserts that an Actor
 credential cannot name another Actor for operations, pending delivery reads, claims,
-acknowledgements, releases, or service administration, while its own operation and
+acknowledgements, releases, service administration, or registering Actors, while its own operation and
 empty-queue claim succeed.
 The component worker test kills deterministic workers before acknowledgement and
 after a saved effect, then inspects their durable SQLite inbox/effect counts and

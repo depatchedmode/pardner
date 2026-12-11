@@ -459,6 +459,11 @@ class AutomergeSyncServer {
       }
       return req.principal.actorId
     }
+    // The service credential acts as no Actor. Naming one it cannot use still reports an Actor that does not exist.
+    if (typeof claimed === 'string' && claimed
+      && !this.store.workspace.actors().some(actor => actor.id === claimed || actor.handle === claimed.toLowerCase())) {
+      throw Object.assign(new Error(`Unknown Actor: ${claimed}`), { code: 'UNKNOWN_ACTOR' })
+    }
     throw Object.assign(new Error('Use an Actor credential for this request'), { code: 'FORBIDDEN' })
   }
 
@@ -908,7 +913,11 @@ class AutomergeSyncServer {
     this.app.post(AUTOMERGE_PATHS.operations, async (req, res) => {
       try {
         const request = { ...(req.body ?? {}) }
-        request.actorId = this.requestActor(req, request.actorId)
+        // Registering an Actor issues its credential, so only the local service credential, held by whoever has the
+        // service's data directory, may do it; the registrar it names is recorded as the author.
+        if (this.actorCredentials && request.type === 'actor.register') {
+          if (req.principal?.kind !== 'service') throw Object.assign(new Error('Register Actors with the local service credential'), { code: 'FORBIDDEN' })
+        } else request.actorId = this.requestActor(req, request.actorId)
         const receipt = await this.store.execute(request)
         const actorCredential = this.actorCredentials && request.type === 'actor.register'
           ? { actorId: receipt.result.actorId, workspaceId: this.store.manifest.workspaceId, token: this.actorToken(receipt.result.actorId) }
