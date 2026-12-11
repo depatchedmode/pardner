@@ -415,7 +415,7 @@ it('retains the published cut and warnings when a replacement cut fails to write
       assert.equal(cold.attribution.summary.review, null)
       assert.equal(cold.attribution.comments, undefined)
       assert.equal(rootWriters(cold), null)
-      assert.equal(cold.unreadable.find(item => item.id === 'goals').authorshipStatus, 'unknown')
+      assert.equal(cold.unreadable.find(item => item.id === 'branchBases').authorshipStatus, 'unknown')
     } finally { index.write = write }
     await ready(runtime)
     const fresh = runtime.getDoc({ paged: true })
