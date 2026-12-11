@@ -156,7 +156,8 @@ it('closing terminates a real child that ignores graceful cancellation before cl
 it('cancellation drains independent-stdio descendants even after their parent exits', { skip: process.platform === 'win32' }, async t => {
   const coordinator = await fixture(t)
   const marker = join(coordinator.root, 'descendant-ready')
-  const descendant = 'process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(process.argv[1], JSON.stringify({ pid: process.pid, parent: process.ppid })); setInterval(() => {}, 1000)'
+  // Written to a temporary name and renamed, so the test never reads the marker created but still empty.
+  const descendant = 'process.on("SIGTERM", () => {}); const fs = require("node:fs"); fs.writeFileSync(`${process.argv[1]}.tmp`, JSON.stringify({ pid: process.pid, parent: process.ppid })); fs.renameSync(`${process.argv[1]}.tmp`, process.argv[1]); setInterval(() => {}, 1000)'
   const script = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}, process.argv[1]], { stdio: 'ignore' }); setInterval(() => {}, 1000)`
   let pids, watchdog, forcedCleanup = false
   const stopFixtures = () => {
