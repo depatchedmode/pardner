@@ -151,6 +151,29 @@ it('a hub that learns from a member’s checkpoint that it is behind keeps waiti
   }
 })
 
+it('a copy that reuses the original record store’s inode is still a restore, and a state file without a creation time is not', { timeout: 60000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-restore-'))
+  try {
+    const { project, live } = await backedUp(root)
+    const { ino, birthtimeNs } = await fs.stat(join(live, 'records.sqlite'), { bigint: true })
+    if (!birthtimeNs) return t.skip('this filesystem records no creation time')
+    const statePath = join(live, 'hub-state.json')
+    const state = JSON.parse(await readFile(statePath, 'utf8'))
+    assert.equal(state.file, `${ino}:${birthtimeNs}`)
+    // A hub-state file saved before creation times were kept names the inode alone: the same file, and the next save adds it.
+    await writeFile(statePath, JSON.stringify({ ...state, file: String(ino) }))
+    assert.equal((await restart(project, live)).status.waiting, false)
+    assert.equal(JSON.parse(await readFile(statePath, 'utf8')).file, `${ino}:${birthtimeNs}`)
+    // ext4 often gives a copy its deleted original's inode; only the creation time then shows the files were replaced.
+    await writeFile(statePath, JSON.stringify({ ...state, file: `${ino}:${birthtimeNs - 1n}` }))
+    const { status } = await restart(project, live)
+    assert.equal(status.waiting, true)
+    assert.equal(status.reason, 'restored')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('a process kill at any step of the waiting sequence leaves the hub waiting, or resumed only once that is saved', { timeout: 120000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-restore-'))
   try {
