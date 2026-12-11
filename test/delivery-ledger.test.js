@@ -78,3 +78,24 @@ it('does not retain empty polls and bounds successful claim request IDs per Acto
     assert.equal(ledger.database.prepare('SELECT count(*) AS count FROM claims').get().count, 1)
   } finally { ledger.close() }
 })
+
+it('caps retained claim request IDs across all Actors until they expire', () => {
+  let now = 1000
+  const ledger = new DeliveryLedger(':memory:', { clock: () => now, actorClaimLimit: 4, totalClaimLimit: 6 })
+  try {
+    const mentions = ['builder', 'reviewer', 'tester'].map(toActorId => ({ ...mention, id: `mention-${toActorId}`, toActorId }))
+    ledger.reconcile(mentions, mentions.map(item => item.id))
+    const churn = (actor, count) => {
+      for (let index = 0; index < count; index++) {
+        const receipt = ledger.claim(actor, `${actor}-${index}`, 100)
+        assert.equal(receipt.claimed, true)
+        ledger.release(actor, receipt.mention.id, receipt.claimToken)
+      }
+    }
+    churn('builder', 4)
+    churn('reviewer', 2)
+    assert.throws(() => ledger.claim('tester', 'tester-0', 100), { code: 'TOO_MANY_REQUESTS' })
+    now += CLAIM_REQUEST_RETENTION_MS + 101
+    assert.equal(ledger.claim('tester', 'tester-0', 100).claimed, true)
+  } finally { ledger.close() }
+})
