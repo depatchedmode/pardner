@@ -46,14 +46,13 @@ it('simultaneous claims allocate one delivery once and replay the winning reques
   })
 })
 
-it('empty claims have a stable replay and a new poll can discover subsequently created work', async () => {
+it('empty claims retain no request record and a later poll can discover subsequently created work', async () => {
   await withWorkspaceServer(async ({ create, operation, api }) => {
-    assert.equal((await claim(api, 'builder', 'empty')).claimed, false)
+    const empty = await claim(api, 'builder', 'empty')
+    assert.equal(empty.claimed, false)
+    assert.equal(empty.replayed, false)
     await mention(create, operation)
-    const replay = await claim(api, 'builder', 'empty')
-    assert.equal(replay.claimed, false)
-    assert.equal(replay.replayed, true)
-    assert.equal((await claim(api)).claimed, true)
+    assert.equal((await claim(api, 'builder', 'empty')).claimed, true)
   })
 })
 
