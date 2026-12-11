@@ -44,3 +44,36 @@ export async function fileHashes(directory) {
   }
   return hashes
 }
+
+/**
+ * DurableRepo's idle-compaction timers, held for the test to fire. With a real timer of a few milliseconds, a test
+ * that checks what happens before it fires races it on a loaded machine. Every timer the code under test schedules
+ * with exactly `delay` ms is recorded instead of started, and clearTimeout drops it; all other timers run as usual.
+ * Pass a `delay` nothing else in the test uses as compactionIdleMs. The mocks are restored when the test ends.
+ */
+export function holdTimers(t, delay) {
+  const held = new Set()
+  let started = 0
+  const { setTimeout: start, clearTimeout: clear } = globalThis
+  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+    if (ms !== delay) return start(callback, ms, ...args)
+    const timer = { run: () => callback(...args), unref() { return this }, ref() { return this }, hasRef: () => false }
+    held.add(timer)
+    started++
+    return timer
+  })
+  t.mock.method(globalThis, 'clearTimeout', timer => { if (!held.delete(timer)) clear(timer) })
+  return {
+    /** Timers started and neither fired nor cleared. */
+    get pending() { return held.size },
+    /** Timers started so far, fired, cleared or pending. */
+    get started() { return started },
+    /** Fires every held timer, as if the delay had passed; returns how many fired. */
+    fire() {
+      const due = [...held]
+      held.clear()
+      for (const timer of due) timer.run()
+      return due.length
+    },
+  }
+}
