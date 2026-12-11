@@ -1128,3 +1128,14 @@ Re-reviewed `Arrive`, `UpgradeArrive`, `StopBegin`, `IdleConnectionEnds`,
 `ReplicaAckCommit` and `StoreCloseComplete`. The model excludes authentication,
 so a refused request is one more early response, which `Respond` already covers.
 No anchor, guard, effect, atomicity note, invariant, witness or mutation changed.
+
+## Shared record field path mapping review (#294)
+
+The mapping records source revision `05003171a5f0139a40f7d333e43483553874fc1d`.
+Task fields now go through the same write path as vein and goal fields. The only
+mapped change is in `lib/workspace.js`: the snapshot lists task, vein and goal IDs
+through the record table (`recordIdsOf`) and keys its collection table by kind.
+That is read-side projection under the existing service lifecycle. It admits no
+request and touches no persistence barrier, acknowledgement or shutdown step.
+Re-reviewed `ReplicaEdit`, `Handle` and `Respond`: no guard, effect, atomicity
+note, anchor, invariant, witness or mutation text changed.
