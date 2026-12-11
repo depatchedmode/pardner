@@ -163,7 +163,8 @@ const shownIn = { actor: 'actors', task: 'tasks', goal: 'goals', vein: 'veins', 
 it('the table of field kinds covers every field each record on the board holds', () => {
   const { doc, ids } = populated()
   for (const [kind, { map, fields }] of Object.entries(RECORDS)) {
-    for (const [id, record] of Object.entries(plain(doc[map]))) {
+    // Threads of every kind share one map; each is a thread of the kind its ID prefix names.
+    for (const [id, record] of Object.entries(plain(doc[map])).filter(([id]) => map !== 'threads' || id.startsWith(`${kind}-`))) {
       for (const field of Object.keys(record)) assert.ok(Object.hasOwn(fields, field), `${kind} ${id} holds ${field}, which the table does not name`)
     }
   }
