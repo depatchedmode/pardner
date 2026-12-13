@@ -108,16 +108,20 @@ independent benchmark limits are unchanged.
 
 Each operation acknowledgement is measured from the caller through the client
 proxy hop (admission check, runtime IPC and the disk barrier). Harness operations
-record `timings.kind = 'client-proxy-ack'`, agent effects `agent-effect-ack`, and
-browser operations are checked against the same bound from request to response;
-the 2.5 second bound is unchanged and now includes the proxy hop. A replica's
-admission check reuses a positive hub answer for 10 seconds (see
+record `timings.kind = 'client-proxy-ack'`, browser operations `browser-ack`
+(from request to parsed response, independently of serialized validation), and
+agent effects `agent-effect-ack`; all three are checked against the unchanged
+2.5 second bound, with each attempt recorded before asserting so a breach keeps
+its operation ID, type, caller kind, side and phase in `failure.json` and the
+printed error. A replica's admission check reads its own local membership record
+store and never waits on the hub (see
 [connectivity boundaries](PARDNER-CLIENT.md#connectivity-and-recovery-boundaries)).
 The cold-restart observation (`offline-start`) runs from the SIGKILLed client's
 exit until the restarted client answers with saved local project state, so it
 includes the project runtime acquiring its storage lease; `orphan-runtime-exit`
 records that the killed client's runtime child exited first. Each report also
-lists the per-kind maxima.
+lists per-kind maxima and summary percentiles (`timingStats`), and a failed seed
+prints its phase and `failure.json` path.
 
 Seeds vary operation ordering/replica use, the killed replica and point in the
 schedule, reconnect ordering and delay, the number of lost hub acknowledgements,

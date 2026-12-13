@@ -14,7 +14,7 @@ import AutomergeSyncServer from '../automerge-sync-server.js'
 import { requestJson } from '../lib/sync-client.js'
 import { admitMembers, advertiseRoutes, hubRuntime, replicaRuntime } from '../support/machines.js'
 import { NetworkGate } from '../support/acceptance/network-gate.js'
-import { ExpectedOperations, hash } from '../support/acceptance/expected-operations.js'
+import { ExpectedOperations, hash, summarizeTimings } from '../support/acceptance/expected-operations.js'
 
 it('blocks hub HTTP and native sockets while the member replica remains writable, and recovers a lost acknowledgement', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-gate-'))
@@ -151,6 +151,42 @@ it('the independent manifest rejects missing effects even when replicas agree', 
   const operationId = `op-${hash([request.operationId, hash({ type: request.type, actorId: request.actorId, payload: request.payload })])}`
   const broken = { tasks: {}, operations: { [operationId]: { ...request, operationId, requestId: 'one', replicaId: 'replica' } }, comments: {} }
   assert.throws(() => expected.verify(broken), /must appear exactly once/)
+})
+
+it('acknowledgement bound checks keep the 2500 ms limit and identify the failing operation and context', () => {
+  const expected = new ExpectedOperations()
+  const ok = { operationId: 'at-limit', actorId: 'alice', type: 'comment.add', payload: { taskId: 'task', text: 'At boundary' } }
+  expected.intend(ok, 'replica-a')
+  expected.acknowledge(ok, { savedLocally: true, replicaId: 'replica-a', result: {} }, 2500, { kind: 'client-proxy-ack', phase: 'fixture', side: 0 })
+  assert.equal(expected.receipts.get('at-limit').elapsedMs, 2500)
+
+  const slow = { operationId: 'over-limit', actorId: 'alice', type: 'task.update', payload: { taskId: 'task', updates: { priority: 'p1' } } }
+  expected.intend(slow, 'replica-b')
+  assert.throws(
+    () => expected.acknowledge(slow, { savedLocally: true, replicaId: 'replica-b', replayed: true, result: {} }, 2500.001,
+      { kind: 'browser-ack', phase: 'lost-response-replay', side: 1 }),
+    /Local acknowledgement took 2500\.001ms \(browser-ack phase=lost-response-replay side=1 op=over-limit type=task\.update replica=replica-b replayed=true\)/,
+  )
+  assert.equal(expected.receipts.has('over-limit'), false)
+
+  const bare = { operationId: 'bare-slow', actorId: 'alice', type: 'comment.add', payload: { taskId: 'task', text: 'No context' } }
+  expected.intend(bare, 'replica-a')
+  assert.throws(
+    () => expected.acknowledge(bare, { savedLocally: true, replicaId: 'replica-a', result: {} }, 2501),
+    /Local acknowledgement took 2501ms \(op=bare-slow type=comment\.add replica=replica-a\)/,
+  )
+})
+
+it('summarizeTimings computes per-kind counts, percentiles and maxima', () => {
+  const timings = [
+    ...Array.from({ length: 20 }, (_, i) => ({ kind: 'client-proxy-ack', elapsed: (20 - i) * 10 })),
+    { kind: 'browser-ack', elapsed: 42 },
+    { kind: 'browser-ack', elapsed: Number.NaN },
+  ]
+  assert.deepEqual(summarizeTimings(timings), {
+    'client-proxy-ack': { count: 20, p50: 100, p95: 190, max: 200 },
+    'browser-ack': { count: 1, p50: 42, p95: 42, max: 42 },
+  })
 })
 
 const A_MACHINE = 'did:key:z6MktwupdmLXVVqTzCw4i46r4uGyosGXRnR3XjN4Zq7oMMsw'
