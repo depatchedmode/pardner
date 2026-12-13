@@ -178,6 +178,16 @@ test('an agent Actor runs coordination commands through the client proxy with --
     const { actors } = await api(`/projects/${project.id}`)
     const handle = actors.find(actor => actor.id === grant.actorId).handle
     const mention = await api(`/projects/${project.id}/api/automerge/operations`, { type: 'comment.add', operationId: 'mention', payload: { taskId, text: `@${handle} please review` } })
+    const brief = await pardner(['brief', taskId, '--json', '--token-file', grantFile])
+    assert.equal(brief.fields.title.actorId, grant.actorId)
+    assert.equal(brief.sources[0].revision, mention.operationId)
+    assert.equal(brief.sources[0].actorId, project.actorId)
+    assert.equal(brief.sources[0].kind, 'directed comment')
+    const { stdout } = await execute(process.execPath, ['bin/pardner.js', 'brief', taskId, '--token-file', grantFile])
+    assert.match(stdout, /Agent task through the proxy/)
+    assert.ok(stdout.includes(`@${handle} please review`))
+    assert.ok(stdout.includes(brief.full))
+    assert.ok(!stdout.includes(grant.token))
     const env = { PARDNER_ACTOR: grant.actorId }
     const reply = await pardner(['comment', taskId, 'Reviewing now', '--token-file', grantFile], env)
     assert.equal(reply.actorId, grant.actorId)

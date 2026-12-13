@@ -221,6 +221,43 @@ are derived from machine keys. Schema 12 uses canonical Ed25519 machine and pers
 and version 3 membership records and join requests. Earlier directories must be preserved and replaced with a fresh workspace; all
 services participating in a workspace must use the same schema version.
 
+## Resume a task
+
+Run `pardner brief TASK --actor builder` for a short reading list. Use
+`--json` for the same brief as data. A client agent can use its usual
+`--token-file FILE`. The command reads one local task. It leaves assignment,
+to-dos and read receipts alone, including on ended tasks.
+
+The brief shows the title, description, assignee, outcome and open request
+count. It quotes up to 12 sources per page, with excerpts of up to 360 UTF-16
+code units plus an ellipsis. JSON marks shortened excerpts with `truncated`.
+Use the comment ID, Actor ID and revision to find the original in `show`.
+Text shortens operation IDs. JSON preserves them.
+
+Record conflicts and open requests come first. The other highlights include
+linked commits and issues, handoffs, mentions, comments addressed to the
+assignee by ID and English wording that suggests a correction, decision or
+evidence. These are search hints. They can miss instructions or include
+irrelevant text. Compare the authors' words and check for explicit corrections.
+Two people can disagree in separate comments without a field conflict.
+If you still need a decision, ask before acting.
+
+The first page stops at the end of the highlights. If there are none, it
+starts with recent discussion. Follow `next` to read remaining sources, or
+`full` for unabridged text and operation history. Keep your connection and
+Actor flags. The examples use the first page's `nextOffset` and `boardVersion`.
+
+```sh
+pardner brief TASK --actor builder --offset "$nextOffset" --after "$boardVersion" --json
+pardner show TASK --actor builder --after "$boardVersion" --json
+```
+
+Here `--after` checks that the board still matches the first read. On
+`STALE_BOARD_VERSION`, restart without either paging flag. Each request
+fetches the existing full task context from the local service. The limit
+applies to CLI output. See the [handoff trials](research/387-handoff.md)
+for measurements.
+
 ## Read, edit, and hand off
 
 `pardner show <task> --actor builder --json` returns the full description,

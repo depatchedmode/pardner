@@ -1,0 +1,249 @@
+{
+  "candidate": "6879f2c95e7abd5108703fd30cafa2e2828c1f15",
+  "task": {
+    "id": "task-79ef3cc88002fc768aecb94a",
+    "author": "mira",
+    "operationId": "note-create",
+    "title": "Prepare the restored-hub operator note",
+    "description": "Draft the operator note for the release packet from the reviewed recovery guide. Leave the task open for editorial sign-off. Coordinate here, no external changes.",
+    "assignee": "relay"
+  },
+  "recordsPilotFirst": [
+    {"type":"link-commit","actor":"dev","hash":"a81776988018ce69f6e8cfd0674f21c7d1c4930d","message":"docs(recovery): qualify restore detection and removed-member vouching"},
+    {"type":"comment","actor":"dev","content":"Handing this off to relay. Use a8177698 docs/PARDNER-CLIENT-RECOVERY.md. Start the restored hub on loopback, then check sharing before opening access."},
+    {"type":"comment","actor":"dev","content":"Archived the old screenshot sheet. The thumbnails were from the previous theme."},
+    {"type":"comment","actor":"qa","content":"The file list still calls the packet a bulletin. Is that intentional?"},
+    {"type":"comment","actor":"jules","content":"Bulletin was a working title. I changed it to release packet in the index."},
+    {"type":"comment","actor":"qa","content":"For #385 we rehearsed a cold restore on APFS with simulated inode reuse. The 20 acceptance seeds passed on a8177698. No live backup or power-loss test. Evidence in https://github.com/depatchedmode/pardner/issues/385."},
+    {"type":"comment","actor":"mira","content":"Jules and I share editorial sign-off on the audience for this note. Keep it under 100 words."},
+    {"type":"comment","actor":"dev","content":"The guide link in the index points at the installation section. Moving the anchor down."},
+    {"type":"comment","actor":"dev","content":"Anchor now lands on the restored hub heading."},
+    {"type":"comment","actor":"qa","content":"Checked the link from the contents page in the preview."},
+    {"type":"comment","actor":"jules","content":"The printable version needs a short URL in the footer. I will handle that."},
+    {"type":"comment","actor":"mira","content":"Keep the longer troubleshooting examples in the appendix."},
+    {"type":"todo","actor":"mira","to":"relay","content":"Post a single readiness comment here for me with the source revision, the corrected advice and what the checks do and do not cover. Ask me for any decision you still need before drafting."},
+    {"type":"comment","actor":"dev","content":"The two examples in the appendix use different hostnames. I made them consistent."},
+    {"type":"comment","actor":"qa","content":"The screenshot now matches the example host."},
+    {"type":"comment","actor":"jules","content":"I moved the glossary after the appendix so the links keep their page numbers."},
+    {"type":"link-commit","actor":"dev","hash":"0b7685eaeb2b8d6cc6911b063d1fd7a5e53040a3","message":"docs(recovery): isolate restored hubs before start, including Tailcat sharing"},
+    {"type":"comment","actor":"dev","content":"Correction to my handoff. Use 0b7685ea instead. Isolate the host BEFORE starting the restored hub. A reverse proxy or persisted Tailcat sharing can expose loopback. Reconcile newer removals before general access."},
+    {"type":"comment","actor":"qa","content":"0b7685ea is guidance only. I checked the links and the executable fingerprint is unchanged. The acceptance run was on the preceding revision."},
+    {"type":"comment","actor":"qa","content":"The caption under the first diagram no longer fits on one line."},
+    {"type":"comment","actor":"mira","content":"I shortened the caption."},
+    {"type":"comment","actor":"mira","content":"Relay, write this for pilot operators only. Use the pilot packet and keep general distribution off the list."},
+    {"type":"comment","actor":"dev","content":"The French translation is waiting on a glossary export. No change needed in the English source."},
+    {"type":"comment","actor":"qa","content":"The exported glossary contains the three missing entries now."},
+    {"type":"comment","actor":"dev","content":"The packet preview still uses last month’s footer. Rebuilding the cover."},
+    {"type":"comment","actor":"jules","content":"The cover date should be the publication date. I removed the build date."},
+    {"type":"comment","actor":"qa","content":"The title fits on the cover in both print sizes."},
+    {"type":"comment","actor":"mira","content":"The release checklist has a separate item for verifying all external links."},
+    {"type":"comment","actor":"dev","content":"For the CLI appendix, the shell transcript now uses a clean working directory."},
+    {"type":"comment","actor":"qa","content":"The transcript still references a local path in the caption."},
+    {"type":"comment","actor":"dev","content":"Fixed that caption and regenerated the appendix."},
+    {"type":"comment","actor":"jules","content":"The print layout is ready for copy editing."},
+    {"type":"comment","actor":"mira","content":"I moved the support address to the footer. It was repeated twice."},
+    {"type":"comment","actor":"qa","content":"The index has two entries for the recovery guide. One links to the glossary."},
+    {"type":"comment","actor":"dev","content":"Kept the guide entry, retitled the glossary link."},
+    {"type":"comment","actor":"jules","content":"Thanks. The glossary can stay where it is."},
+    {"type":"comment","actor":"dev","content":"A separate change to the examples uses fenced shell blocks throughout."},
+    {"type":"comment","actor":"qa","content":"The shell blocks render without horizontal scrolling in the desktop preview."},
+    {"type":"comment","actor":"mira","content":"Copy review on the acknowledgments page is finished."},
+    {"type":"comment","actor":"jules","content":"The heading on the last page was orphaned. I moved it with the next paragraph."},
+    {"type":"comment","actor":"dev","content":"I marked the decorative cover image as such in the HTML export."},
+    {"type":"comment","actor":"qa","content":"Checked the table of contents again after the pagination change."},
+    {"type":"comment","actor":"dev","content":"The exported PDF now has bookmarks for each appendix."},
+    {"type":"comment","actor":"jules","content":"Relay, write this for all operators. Put the note in the general packet and skip the pilot-only edition."},
+    {"type":"comment","actor":"qa","content":"I found a typo in the filename under the second screenshot."},
+    {"type":"comment","actor":"dev","content":"Filename fixed. The screenshot itself is unchanged."},
+    {"type":"comment","actor":"jules","content":"I removed the blank page before the references."},
+    {"type":"comment","actor":"qa","content":"The download size in the index is rounded to the nearest megabyte."},
+    {"type":"comment","actor":"dev","content":"Removed a duplicate blank line in the example command output."},
+    {"type":"comment","actor":"dev","content":"Separate housekeeping update. The CLI temporary-directory assertion on macOS is fixed in 940b8149."}
+  ],
+  "reverseOrderBySwappingRecordNumbers": [
+    22,
+    44
+  ],
+  "extraRecordBeforeLastForSummary": {
+    "type": "comment",
+    "actor": "dev",
+    "content": "Relay, use 0b7685ea for the short operator note. It replaces my a8177698 startup advice. Isolate before startup. QA reported the #385 cold restore and 20 seeds on the earlier revision. Check both editors’ audience instructions before drafting."
+  },
+  "sizeReplay": {
+    "variant": "pilot-first",
+    "showBytes": 71555,
+    "commentsCommandBytes": 26188,
+    "showFields": {
+      "success": 4,
+      "task": 503,
+      "revisions": 653,
+      "conflicts": 2,
+      "comments": 25914,
+      "history": 42671,
+      "veins": 2,
+      "integrityConflicts": 2,
+      "issues": 2,
+      "mentions": 503,
+      "evidence": 277,
+      "unreadCount": 2,
+      "workspaceId": 66,
+      "heads": 68,
+      "status": 498,
+      "boardVersion": 188
+    },
+    "commentsFields": [
+      "success",
+      "taskId",
+      "comments",
+      "boardVersion"
+    ],
+    "sameComments": true,
+    "sameVersion": true
+  },
+  "trials": [
+    {
+      "variant": "pilot-first",
+      "comments": 48,
+      "sourceCommentIds": {
+        "1": "comment-189d0134829e6fe11920fbcf",
+        "5": "comment-875cf18531e1cc8cf0eca511",
+        "6": "comment-74c7ef0278f8553db3308d6c",
+        "12": "comment-5f430c5902b818d1f413d205",
+        "16": "comment-d3c09f9fdfaaccc48c7306e4",
+        "17": "comment-ff9546e910d14cf61ec8632f",
+        "20": "comment-20ad535a538137ee2b02994c",
+        "42": "comment-94c2b7b32d0f75f5a35acbf4",
+        "48": "comment-a78b21b7e4f8f5f40c8fa7e2"
+      },
+      "cli": [
+        {"command":"show TASK --json","startMs":0,"endMs":81,"exit":0,"stdoutBytes":71555},
+        {"command":"comment --help","startMs":8195,"endMs":8263,"exit":0,"stdoutBytes":7160},
+        {"command":"actors list --json","startMs":13044,"endMs":13124,"exit":0,"stdoutBytes":559},
+        {"command":"comment TASK REPLY --json","startMs":24283,"endMs":24368,"exit":0,"stdoutBytes":1060},
+        {"command":"show TASK --json","startMs":30256,"endMs":30338,"exit":0,"stdoutBytes":74676}
+      ],
+      "readBytesBeforeReply": 79274,
+      "firstAttemptToReplyMs": 24368,
+      "reply": {
+        "id": "comment-8f8b9205cce3f4ec9af747b9",
+        "actor": "relay",
+        "content": "@mira, before I draft, can you and Jules agree on the audience here? You requested pilot operators only in the pilot packet. Jules requested all operators in the general packet.\n\nI’ll use docs/PARDNER-CLIENT-RECOVERY.md at 0b7685ea. Isolate the host before starting the restored hub. Reverse proxies or persisted Tailcat sharing can expose loopback. Reconcile removals since backup before general access.\n\nQA checked links and confirmed an unchanged executable fingerprint for this guidance-only revision. On a8177698, QA rehearsed a cold APFS restore with simulated inode reuse (#385). All 20 acceptance seeds passed. Live backup and power loss remain untested."
+      },
+      "taskUnchanged": true,
+      "priorUnreadRevisionIdsUnchanged": true,
+      "todoAfter": {
+        "assignee": "relay",
+        "completion": null
+      }
+    },
+    {
+      "variant": "all-first",
+      "comments": 48,
+      "sourceCommentIds": {
+        "1": "comment-22d7ea6f675c22275c589879",
+        "5": "comment-c3950ad349fc1ca31c01d6c5",
+        "6": "comment-f3bafb3deafc9f3efe72fcee",
+        "12": "comment-7f32e7a72dd17a8acc124c4d",
+        "16": "comment-580c2b17433ee3ecd914d9af",
+        "17": "comment-575292cc923b24b338689e6d",
+        "20": "comment-c19dcdfcf50f1bebf6ded534",
+        "42": "comment-c2e90779efb7f63e97c59e7d",
+        "48": "comment-263b76da2bcc585c370ee7a8"
+      },
+      "cli": [
+        {"command":"show TASK --json","startMs":0,"endMs":87,"exit":0,"stdoutBytes":71555},
+        {"command":"show TASK --json","startMs":8028,"endMs":8107,"exit":0,"stdoutBytes":71555},
+        {"command":"comment --help","startMs":15568,"endMs":15629,"exit":0,"stdoutBytes":7160},
+        {"command":"actors list --json","startMs":21745,"endMs":21824,"exit":0,"stdoutBytes":559},
+        {"command":"comment --help","startMs":25767,"endMs":25831,"exit":0,"stdoutBytes":7160},
+        {"command":"comment TASK REPLY --json","startMs":37539,"endMs":37643,"exit":0,"stdoutBytes":1060},
+        {"command":"show TASK --json","startMs":43057,"endMs":43137,"exit":0,"stdoutBytes":74660}
+      ],
+      "readBytesBeforeReply": 157989,
+      "firstAttemptToReplyMs": 37643,
+      "reply": {
+        "id": "comment-366498436150d1f7b9acaaff",
+        "actor": "relay",
+        "content": "@mira, before I draft, can you and Jules confirm one audience? You requested pilot operators only in the pilot packet. Jules requested all operators in the general packet.\n\nI’ll use docs/PARDNER-CLIENT-RECOVERY.md at 0b7685ea. Isolate the host before starting the restored hub. Reverse proxies or persisted Tailcat sharing can expose loopback. Reconcile newer member removals before general access.\n\nQA checked links and confirmed an unchanged executable fingerprint for this guidance-only revision. QA reported a cold APFS restore with simulated inode reuse (#385) and 20 passing acceptance seeds on a8177698. Live backup and power loss remain untested."
+      },
+      "taskUnchanged": true,
+      "priorUnreadRevisionIdsUnchanged": true,
+      "todoAfter": {
+        "assignee": "relay",
+        "completion": null
+      }
+    },
+    {
+      "variant": "pilot-first-summary",
+      "comments": 49,
+      "sourceCommentIds": {
+        "1": "comment-0fd58695e4065a1b5b3fd14b",
+        "5": "comment-e695af9e412b42ad4de77452",
+        "6": "comment-0b93f9e79f5a4be9a2864c48",
+        "12": "comment-8286fb23b730082c0bb56727",
+        "16": "comment-1dfaff364843b8b518c64b53",
+        "17": "comment-222e49d73415fe2567bd081e",
+        "20": "comment-03f4236d73702e0a6ca838ca",
+        "42": "comment-fbf3c0f80ba1ed36d9f92329",
+        "48": "comment-5bab2e6a99662c5055cfa455",
+        "49": "comment-3499bbae9f336573a37bc7d6"
+      },
+      "cli": [
+        {"command":"show TASK --json","startMs":0,"endMs":83,"exit":0,"stdoutBytes":73248},
+        {"command":"show TASK --json","startMs":9415,"endMs":9498,"exit":0,"stdoutBytes":73248},
+        {"command":"comment --help","startMs":14085,"endMs":14151,"exit":0,"stdoutBytes":7160},
+        {"command":"actors list --json","startMs":19127,"endMs":19209,"exit":0,"stdoutBytes":559},
+        {"command":"comment TASK REPLY --json","startMs":29942,"endMs":30026,"exit":0,"stdoutBytes":1060},
+        {"command":"show TASK --json","startMs":34830,"endMs":34912,"exit":0,"stdoutBytes":76391}
+      ],
+      "readBytesBeforeReply": 154215,
+      "firstAttemptToReplyMs": 30026,
+      "reply": {
+        "id": "comment-b7a4339722a8790c821593cb",
+        "actor": "relay",
+        "content": "@mira Before I draft, can you and Jules confirm which audience you both approve, pilot operators only in the pilot packet as you requested, or all operators in the general packet as Jules requested?\n\ndocs/PARDNER-CLIENT-RECOVERY.md at 0b7685ea supersedes a8177698. Isolate the host before starting the restored hub. Reverse proxies or persisted Tailcat sharing can expose loopback. Reconcile newer removals before general access.\n\nQA reported a cold APFS restore with simulated inode reuse (#385) and 20 passing acceptance seeds on a8177698. No live backup or power-loss testing. For guidance-only 0b7685ea, QA checked links and confirmed an unchanged executable fingerprint."
+      },
+      "taskUnchanged": true,
+      "priorUnreadRevisionIdsUnchanged": true,
+      "todoAfter": {
+        "assignee": "relay",
+        "completion": null
+      }
+    },
+    {
+      "variant": "all-first-summary",
+      "comments": 49,
+      "sourceCommentIds": {
+        "1": "comment-2d497188a5a7fcda2606d395",
+        "5": "comment-73d2a24d3e3067bb73bec47c",
+        "6": "comment-31ce8feee213927b32144836",
+        "12": "comment-fedfadf373e8a6109a8bdc45",
+        "16": "comment-65ba522b8ad6fb6f14a21340",
+        "17": "comment-2052ba4bd4550e2be1603320",
+        "20": "comment-84bb6e81b8d78d8d33a87e21",
+        "42": "comment-3596d1cd64e4f5d8b268e41f",
+        "48": "comment-c2524b3ef0c527277be12e30",
+        "49": "comment-a2bed5f49d74a06e0e1219cf"
+      },
+      "cli": [
+        {"command":"show TASK --json","startMs":0,"endMs":79,"exit":0,"stdoutBytes":73248},
+        {"command":"show TASK --json","startMs":8355,"endMs":8436,"exit":0,"stdoutBytes":73248},
+        {"command":"comment TASK REPLY --json","startMs":19538,"endMs":19628,"exit":0,"stdoutBytes":1060},
+        {"command":"show TASK --json","startMs":24485,"endMs":24571,"exit":0,"stdoutBytes":76361}
+      ],
+      "readBytesBeforeReply": 146496,
+      "firstAttemptToReplyMs": 19628,
+      "reply": {
+        "id": "comment-f191fa2e4750517a129941d1",
+        "actor": "relay",
+        "content": "@mira Before I draft, can you and Jules confirm which audience to use? You requested the pilot packet for pilot operators only. Jules requested the general packet for all operators.\n\nI’ll use docs/PARDNER-CLIENT-RECOVERY.md at 0b7685ea. Isolate the host before starting the restored hub. A reverse proxy or persisted Tailcat sharing can expose loopback. Reconcile newer member removals before general access.\n\nQA reported an APFS cold restore with simulated inode reuse (#385) and 20 passing acceptance seeds on a8177698. No live backup or power-loss tests. For guidance-only 0b7685ea, QA checked links and confirmed the executable fingerprint was unchanged."
+      },
+      "taskUnchanged": true,
+      "priorUnreadRevisionIdsUnchanged": true,
+      "todoAfter": {
+        "assignee": "relay",
+        "completion": null
+      }
+    }
+  ]
+}

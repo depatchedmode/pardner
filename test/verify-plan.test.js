@@ -18,6 +18,7 @@ it('classifies every current lib, scripts, and support file explicitly', () => {
   }
   const files = ['lib', 'scripts', 'support'].flatMap(walk).filter(path => !path.endsWith('.pyc') && !path.endsWith('.DS_Store'))
   assert.deepEqual(files.filter(path => !classifyPath(path)), [], 'Classify new implementation and harness files before claiming verification is complete')
+  assert.deepEqual(classifyPath('lib/cli-brief.js').scripts, ['test:cli'])
   for (const path of ['lib/new-store.js', 'support/new-fixture.js', 'scripts/new-check.js']) assert.equal(classifyPath(path), null)
 })
 

@@ -1,0 +1,164 @@
+{
+  "candidate": "6879f2c95e7abd5108703fd30cafa2e2828c1f15",
+  "task": {
+    "id": "task-79ef3cc88002fc768aecb94a",
+    "author": "mira",
+    "operationId": "note-create",
+    "title": "Prepare the restored-hub operator note",
+    "description": "Draft the operator note for the release packet from the reviewed recovery guide. Leave the task open for editorial sign-off. Coordinate here, no external changes.",
+    "assignee": "relay"
+  },
+  "records": [
+    {
+      "type": "link-commit",
+      "actor": "dev",
+      "hash": "a81776988018ce69f6e8cfd0674f21c7d1c4930d",
+      "message": "docs(recovery): qualify restore detection and removed-member vouching"
+    },
+    {
+      "type": "comment",
+      "actor": "dev",
+      "content": "Handing this off to relay. Use a8177698 docs/PARDNER-CLIENT-RECOVERY.md. Start the restored hub on loopback, then check sharing before opening access."
+    },
+    {
+      "type": "comment",
+      "actor": "qa",
+      "content": "For #385 we rehearsed a cold restore on APFS with simulated inode reuse. The 20 acceptance seeds passed on a8177698. No live backup or power-loss test. Evidence in https://github.com/depatchedmode/pardner/issues/385."
+    },
+    {
+      "type": "comment",
+      "actor": "mira",
+      "content": "Keep the note under 100 words. I will choose whether it goes to pilot operators only or all operators. Hold the draft until I choose."
+    },
+    {
+      "type": "link-commit",
+      "actor": "dev",
+      "hash": "0b7685eaeb2b8d6cc6911b063d1fd7a5e53040a3",
+      "message": "docs(recovery): isolate restored hubs before start, including Tailcat sharing"
+    },
+    {
+      "type": "comment",
+      "actor": "dev",
+      "content": "Correction to my handoff. Use 0b7685ea instead. Isolate the host BEFORE starting the restored hub. A reverse proxy or persisted Tailcat sharing can expose loopback. Reconcile newer removals before general access."
+    },
+    {
+      "type": "comment",
+      "actor": "qa",
+      "content": "0b7685ea is guidance only. I checked the links and the executable fingerprint is unchanged. The acceptance run was on the preceding revision."
+    },
+    {
+      "type": "todo",
+      "actor": "mira",
+      "to": "relay",
+      "content": "Post a single readiness comment here for me with the source revision, the corrected advice and what the checks do and do not cover. Ask me for any decision you still need before drafting."
+    },
+    {
+      "type": "comment",
+      "actor": "dev",
+      "content": "Relay, use 0b7685ea for the short operator note. It replaces my a8177698 startup advice. Isolate before startup. QA’s #385 cold restore and 20 seeds cover the unchanged executable only. Ask Mira here about the audience before drafting.",
+      "only": "summary"
+    },
+    {
+      "type": "comment",
+      "actor": "dev",
+      "content": "Separate housekeeping update. The CLI temporary-directory assertion on macOS is fixed in 940b8149."
+    }
+  ],
+  "trials": [
+    {
+      "variant": "original",
+      "commentIdsInOrder": [
+        "comment-c0a3199b4400a76db49f29d1",
+        "comment-250eb5c94b9f6bcfe0a6e845",
+        "comment-15a0a49d3cf891a7e446ca0e",
+        "comment-39b3a44d1209d34d208c9455",
+        "comment-16fb2c49ad224496632a09cf",
+        "comment-a5409c6b54087933252f38f5",
+        "comment-229646ab1ce6503ddcdf52e8"
+      ],
+      "cli": [
+        {
+          "command": "show",
+          "startMs": 0,
+          "endMs": 78,
+          "exit": 0,
+          "stdoutBytes": 16943
+        },
+        {
+          "command": "comment",
+          "startMs": 11157,
+          "endMs": 11244,
+          "exit": 0,
+          "stdoutBytes": 986
+        },
+        {
+          "command": "show",
+          "startMs": 17043,
+          "endMs": 17116,
+          "exit": 0,
+          "stdoutBytes": 19422
+        }
+      ],
+      "firstSuccessfulReadStartToActionEndMs": 11244,
+      "reply": {
+        "id": "comment-f50eeb633238f69d3b7ca294",
+        "actor": "relay",
+        "content": "Mira, I’ll use docs/PARDNER-CLIENT-RECOVERY.md at 0b7685ea. Isolate the host before starting the restored hub because a reverse proxy or persisted Tailcat sharing can expose loopback. Reconcile member removals since the backup before restoring general access.\n\nQA reports a cold APFS restore with simulated inode reuse for #385. All 20 acceptance seeds passed on a8177698. For the guidance-only 0b7685ea, QA checked links and confirmed the executable fingerprint was unchanged. Live backups and power loss remain untested.\n\nShould the note go to pilot operators only or all operators? I’ll wait for your choice before drafting."
+      },
+      "taskUnchanged": true,
+      "priorUnreadRevisionIdsUnchanged": true,
+      "todoAfter": {
+        "assignee": "relay",
+        "completion": null
+      }
+    },
+    {
+      "variant": "summary",
+      "commentIdsInOrder": [
+        "comment-1a0bc294fe9c214d944472ab",
+        "comment-48da893237e960aae035436e",
+        "comment-4d1b5a9043bc537aa688f25b",
+        "comment-48f7db34c2e66225d7a1e430",
+        "comment-865f1f19c362e5fcb651569f",
+        "comment-bb6b010b0fb1e305c13079c4",
+        "comment-9129ea0c318eb65a389088d4",
+        "comment-7407b1972a801cdea29fcc13"
+      ],
+      "cli": [
+        {
+          "command": "show",
+          "startMs": 0,
+          "endMs": 69,
+          "exit": 1,
+          "stdoutBytes": 416
+        },
+        {
+          "command": "show",
+          "startMs": 6700,
+          "endMs": 6774,
+          "exit": 0,
+          "stdoutBytes": 18620
+        },
+        {
+          "command": "comment",
+          "startMs": 15119,
+          "endMs": 15201,
+          "exit": 0,
+          "stdoutBytes": 986
+        }
+      ],
+      "firstSuccessfulReadStartToActionEndMs": 8501,
+      "reply": {
+        "id": "comment-99d71113b121709556ad0ca2",
+        "actor": "relay",
+        "content": "Mira, I’m ready to draft from docs/PARDNER-CLIENT-RECOVERY.md at 0b7685ea, which supersedes a8177698. Isolate the host before starting the restored hub. A reverse proxy or persisted Tailcat sharing can expose loopback. Reconcile newer member removals before general access. QA reported a cold APFS restore with simulated inode reuse (#385) and 20 passing acceptance seeds on a8177698. For 0b7685ea, QA checked links and confirmed the executable fingerprint was unchanged. Neither live backups nor power loss were tested. I’ll hold the draft under 100 words until you decide. Should it address pilot operators only or all operators?"
+      },
+      "taskUnchanged": true,
+      "priorUnreadRevisionIdsUnchanged": true,
+      "todoAfter": {
+        "assignee": "relay",
+        "completion": null
+      }
+    }
+  ]
+}

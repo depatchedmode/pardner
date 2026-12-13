@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cli, startCliService } from '../support/cli-resources.js'
+import { taskBrief } from '../lib/cli-brief.js'
 import { SCHEMA_VERSION } from '../lib/workspace-schema.js'
 
 it('finds and completes an assigned review to-do in the same task through the public CLI', { timeout: 60000 }, async () => {
@@ -143,4 +144,109 @@ it('refuses standalone data from before Actor credentials and data whose credent
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+it('pages a read-only brief at a single version, keeping an ended task’s requests and source links', { timeout: 60000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-brief-'))
+  const service = await startCliService(directory)
+  const run = async (...args) => {
+    const out = await cli(directory, [...args, '--actor', 'editor'])
+    assert.equal(out.code, 0, out.stdout + out.stderr)
+    return out.result
+  }
+  try {
+    await run('actors', 'register', 'editor', '--handle', 'editor', '--kind', 'human')
+    await run('actors', 'register', 'writer', '--handle', 'writer', '--kind', 'agent')
+    const { taskId } = (await run('task', 'create', '--title', 'Operator note', '--description', '📦'.repeat(2000))).result
+    const initial = await run('brief', taskId)
+    assert.equal(initial.fields.description.truncated, true)
+    assert.ok(initial.fields.description.value.length <= 361)
+    assert.ok(initial.warnings.some(w => w.includes('No task assignee')))
+    const handoff = await run('handoff', taskId, '--to', 'writer', '--message', 'Start at the old draft.',
+      '--revisions', JSON.stringify({ assignee: [initial.fields.assignee.revision] }))
+    const todo = await run('todo', 'add', taskId, '--to', 'writer', '--message', 'Ask before sending')
+    await run('issue', 'link', taskId, 'depatchedmode/pardner#387')
+    const linked = await run('link-commit', taskId, '--commit', JSON.stringify({ hash: 'abcdef123', message: 'Change the draft' }))
+    await run('comment', taskId, 'Correction to the draft. Use abcdef123.')
+    for (let i = 0; i < 14; i++) await run('comment', taskId, 'Other discussion ' + i)
+    await run('update', taskId, '--outcome', 'completed', '--revisions', JSON.stringify({ outcome: [initial.fields.outcome.revision] }))
+    const before = await run('show', taskId)
+    const brief = await run('brief', taskId)
+    assert.equal(brief.state, 'ended')
+    assert.equal(brief.openRequests, 1)
+    assert.equal(brief.boardVersion, before.boardVersion)
+    assert.equal(brief.fields.assignee.value, 'writer')
+    assert.equal(brief.fields.assignee.actorId, 'editor')
+    assert.equal(brief.sources[0].commentId, todo.result.commentId)
+    assert.equal(brief.sources[0].assignee, 'writer')
+    assert.ok(brief.sources.some(s => s.kind === 'handoff' && s.revision === handoff.operationId))
+    assert.ok(brief.sources.some(s => s.kind === 'possible correction' && s.text.includes('abcdef123')))
+    assert.ok(brief.sources.some(s => s.hash === 'abcdef123' && s.revision === linked.operationId))
+    assert.ok(brief.sources.some(s => s.text === 'https://github.com/depatchedmode/pardner/issues/387'))
+    assert.ok(!JSON.stringify(brief).includes('Other discussion'))
+    assert.ok(!Object.hasOwn(brief, 'history'))
+    const all = [...brief.sources]
+    for (let offset = brief.nextOffset; offset !== null;) {
+      const page = await run('brief', taskId, '--offset', String(offset), '--after', brief.boardVersion)
+      assert.ok(page.sources.length > 0 && page.sources.length <= 12)
+      all.push(...page.sources)
+      offset = page.nextOffset
+    }
+    assert.deepEqual(all.filter(s => s.commentId).map(s => s.commentId).sort(), before.comments.map(c => c.id).sort())
+    assert.deepEqual((await run('show', taskId, '--after', brief.boardVersion)).comments, before.comments)
+    const invalid = async (...args) => (await cli(directory, [...args, '--actor', 'editor'])).result.error.code
+    assert.equal(await invalid('brief', taskId, '--offset', '1'), 'INVALID_ARGUMENT')
+    assert.equal(await invalid('brief', taskId, '--offset', '-1', '--after', brief.boardVersion), 'INVALID_ARGUMENT')
+    await run('comment', taskId, 'New direction')
+    for (const command of ['show', 'brief']) assert.equal(await invalid(command, taskId, '--after', brief.boardVersion), 'STALE_BOARD_VERSION')
+  } finally {
+    await service.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('keeps the correction, reported limits and both editors’ directions in the first brief in either order', async () => {
+  const fixture = JSON.parse(await readFile(new URL('../docs/evidence/387-long-handoff.json', import.meta.url), 'utf8'))
+  for (const reversed of [false, true]) {
+    const records = fixture.recordsPilotFirst.slice()
+    const [a, b] = fixture.reverseOrderBySwappingRecordNumbers.map(n => n - 1)
+    if (reversed) [records[a], records[b]] = [records[b], records[a]]
+    const history = records.map((r, i) => ({ type: r.type === 'link-commit' ? 'task.link-commit' : 'comment.add',
+      actorId: r.actor, operationId: 'revision-' + i, timestamp: new Date(i * 1000).toISOString(), payload: { commit: r } }))
+    const comments = records.flatMap((r, i) => r.type === 'link-commit' ? [] : [{
+      id: 'comment-' + i, revisionId: history[i].operationId, actorId: r.actor, content: r.content, conflicts: [],
+      ...(r.to ? { todo: { assignee: r.to, completion: null } } : {}),
+    }])
+    const context = { task: fixture.task, history, comments, boardVersion: 'version',
+      revisions: { title: [], description: [], assignee: [], outcome: [] },
+      evidence: records.filter(r => r.hash), conflicts: {}, integrityConflicts: [], issues: [], mentions: [] }
+    const brief = taskBrief(context, {})
+    assert.ok(brief.warnings.some(w => w.includes('Multiple Actors')))
+    assert.equal(brief.sources[0].kind, 'open request')
+    for (const [actor, phrase] of [['mira', 'pilot operators only'], ['jules', 'all operators'], ['mira', 'sign-off'],
+      ['dev', 'Use 0b7685ea instead'], ['qa', 'No live backup'], ['qa', 'unchanged']]) {
+      assert.ok(brief.sources.some(s => s.actorId === actor && s.text.includes(phrase)), phrase)
+    }
+    assert.equal(brief.sources.filter(s => s.hash).length, 2)
+    assert.ok(!brief.listing.includes('housekeeping'))
+    assert.ok(brief.next.includes('--after version'))
+    assert.equal(brief.total, records.length)
+  }
+})
+
+it('shows all competing authors without presenting a selected field or comment as settled', () => {
+  const alternatives = ['alice', 'bob'].map(actorId => ({ actorId, operationId: 'edit-' + actorId, value: 'Choice by ' + actorId }))
+  const context = {
+    task: { id: 'task-1', title: 'Choice by alice', description: 'Draft', state: 'open' }, boardVersion: 'version',
+    revisions: { title: ['edit-alice', 'edit-bob'], description: [], assignee: [], outcome: [] },
+    conflicts: { title: alternatives }, comments: [{ id: 'comment-1', conflicts: alternatives }],
+    integrityConflicts: [{ requestId: 'retry', variants: alternatives.map(a => ({ ...a, type: 'task.update' })) }],
+    history: [], evidence: [], issues: [], mentions: [],
+  }
+  const brief = taskBrief(context, {})
+  assert.deepEqual(brief.fields.title, { alternatives: 2 })
+  for (const kind of ['field conflict', 'comment conflict', 'operation conflict']) {
+    assert.deepEqual(brief.sources.filter(s => s.kind === kind).map(s => s.actorId), ['alice', 'bob'])
+  }
+  assert.match(brief.listing, /Unresolved record conflicts/)
 })

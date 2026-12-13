@@ -21,6 +21,14 @@ Use `todo add`, `todos`, and `todo complete` to assign, find and finish a review
 in the original discussion. Check one item and one mention after a retry. The
 named Actor completes it, and Activity identifies the operation and signer.
 
+Use `brief TASK` and `brief TASK --json` to resume from attributed excerpts.
+Check an ended task with an open request, a correction and two directions
+in either order. Follow the next page at the original board version, then
+edit and verify the old page refuses with `STALE_BOARD_VERSION`. Compare
+`show` before and after reading for unchanged revisions and unread receipts.
+The CLI workflow tests cover paging, conflict alternatives and the long
+handoff fixture. The client CLI test checks both formats with an agent grant.
+
 ## Driving it with CLI and Playwright
 
 `npm run verify:smoke` launches a disposable real service, checks readiness with

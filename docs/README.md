@@ -2,6 +2,7 @@
 
 - [Product vision: Let Pardner hold the work](../PRODUCT.md#product-vision)
 - [CLI and Actor workflows](PARDNER-CLI.md)
+- [What a replacement Actor could recover from a task (#387)](research/387-handoff.md)
 - [Board storage and first-download decision (#283)](research/283-storage-decision.md)
 - [Resumable first-download design (#306)](PARDNER-FIRST-DOWNLOAD.md)
 - [Thread model: decided, not implemented](PARDNER-THREAD-MODEL.md)

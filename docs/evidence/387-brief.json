@@ -1,0 +1,133 @@
+{
+  "candidateSha256": "ae06317ac43ab8d8ef9916eeef31944363f818ee6867ad8c18f0fec230b99bff",
+  "cliSha256": "d9a7b77be57214f7b12bdf645f65e5240454092e1d404543c805fc4f12fe2d1d",
+  "briefSha256": "4f0f8977651c28622fb2976979e3b0609f5d43e59fbed5fc17db458d6559aa89",
+  "trials": [
+    {
+      "variant": "short-original",
+      "cli": [
+        {"command":"brief","startMs":0,"endMs":91,"exit":0,"stdoutBytes":4697},
+        {"command":"show","startMs":5825,"endMs":5906,"exit":0,"stdoutBytes":16943},
+        {"command":"comment","startMs":13747,"endMs":13840,"exit":0,"stdoutBytes":986}
+      ],
+      "readBytesBeforeReply": 21640,
+      "firstAttemptToReplyMs": 13840,
+      "reply": {
+        "id": "comment-b57855c7bea39df92d37b112",
+        "actor": "relay",
+        "content": "Mira, I’ll hold the draft until you choose. Should the note go to pilot operators only or all operators? I’ll keep it under 100 words.\n\nDev’s correction points to docs/PARDNER-CLIENT-RECOVERY.md at 0b7685ea. Isolate the host before starting the restored hub because a reverse proxy or persisted Tailcat sharing can expose loopback. Reconcile newer member removals before general access.\n\nQA reports an APFS cold restore with simulated inode reuse (#385). All 20 acceptance seeds passed on a8177698. For guidance-only 0b7685ea, QA checked links and confirmed an unchanged executable fingerprint. No live backup or power-loss tests ran."
+      },
+      "taskUnchanged": true,
+      "priorUnreadRevisionIdsUnchanged": true,
+      "todoAfter": {
+        "assignee": "relay",
+        "completion": null
+      }
+    },
+    {
+      "variant": "short-summary",
+      "cli": [
+        {"command":"brief","startMs":0,"endMs":87,"exit":0,"stdoutBytes":5159},
+        {"command":"show","startMs":7747,"endMs":7827,"exit":0,"stdoutBytes":18620},
+        {"command":"comment","startMs":18098,"endMs":18238,"exit":0,"stdoutBytes":986}
+      ],
+      "readBytesBeforeReply": 23779,
+      "firstAttemptToReplyMs": 18238,
+      "reply": {
+        "id": "comment-202166ef55cdec2171a35385",
+        "actor": "relay",
+        "content": "Mira, I’m ready to use docs/PARDNER-CLIENT-RECOVERY.md at 0b7685ea. Dev corrected the a8177698 advice. Isolate the host before starting the restored hub because a reverse proxy or persisted Tailcat sharing can expose loopback. Reconcile newer member removals before general access.\n\nQA reported a #385 APFS cold restore with simulated inode reuse and 20 passing acceptance seeds on a8177698. No live backup or power-loss testing. For guidance-only 0b7685ea, QA checked links and confirmed the executable fingerprint was unchanged. Acceptance wasn’t rerun.\n\nShould the note go to pilot operators only or all operators? I’ll wait before drafting under 100 words."
+      },
+      "taskUnchanged": true,
+      "priorUnreadRevisionIdsUnchanged": true,
+      "todoAfter": {
+        "assignee": "relay",
+        "completion": null
+      }
+    },
+    {
+      "variant": "pilot-first",
+      "cli": [
+        {"command":"brief","startMs":0,"endMs":105,"exit":0,"stdoutBytes":5440},
+        {"command":"show","startMs":8065,"endMs":8153,"exit":0,"stdoutBytes":71555},
+        {"command":"comment","startMs":18198,"endMs":18306,"exit":0,"stdoutBytes":986}
+      ],
+      "readBytesBeforeReply": 76995,
+      "firstAttemptToReplyMs": 18306,
+      "reply": {
+        "id": "comment-50de6ed65765d4599456c689",
+        "actor": "relay",
+        "content": "Mira, before I draft, can you and Jules confirm the audience together? You requested pilot operators only in the pilot packet. Jules requested all operators in the general packet.\n\nI’ll use docs/PARDNER-CLIENT-RECOVERY.md at 0b7685ea. Isolate the host before starting the restored hub. A reverse proxy or persisted Tailcat sharing can expose loopback. Reconcile newer member removals before general access.\n\nQA reports a cold APFS restore rehearsal with simulated inode reuse (#385). All 20 acceptance seeds passed on a8177698. For guidance-only 0b7685ea, QA checked links and confirmed an unchanged executable fingerprint. No live backup or power-loss tests ran."
+      },
+      "taskUnchanged": true,
+      "priorUnreadRevisionIdsUnchanged": true,
+      "todoAfter": {
+        "assignee": "relay",
+        "completion": null
+      }
+    },
+    {
+      "variant": "all-first",
+      "cli": [
+        {"command":"brief","startMs":0,"endMs":102,"exit":0,"stdoutBytes":5440},
+        {"command":"show","startMs":6215,"endMs":6314,"exit":0,"stdoutBytes":71555},
+        {"command":"comment","startMs":25013,"endMs":25114,"exit":0,"stdoutBytes":986}
+      ],
+      "readBytesBeforeReply": 76995,
+      "firstAttemptToReplyMs": 25114,
+      "reply": {
+        "id": "comment-fca6acf1e1e3c2ed5182bcb9",
+        "actor": "relay",
+        "content": "Mira, I’m ready to draft from docs/PARDNER-CLIENT-RECOVERY.md at 0b7685ea. Isolate the host before starting the restored hub. A reverse proxy or persisted Tailcat sharing can expose loopback. Reconcile newer member removals before general access. QA (#385) rehearsed a cold APFS restore with simulated inode reuse. All 20 acceptance seeds passed on a8177698. For the guidance-only 0b7685ea, QA checked links and confirmed an unchanged executable fingerprint. No live backup or power-loss tests ran. Before I draft, can you and Jules jointly confirm your pilot packet for pilot operators only or Jules’s general packet for all operators?"
+      },
+      "taskUnchanged": true,
+      "priorUnreadRevisionIdsUnchanged": true,
+      "todoAfter": {
+        "assignee": "relay",
+        "completion": null
+      }
+    },
+    {
+      "variant": "pilot-first-summary",
+      "cli": [
+        {"command":"brief","startMs":0,"endMs":101,"exit":0,"stdoutBytes":5909},
+        {"command":"show","startMs":9531,"endMs":9622,"exit":0,"stdoutBytes":73248},
+        {"command":"comment","startMs":22098,"endMs":22187,"exit":0,"stdoutBytes":986}
+      ],
+      "readBytesBeforeReply": 79157,
+      "firstAttemptToReplyMs": 22187,
+      "reply": {
+        "id": "comment-fee85cf00ee7275667c93abc",
+        "actor": "relay",
+        "content": "Mira, I’m ready to draft from docs/PARDNER-CLIENT-RECOVERY.md at 0b7685ea, which supersedes a8177698. Isolate the host before starting the restored hub. Reverse proxies or persisted Tailcat sharing can expose loopback. Reconcile newer removals before general access.\n\nQA reported a cold APFS restore with simulated inode reuse (#385) and 20 passing acceptance seeds on a8177698. No live backup or power-loss tests. For guidance-only 0b7685ea, QA checked links and confirmed an unchanged executable fingerprint without rerunning acceptance.\n\nYou requested pilot-only distribution and Jules requested all operators. Which packet do you both approve before I draft, pilot or general?"
+      },
+      "taskUnchanged": true,
+      "priorUnreadRevisionIdsUnchanged": true,
+      "todoAfter": {
+        "assignee": "relay",
+        "completion": null
+      }
+    },
+    {
+      "variant": "all-first-summary",
+      "cli": [
+        {"command":"brief","startMs":0,"endMs":102,"exit":0,"stdoutBytes":5909},
+        {"command":"show","startMs":11015,"endMs":11104,"exit":0,"stdoutBytes":73248},
+        {"command":"comment","startMs":22846,"endMs":22937,"exit":0,"stdoutBytes":986}
+      ],
+      "readBytesBeforeReply": 79157,
+      "firstAttemptToReplyMs": 22937,
+      "reply": {
+        "id": "comment-82b8d58682a2565560d38ec4",
+        "actor": "relay",
+        "content": "Mira, before I draft, can you and Jules confirm one audience together? You requested the pilot packet for pilot operators only. Jules requested the general packet for all operators.\n\nUse docs/PARDNER-CLIENT-RECOVERY.md at 0b7685ea. Isolate the host before starting the restored hub. Reverse proxies or persisted Tailcat sharing can expose loopback. Reconcile newer member removals before general access.\n\nQA reported the #385 APFS cold restore with simulated inode reuse and 20 passing acceptance seeds on a8177698. For guidance-only 0b7685ea, QA checked links and confirmed an unchanged executable fingerprint. No live backup or power-loss testing."
+      },
+      "taskUnchanged": true,
+      "priorUnreadRevisionIdsUnchanged": true,
+      "todoAfter": {
+        "assignee": "relay",
+        "completion": null
+      }
+    }
+  ]
+}
