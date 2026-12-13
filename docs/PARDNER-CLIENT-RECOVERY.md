@@ -136,22 +136,19 @@ Resume is saved before the hub serves again. Concurrent resume attempts are seri
 a failed state-file write reports an error and leaves the hub waiting.
 
 The hub admits a machine only while the records it holds say that machine is a
-member, and a stale backup lacks removals made after it was taken. So a hosted
-project that starts from a restored or stale state **waits**: it serves no other
+member, and a stale backup lacks removals made after it was taken. When a hosted
+project detects a restore or stale state, it **waits**: it serves no other
 machine, accepts no sync and enrolls nobody. The board on the hub computer itself
 keeps working, and its owner can still remove machines.
 
 How the hub knows it may be stale (wall-clock time plays no part):
-- **Its files were copied.** At each start the hub notes the identity of its
-  record store file (`records.sqlite`): its inode and, where the filesystem
-  records one, its creation time (`birthtimeNs`). A cold backup copied back gets
-  a new inode or a new creation time, so a restored or copied directory is
-  detected at once—including an in-place restore on ext4 that reuses the deleted
-  file's inode. Moving the directory within one disk keeps the file; moving it
-  to another disk looks like a restore, and you confirm it. An older
-  `hub-state.json` saved with only an inode is compared by inode alone on the
-  first start after upgrading so existing hubs do not wait unnecessarily, and
-  that start writes the combined identity.
+- **The record store identity changed.** At startup the hub compares the inode
+  of `records.sqlite` with the one saved in `hub-state.json`. A different inode
+  always triggers a wait. If both identities include a creation time, a change
+  in that time also triggers a wait, even if the restored file reused the inode.
+  If either time is missing, only the inode matters. On the next start after an
+  inode-only backup or upgrade, the hub saves `ino:birthtimeNs` only if the
+  filesystem reports a nonzero `birthtimeNs`. Otherwise it saves just the inode.
 - **A member saw a later state.** The hub signs a checkpoint (its start count, a
   random run ID and its record count) into every handshake, and each member keeps
   the newest one. A member presenting a checkpoint the hub never reached, such as
@@ -165,7 +162,8 @@ How the hub knows it may be stale (wall-clock time plays no part):
 
 Where automatic file-identity detection has limits:
 - **Missed restore detection.** File identity alone will not start a wait when
-  both inode and creation time match, or when creation times are absent:
+  the inode matches and the creation times either match or cannot be compared.
+  Examples include the following cases.
   - A filesystem that reports no creation time (`birthtimeNs` is `0`, such as
     older Linux kernels, NFS, or some tmpfs/FUSE/overlayfs mounts), where the
     hub falls back to inode-only comparison and an in-place copy that reuses the
@@ -177,12 +175,12 @@ Where automatic file-identity detection has limits:
     time), where inode and creation time are both unchanged.
   In these cases the hub only learns it is behind once a member with a newer
   checkpoint connects (`behind`), unless you use the safe manual procedure below.
-- **Delayed normal restart (false-positive wait).** Moving the client directory
-  to another disk or filesystem changes its inode; unreliable, truncated, or
-  altered file creation times across mounts or backup tools change `birthtimeNs`
-  on the same inode. Either puts the hub into a `restored` wait on restart
-  until a member with a newer checkpoint vouches or you confirm with
-  `pardner client resume`.
+- **Delayed normal restart (false-positive wait).** A move across filesystems
+  triggers a `restored` wait if the inode changes or both creation times are
+  available and differ. The hub does not compare device IDs, so crossing a
+  filesystem boundary alone is no guarantee of detection. Even on the same inode,
+  a truncated or unreliable creation time can trigger a wait if it differs from
+  the saved time. A member can vouch or you can confirm with `pardner client resume`.
 
 The waiting state is saved in `hub-state.json`, in the same write as the new file
 identity, together with the point checkpoints are compared against (the state the
@@ -202,10 +200,12 @@ reports `status.hub.waiting` with its reason.
 How it resumes:
 - **A member that saw a later state connects.** Every machine that proves its key
   sends the records it holds, which the hub adds to its grow-only store. A member
-  whose checkpoint is ahead of the restored hub's then vouches for catching up: the
-  hub resumes, and any removal that member held now refuses the removed machine.
-  A machine that saw nothing newer than the backup cannot vouch, so a removed
-  machine connecting first is refused rather than served.
+  still listed after those records are applied can vouch if its checkpoint is
+  ahead of the point saved when the wait began. For `restored` or `behind`, that
+  means a higher start count, a different run ID at the same start count, or
+  more records. For `state-missing`, the checkpoint must show more records and
+  verified records must extend the store to at least that count. The hub then
+  resumes and refuses machines whose removals it now holds.
 - **The operator confirms nothing newer exists.** When no member synced after the
   backup was taken (every member's checkpoint is from before it), nobody can vouch.
   Check that no machine holds newer state, then run on the hub computer:
@@ -216,11 +216,15 @@ How it resumes:
 
 Either way the hub saves that it resumed before it serves anyone, and its next
 start number exceeds every one it reached or was shown before, so its new
-checkpoints are ahead of the lost run's. Known limit: a machine that synced after
-the backup, was then removed while it was offline, and is the first to reach the
-restored hub holds a checkpoint newer than the backup and **can vouch**, so it
-is served until a member holding the removal connects. A passing inode-reuse
-check alone does not close this window.
+checkpoints are ahead of the lost run's.
+
+**Removed machines may still vouch.** A machine that synced after the backup
+and was later removed while offline may hold a checkpoint ahead of the backup.
+Sync in the same run without record growth does not put it ahead. If the machine
+connects first, the restored hub still lists it as a member, and it meets the
+conditions above (including the record requirements for `state-missing`), it
+can resume the hub and receive data until the hub learns of the removal.
+Detecting inode reuse alone does not close this window.
 
 **Safe manual fallback and access control.** Use this procedure whenever
 automatic detection may miss a restore (snapshot rollback, a filesystem without
