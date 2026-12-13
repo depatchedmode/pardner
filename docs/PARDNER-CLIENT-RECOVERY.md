@@ -81,6 +81,12 @@ Keep an independent backup. Synchronization can propagate deletion or corruption
 2. Copy the complete backup into a **new** private directory with the no-overwrite
    command above. On another machine, transfer it securely, preserve private modes
    and make files owned by the account running Pardner. Do not delete old installs.
+   **If the restored client hosts projects**, read [a restored hub](#a-restored-hub)
+   and isolate the host **before starting the client** in step 3: automatic
+   file-identity detection does not catch every restore, an existing reverse
+   proxy or tunnel forwarding to the saved loopback port can reach the hub as
+   soon as it starts, and persisted [Tailcat sharing](PARDNER-CLIENT.md#sharing-a-project-with-other-computers)
+   restarts automatically (`tailcat serve`) if sharing was enabled in the backup.
 3. Start and open the recovered client:
 
    ```sh
@@ -113,8 +119,9 @@ Keep an independent backup. Synchronization can propagate deletion or corruption
 5. Reconnect and check convergence and explicit hub acknowledgement. Retry an
    uncertain operation with its original ID and payload. Retain the source backup
    until the restored content, external files and dependencies are confirmed. If
-   the restored client hosts projects, read [a restored hub](#a-restored-hub)
-   first: each hosted project waits before serving other machines.
+   the restored client hosts projects, verify each hosted project's waiting
+   status and resume conditions under [a restored hub](#a-restored-hub) before
+   reopening general member access.
 
 ## Replace the authority host
 
@@ -230,9 +237,17 @@ Detecting inode reuse alone does not close this window.
 automatic detection may miss a restore (snapshot rollback, a filesystem without
 reliable creation times, or an older inode-only backup) or whenever a machine
 may have synced after the backup and been removed offline later:
-1. Keep the restored hub isolated from general member traffic before starting it
-   (leave the public reverse proxy/tunnel/ingress closed or bind loopback only;
-   keep the old host stopped or isolated).
+1. Isolate the restored hub from general member traffic **before starting it**.
+   Loopback binding alone is not sufficient isolation if an existing reverse
+   proxy, tunnel, or ingress on the host still forwards to the saved loopback
+   port, or if Tailcat sharing (`pardner client share --on`) was enabled in the
+   backup—Tailcat sharing persists across restarts and automatically launches
+   `tailcat serve` forwarding into its loopback listener. Keep the old host
+   stopped or isolated, stop or disconnect any proxy/tunnel/ingress pointing at
+   the saved port, and if Tailcat sharing may be enabled in the backup, keep
+   the host offline from the network (or block Tailcat/outbound network access)
+   until you start the client locally and run
+   `pardner client share --project PROJECT_ID --off` for each shared project.
 2. If file-identity detection might not trigger, delete
    `projects/<project-key>/hub-state.json` in the restored directory before
    starting the hub so it is guaranteed to enter `state-missing` wait.
@@ -246,7 +261,8 @@ may have synced after the backup and been removed offline later:
    member first to bring the hub up to date.
 5. Run `pardner client resume --project PROJECT_ID` if the hub is still waiting
    after your checks, confirm `status.hub.waiting` is `false`, and only then
-   reopen the public route for general member access.
+   reopen the public reverse proxy/tunnel or re-enable
+   `pardner client share --project PROJECT_ID --on` for general member access.
 
 Peers can supply newer document changes after reconnecting. Check every expected
 acknowledged operation, not just equal heads. A replica's document alone cannot
