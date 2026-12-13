@@ -5,6 +5,24 @@ import { isMachineId, isPersonId } from '../../shared/identity.js'
 
 export const hash = value => digest(canonical(value))
 
+/** Per-kind counts, percentiles and maxima over recorded `{ kind, elapsed }` timing observations. */
+export function summarizeTimings(timings) {
+  const byKind = new Map()
+  for (const { kind, elapsed } of timings) {
+    if (typeof elapsed !== 'number' || !Number.isFinite(elapsed)) continue
+    let list = byKind.get(kind)
+    if (!list) { list = []; byKind.set(kind, list) }
+    list.push(elapsed)
+  }
+  const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * p) - 1)]
+  const summary = {}
+  for (const [kind, values] of byKind) {
+    values.sort((a, b) => a - b)
+    summary[kind] = { count: values.length, p50: percentile(values, 0.5), p95: percentile(values, 0.95), max: values[values.length - 1] }
+  }
+  return summary
+}
+
 /** Intents are recorded before execution; successful receipts never define expected effects. */
 export class ExpectedOperations {
   constructor() { this.intents = new Map(); this.receipts = new Map(); this.sources = new Map(); this.baseline = new Set(); this.records = [] }
@@ -16,11 +34,20 @@ export class ExpectedOperations {
     this.intents.set(request.operationId, structuredClone(request))
     if (replicaId && !this.sources.has(request.operationId)) this.sources.set(request.operationId, replicaId)
   }
-  acknowledge(request, receipt, elapsedMs) {
+  acknowledge(request, receipt, elapsedMs, context = {}) {
     this.intend(request)
     assert.equal(receipt.savedLocally, true)
     if (this.sources.has(request.operationId)) assert.equal(receipt.replicaId, this.sources.get(request.operationId), 'Receipt came from the wrong replica identity')
-    assert.ok(elapsedMs <= 2500, `Local acknowledgement took ${elapsedMs}ms`)
+    const detail = [
+      context.kind,
+      context.phase && `phase=${context.phase}`,
+      context.side !== undefined && `side=${context.side}`,
+      `op=${request.operationId}`,
+      `type=${request.type}`,
+      `replica=${receipt.replicaId}`,
+      receipt.replayed && 'replayed=true',
+    ].filter(Boolean).join(' ')
+    assert.ok(elapsedMs <= 2500, `Local acknowledgement took ${elapsedMs}ms (${detail})`)
     this.receipts.set(request.operationId, { receipt, elapsedMs })
   }
   verify(snapshot) {

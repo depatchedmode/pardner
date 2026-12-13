@@ -49,8 +49,9 @@ async function run({ requestId, pauseAt }) {
   const text = `${actorId} recorded accepted work for delivery ${row.key}.`
   const request = { operationId, actorId, type: 'comment.add', payload: { taskId: mention.taskId, text } }
   send({ intent: request })
+  const started = performance.now()
   const receipt = await command(['operation', '--request', JSON.stringify(request)])
-  send({ checkpoint: 'effect-saved', actorId, key: row.key, receipt })
+  send({ checkpoint: 'effect-saved', actorId, key: row.key, receipt, elapsedMs: performance.now() - started })
   if (pauseAt === 'effect-saved') return { paused: true }
   database.exec('BEGIN IMMEDIATE')
   try {

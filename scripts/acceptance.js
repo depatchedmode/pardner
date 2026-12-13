@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { startClientProcess } from '../support/acceptance/client-process.js'
 import { NetworkGate } from '../support/acceptance/network-gate.js'
-import { ExpectedOperations, hash } from '../support/acceptance/expected-operations.js'
+import { ExpectedOperations, hash, summarizeTimings } from '../support/acceptance/expected-operations.js'
 import { candidateFingerprint } from '../support/acceptance/candidate.js'
 import { AgentProcess } from '../support/acceptance/agent-process.js'
 import { joinApproved } from '../support/enrollment.js'
@@ -54,7 +54,7 @@ async function runSeed(seed) {
   const services = [], gates = [], contexts = [], replicaIds = [], agents = [], pageErrors = []
   const actors = {}, grants = {}
   let scenarioError, project
-  let browser, next = 0, responseQueue = Promise.resolve()
+  let browser, next = 0, phase = 'setup', responseQueue = Promise.resolve()
   const requestTimes = new Map()
   const opId = () => `seed-${seed}-operation-${++next}`
   const progress = text => console.log(`[seed ${seed}] ${text}`)
@@ -75,8 +75,8 @@ async function runSeed(seed) {
     const started = performance.now()
     const receipt = await services[side].call(api('/operations'), request, grants[who] ? { bearer: grants[who].token } : {})
     const elapsed = performance.now() - started
-    expected.acknowledge(request, receipt, elapsed)
-    timings.push({ kind: 'client-proxy-ack', side, operationId, elapsed })
+    timings.push({ kind: 'client-proxy-ack', phase, side, operationId, type, replayed: Boolean(receipt.replayed), elapsed })
+    expected.acknowledge(request, receipt, elapsed, { kind: 'client-proxy-ack', phase, side })
     return receipt
   }
   const show = (side, id) => services[side].call(api(`/task/${encodeURIComponent(id)}/context`), undefined, { timeout: 5000 })
@@ -196,6 +196,7 @@ async function runSeed(seed) {
     const enrolled = await converge()
     for (const [who, label] of [['builder', 'Builder'], ['reviewer', 'Reviewer']]) assert.equal(enrolled[0].actors[actors[who]].displayName, label)
     expected.ignore(Object.keys(enrolled[0].operations))
+    phase = 'fixture'
     progress('Creating 100 tasks and 400 comments through the hub client')
     const taskIds = []
     for (let i = 0; i < 100; i++) {
@@ -203,6 +204,7 @@ async function runSeed(seed) {
       for (let j = 0; j < 4; j++) await execute(0, 'comment.add', { taskId: taskIds[i], text: `Fixture comment ${i}/${j}: ${'Evidence and context. '.repeat(30)}` })
     }
     await converge()
+    phase = 'browser-open'
     browser = await chromium.launch({ headless: true })
     const pages = []
     for (const side of [1, 2]) {
@@ -214,19 +216,33 @@ async function runSeed(seed) {
       const intent = request => ({ ...request.postDataJSON(), actorId: actors[human(side)] })
       page.on('request', request => {
         if (!new URL(request.url()).pathname.endsWith('/api/automerge/operations') || request.method() !== 'POST') return
-        expected.intend(intent(request), replicaIds[side]); requestTimes.set(request, performance.now())
+        expected.intend(intent(request), replicaIds[side])
+        requestTimes.set(request, { at: performance.now(), side, phase })
       })
+      page.on('requestfailed', request => { requestTimes.delete(request) })
       page.on('response', response => {
         const request = response.request()
-        if (!requestTimes.has(request)) return
+        const started = requestTimes.get(request)
+        if (!started) return
+        requestTimes.delete(request)
+        const responseElapsed = performance.now() - started.at
+        const bodyRead = response.status() === 200
+          ? response.json().then(receipt => ({ receipt, elapsed: performance.now() - started.at }))
+          : Promise.resolve({ status: response.status() })
+        bodyRead.catch(() => {})
         responseQueue = responseQueue.then(async () => {
           assert.equal(response.status(), 200)
-          expected.acknowledge(intent(request), await response.json(), performance.now() - requestTimes.get(request))
+          const { receipt, elapsed } = await bodyRead
+          const body = intent(request)
+          timings.push({ kind: 'browser-ack', phase: started.phase, side: started.side, operationId: body.operationId, type: body.type,
+            replayed: Boolean(receipt.replayed), elapsed, responseElapsed })
+          expected.acknowledge(body, receipt, elapsed, { kind: 'browser-ack', phase: started.phase, side: started.side })
         })
       })
       await openBoard(side, page)
       pages.push(page)
     }
+    phase = 'offline-ui'
     progress('Partitioning both replicas and varying 200 operation schedules')
     gates.forEach(gate => gate.partition())
     for (let side = 1; side <= 2; side++) {
@@ -240,6 +256,7 @@ async function runSeed(seed) {
       timings.push({ kind: 'local-ui-visible', elapsed })
     }
     await responseQueue
+    phase = 'offline-updates'
     // Different tasks have one offline owner; the explicit conflict scenario below
     // supplies competing same-field edits independently of the fixture workload.
     let restartedSide
@@ -270,6 +287,7 @@ async function runSeed(seed) {
     // The browser of the killed client reopens on the same address; its session cookie persists across the restart.
     await pages[restartedSide - 1].reload()
     await pages[restartedSide - 1].getByRole('button', { name: /Pardner task 0 / }).click()
+    phase = 'conflict-resolution'
     for (const side of [1, 2]) {
       const context = await show(side, taskIds[0])
       await execute(side, 'task.update', { taskId: taskIds[0], updates: { outcome: side === 1 ? 'dead-end' : 'abandoned' }, expectedRevisions: { outcome: context.revisions.outcome } })
@@ -288,6 +306,7 @@ async function runSeed(seed) {
     assert.equal(resolved.task.state, 'ended')
     await execute(1, 'task.update', { taskId: taskIds[0], updates: { outcome: null }, expectedRevisions: { outcome: resolved.revisions.outcome } })
     await converge()
+    phase = 'handoff'
     progress('Running the human → builder → reviewer → human handoff with durable workers')
     await showTaskActions(pages[0].getByRole('dialog', { name: 'Task details' }))
     await pages[0].getByRole('button', { name: 'Hand off work', exact: true }).click()
@@ -299,14 +318,16 @@ async function runSeed(seed) {
     await responseQueue
     await converge()
     for (const [index, who] of ['builder', 'reviewer'].entries()) {
-      let intentStarted
+      let intentStarted, intentPhase
+      const side = index + 1
       const agent = new AgentProcess({ directory: join(root, who), tokenFile: grants[who].file, actorId: actors[who] }, message => {
-        if (message.intent) { expected.intend(message.intent, replicaIds[index + 1]); intentStarted = performance.now() }
+        if (message.intent) { expected.intend(message.intent, replicaIds[side]); intentStarted = performance.now(); intentPhase = phase }
         if (message.checkpoint === 'effect-saved') {
           const intent = expected.intents.get(message.receipt.requestId)
           const elapsed = performance.now() - intentStarted
-          expected.acknowledge(intent, message.receipt, elapsed)
-          timings.push({ kind: 'agent-effect-ack', operationId: intent.operationId, elapsed })
+          timings.push({ kind: 'agent-effect-ack', phase: intentPhase ?? phase, side, operationId: intent.operationId, type: intent.type,
+            replayed: Boolean(message.receipt.replayed), elapsed, ...(typeof message.elapsedMs === 'number' ? { workerElapsed: message.elapsedMs } : {}) })
+          expected.acknowledge(intent, message.receipt, elapsed, { kind: 'agent-effect-ack', phase: intentPhase ?? phase, side })
         }
       })
       agents.push(agent)
@@ -346,6 +367,7 @@ async function runSeed(seed) {
       expectedRevisions: { assignee: taskContext.revisions.assignee } }, 'reviewer')
     await converge()
     for (const agent of agents) assert.equal((await agent.run()).result.idle, true)
+    phase = 'lost-response-replay'
     // A lost HTTP response must replay the browser's original operation ID.
     let lostOperationId
     await pages[0].route('**/automerge/operations', async route => {
@@ -378,6 +400,7 @@ async function runSeed(seed) {
       diff: { shortstat: '1 file changed, 1 insertion' } }
     await execute(1, 'task.link-commit', { taskId: taskIds[0], commit }, 'builder')
     await converge()
+    phase = 'offline-reads'
     const observed = (await show(1, taskIds[0])).comments.map(comment => ({ commentId: comment.id, revisionId: comment.revisionId }))
     // Alice reads half on her laptop and half on her desktop while they are partitioned; Bob's unread state is his own.
     gates.forEach(gate => gate.partition())
@@ -408,6 +431,7 @@ async function runSeed(seed) {
       }
     }
     assert.deepEqual(pageErrors, [])
+    phase = 'verify'
     progress('Verifying acknowledged operations and final effects against the independent manifest')
     await converge()
     // Signatures travel in their own document, so they may land just after the boards converged.
@@ -415,18 +439,21 @@ async function runSeed(seed) {
     const verified = docs.map(doc => expected.verify(doc))
     assert.ok(verified.every(result => result.snapshotHash === verified[0].snapshotHash))
     const attribution = expected.verifyAttribution(docs, knownSigners(docs))
-    const maxima = {}
-    for (const { kind, elapsed } of timings) maxima[kind] = Math.max(maxima[kind] ?? 0, elapsed)
-    const report = { seed, candidateSha256: candidate.sha256, scenarioPassed: true, topology: 'client', maxima, timings, gates: gates.map(gate => gate.events), verified, attribution, agentEvidence,
+    const timingStats = summarizeTimings(timings)
+    const maxima = Object.fromEntries(Object.entries(timingStats).map(([kind, stats]) => [kind, stats.max]))
+    const report = { seed, candidateSha256: candidate.sha256, scenarioPassed: true, topology: 'client', maxima, timingStats, timings, gates: gates.map(gate => gate.events), verified, attribution, agentEvidence,
       manifest: expected.report(), heads: docs.map(doc => doc.heads), fixture: { tasks: 100, comments: 400, scriptedOperations: 200 },
-      limits: { localAckMs: 2500, clientProxyAckMs: 2500, agentEffectAckMs: 2500, localVisibleMs: 2000, offlineStartMs: 6000, convergenceMs: 10000 } }
+      limits: { localAckMs: 2500, clientProxyAckMs: 2500, browserAckMs: 2500, agentEffectAckMs: 2500, localVisibleMs: 2000, offlineStartMs: 6000, convergenceMs: 10000 } }
     await writeFile(join(reportDirectory, 'report.json'), JSON.stringify(report, null, 2))
     await writeFile(join(reportDirectory, 'snapshot.json'), JSON.stringify(docs[0]))
     progress(`Maxima (ms): ${Object.entries(maxima).map(([kind, value]) => `${kind} ${value.toFixed(1)}`).join(', ')}`)
     return { seed, scenarioPassed: true, report: join(reportDirectory, 'report.json'), maxima, hash: hash(report) }
   } catch (error) {
     scenarioError = error
-    await writeFile(join(reportDirectory, 'failure.json'), JSON.stringify({ seed, error: error.stack, timings, gates: gates.map(gate => gate.events), manifest: expected.report() }, null, 2))
+    const failurePath = join(reportDirectory, 'failure.json')
+    await writeFile(failurePath, JSON.stringify({ seed, phase, failedAt: new Date().toISOString(), error: error.stack,
+      timingStats: summarizeTimings(timings), timings, gates: gates.map(gate => gate.events), manifest: expected.report() }, null, 2))
+    console.error(`[seed ${seed}] FAILED in phase ${phase}: ${error.message}\n[seed ${seed}] Failure artifact: ${failurePath}`)
     throw error
   } finally {
     const cleanupErrors = []
