@@ -1128,3 +1128,23 @@ Re-reviewed `Arrive`, `UpgradeArrive`, `StopBegin`, `IdleConnectionEnds`,
 `ReplicaAckCommit` and `StoreCloseComplete`. The model excludes authentication,
 so a refused request is one more early response, which `Respond` already covers.
 No anchor, guard, effect, atomicity note, invariant, witness or mutation changed.
+
+## Shared record field path mapping review (#294)
+
+The mapping records source revision `0954f3b0c144e40d96c0c537cea3bf336be3927c`
+over `main` (`318729f0`), combining the shared field path change in
+`lib/workspace.js` with the restored-hub identity check from #380 in
+`lib/workspace-runtime.js`.
+
+- `lib/workspace.js`: `snapshot()` lists task, vein and goal IDs through the
+  record table (`recordIdsOf`) and keys `COLLECTIONS` by kind. That is read-side
+  projection under the existing service lifecycle; it admits no request and
+  touches no persistence barrier, acknowledgement or shutdown step.
+- `lib/workspace-runtime.js` (#380): `openHubState()` compares the record store
+  file's inode and creation time at hub startup, before requests are admitted;
+  it leaves all mapped runtime actions and shutdown draining unchanged.
+
+Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
+`BackgroundEnqueue`, `Respond`, `StoreCloseBegin`, `StoreCloseComplete`,
+`ReplicaReceive` and `ReplicaAckCommit`: no guard, effect, atomicity note,
+anchor, invariant, witness or mutation text changed.
