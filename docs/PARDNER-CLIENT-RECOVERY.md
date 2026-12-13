@@ -143,9 +143,15 @@ keeps working, and its owner can still remove machines.
 
 How the hub knows it may be stale (wall-clock time plays no part):
 - **Its files were copied.** At each start the hub notes the identity of its
-  record store file. A cold backup copied back gets a new file, so a restored or
-  copied directory is detected at once. Moving the directory within one disk keeps
-  the file; moving it to another disk looks like a restore, and you confirm it.
+  record store file (`records.sqlite`): its inode and, where the filesystem
+  records one, its creation time (`birthtimeNs`). A cold backup copied back gets
+  a new inode or a new creation time, so a restored or copied directory is
+  detected at once—including an in-place restore on ext4 that reuses the deleted
+  file's inode. Moving the directory within one disk keeps the file; moving it
+  to another disk looks like a restore, and you confirm it. An older
+  `hub-state.json` saved with only an inode is compared by inode alone on the
+  first start after upgrading so existing hubs do not wait unnecessarily, and
+  that start writes the combined identity.
 - **A member saw a later state.** The hub signs a checkpoint (its start count, a
   random run ID and its record count) into every handshake, and each member keeps
   the newest one. A member presenting a checkpoint the hub never reached, such as
@@ -156,6 +162,27 @@ How the hub knows it may be stale (wall-clock time plays no part):
   Its start count is unknown: only a checkpoint with more records than the restored
   store, followed by verified records extending the store to that count, can vouch.
   Otherwise use the operator resume below; a checkpoint from an old run is not proof.
+
+Where automatic file-identity detection has limits:
+- **Missed restore detection.** File identity alone will not start a wait when
+  both inode and creation time match, or when creation times are absent:
+  - A filesystem that reports no creation time (`birthtimeNs` is `0`, such as
+    older Linux kernels, NFS, or some tmpfs/FUSE/overlayfs mounts), where the
+    hub falls back to inode-only comparison and an in-place copy that reuses the
+    freed inode is not detected at startup.
+  - A cold backup captured by an older build whose `hub-state.json` contains
+    only an inode, if restored in place on a filesystem that reuses the inode.
+  - An in-place filesystem snapshot rollback or block-level disk restore (or a
+    copy tool on a filesystem that both reuses inodes and preserves creation
+    time), where inode and creation time are both unchanged.
+  In these cases the hub only learns it is behind once a member with a newer
+  checkpoint connects (`behind`), unless you use the safe manual procedure below.
+- **Delayed normal restart (false-positive wait).** Moving the client directory
+  to another disk or filesystem changes its inode; unreliable, truncated, or
+  altered file creation times across mounts or backup tools change `birthtimeNs`
+  on the same inode. Either puts the hub into a `restored` wait on restart
+  until a member with a newer checkpoint vouches or you confirm with
+  `pardner client resume`.
 
 The waiting state is saved in `hub-state.json`, in the same write as the new file
 identity, together with the point checkpoints are compared against (the state the
@@ -191,9 +218,31 @@ Either way the hub saves that it resumed before it serves anyone, and its next
 start number exceeds every one it reached or was shown before, so its new
 checkpoints are ahead of the lost run's. Known limit: a machine that synced after
 the backup, was then removed while it was offline, and is the first to reach the
-restored hub can vouch, and is served until a member holding the removal connects.
-To avoid it, resume only once a member you know is current has connected, or
-confirm by hand after checking.
+restored hub holds a checkpoint newer than the backup and **can vouch**, so it
+is served until a member holding the removal connects. A passing inode-reuse
+check alone does not close this window.
+
+**Safe manual fallback and access control.** Use this procedure whenever
+automatic detection may miss a restore (snapshot rollback, a filesystem without
+reliable creation times, or an older inode-only backup) or whenever a machine
+may have synced after the backup and been removed offline later:
+1. Keep the restored hub isolated from general member traffic before starting it
+   (leave the public reverse proxy/tunnel/ingress closed or bind loopback only;
+   keep the old host stopped or isolated).
+2. If file-identity detection might not trigger, delete
+   `projects/<project-key>/hub-state.json` in the restored directory before
+   starting the hub so it is guaranteed to enter `state-missing` wait.
+3. Start the hub locally and verify its origin, `device.machineId`,
+   `machine-key.pem` mode `0600`, project ID, membership (`client people
+   --json`), signing/attribution status (`client show`), acknowledged work,
+   delivery receipts and separately backed-up external files.
+4. Reconcile any post-backup removals locally while the hub is still isolated
+   and waiting (`pardner client revoke --kind machine ...` works locally on the
+   hub while waiting and does not end the wait)—or connect only a known-current
+   member first to bring the hub up to date.
+5. Run `pardner client resume --project PROJECT_ID` if the hub is still waiting
+   after your checks, confirm `status.hub.waiting` is `false`, and only then
+   reopen the public route for general member access.
 
 Peers can supply newer document changes after reconnecting. Check every expected
 acknowledged operation, not just equal heads. A replica's document alone cannot
@@ -259,8 +308,9 @@ the removed machine connecting first is refused, a member that synced after the
 backup brings the removal and the hub resumes; a hub nobody can vouch for waits for
 `resume`; a hub rolled back in place learns it is behind from a member's checkpoint;
 and two live copies of one machine are reported. `test/hub-restore.test.js` keeps a
-restored hub waiting across restarts, a missing state file and a learned "behind"
-state, kills the hub process at each step of the sequence, and checks that a member
-can still vouch after the hub restarted. The authority restore in
+restored hub waiting across restarts, a missing state file, a simulated
+inode-reusing copy with a different creation time, a legacy inode-only state
+upgrade, and a learned "behind" state, kills the hub process at each step of the
+sequence, and checks that a member can still vouch after the hub restarted. The authority restore in
 `test/client-recovery.test.js` waits for `client resume`. These process/filesystem tests do not prove
 power-loss durability, live-backup safety or backup of external files/harness state.
