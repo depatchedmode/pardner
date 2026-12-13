@@ -1,7 +1,7 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, request } from 'node:http'
-import { mkdtemp, writeFile, readFile, rm, mkdir } from 'node:fs/promises'
+import { mkdtemp, realpath, writeFile, readFile, rm, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -146,7 +146,7 @@ async function run(args, { cwd, env } = {}) {
 }
 
 it('names a missing connection.json before an unauthenticated request', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'pardner-no-connection-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pardner-no-connection-')))
   const requests = []
   const server = createServer((req, res) => {
     requests.push(req.url)
