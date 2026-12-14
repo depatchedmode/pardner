@@ -41,7 +41,8 @@ function ExecutionCard({ execution, state, actors, actor, act, busy }) {
   const [evidence, setEvidence] = useState('')
   const [verdictKind, setVerdictKind] = useState('human')
   const [artifact, setArtifact] = useState('')
-  const ended = execution.state === 'terminal' && execution.completion && execution.completion !== 'abandoned'
+  // Only a run T3 started has work to judge; work withdrawn before submission has none.
+  const reviewable = execution.state === 'terminal' && execution.runId && execution.completion && execution.completion !== 'abandoned'
   return <article className="execution" aria-label={`Execution ${execution.id}`}>
     <div className="section-heading">
       <span className={`state-label state-${execution.state}`}>{STATE_LABELS[execution.state]}{execution.outcome ? `: ${execution.outcome}` : ''}</span>
@@ -77,7 +78,7 @@ function ExecutionCard({ execution, state, actors, actor, act, busy }) {
       <button disabled={busy} value="retry">Retry with the same request</button>
       <button disabled={busy} value="abandon">Abandon this outcome</button>
     </ActionForm>}
-    {ended && <ActionForm onSubmit={async event => {
+    {reviewable && <ActionForm onSubmit={async event => {
       await act('/pardner/control/executions/verdicts', { id: execution.id, kind: verdictKind, verdict: event.nativeEvent.submitter.value, actorId: actor, evidence })
       setEvidence('')
     }}>
@@ -89,7 +90,7 @@ function ExecutionCard({ execution, state, actors, actor, act, busy }) {
       <button disabled={busy || !actor} value="accepted">Accept</button>
       <button disabled={busy || !actor} value="rejected">Reject</button>
     </ActionForm>}
-    {ended && <ActionForm onSubmit={async () => {
+    {reviewable && <ActionForm onSubmit={async () => {
       const [kind, ...rest] = artifact.trim().split(/\s+/)
       await act('/pardner/control/executions/artifacts', { id: execution.id, kind, reference: rest.join(' '), actorId: actor })
       setArtifact('')
