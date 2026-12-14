@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startClient } from '../lib/client-service.js'
 import { invitationData } from '../lib/client-invites.js'
+import { actorReference } from '../lib/client-proxy.js'
 import { REGISTRY_VERSION } from '../lib/client-registry.js'
 import { SCHEMA_VERSION } from '../lib/workspace-schema.js'
 import { acquireStorageLease } from '../lib/storage-lease.js'
@@ -790,4 +791,15 @@ test('client review lists the changes whose signer could not be confirmed, in wo
     for (const client of clients.reverse()) await client.stop()
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('text shaped like an Actor ID or client handle is never read as a display name', () => {
+  const id = `actor-${'a'.repeat(64)}`, human = `human-${'b'.repeat(20)}`, agent = `agent-${'b'.repeat(20)}-openai-codex`
+  // The Actors those texts name are not in this client's list yet; three others took the texts as display names.
+  const people = Object.fromEntries([id, human, agent].map((displayName, index) => [`actor-${String(index).repeat(64)}`,
+    { id: `actor-${String(index).repeat(64)}`, handle: `human-${String(index).repeat(20)}`, kind: 'human', displayName }]))
+  for (const reference of [id, human, agent, human.toUpperCase()]) assert.equal(actorReference(people, reference), reference)
+  // An ordinary name still resolves, and a prefix alone does not make text ID-shaped.
+  people.gamma = { id: `actor-${'c'.repeat(64)}`, handle: `agent-${'c'.repeat(20)}-openai-codex`, kind: 'agent', displayName: 'agent-smith' }
+  assert.equal(actorReference(people, 'Agent-Smith'), people.gamma.id)
 })
