@@ -513,10 +513,12 @@ test('a client that stops between the readiness check and the request reports CL
     const url = `http://127.0.0.1:${service.address().port}`
     await writeFile(join(directory, 'client-connection.json'), JSON.stringify({ url, token: 'test-token' }), { mode: 0o600 })
     const exported = join(directory, 'export.json'), launch = join(directory, 'launch.txt')
+    // A project ID, which the CLI sends as given; a project name would first be looked up in the session.
+    const projectId = 'a'.repeat(64)
     const commands = [
       [['client', 'status'], ['GET', '/pardner/client/v1/session']],
       [['client', 'list'], ['GET', '/pardner/client/v1/session']],
-      [['client', 'export', '--project', 'p1', '--output-file', exported], ['GET', '/pardner/client/v1/projects/p1/export']],
+      [['client', 'export', '--project', projectId, '--output-file', exported], ['GET', `/pardner/client/v1/projects/${projectId}/export`]],
       [['up', '--output-file', launch], ['POST', '/pardner/client/v1/open']],
     ]
     for (const [args, sent] of commands) {
