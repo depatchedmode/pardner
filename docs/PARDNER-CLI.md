@@ -312,8 +312,13 @@ needs the revisions it observed, so a link another replica added concurrently st
 
 A vein is a line of work toward a goal. Every vein pursues exactly one goal.
 `--goal` takes an existing goal ID, or the title of a new goal to create in the
-same operation. A mistyped generated goal ID is rejected rather than becoming a
-title.
+same operation. A value shaped like a goal ID (`goal-` followed by hex digits)
+must name an existing goal; otherwise the command fails with `NOT_FOUND` and
+creates nothing. To give a goal such a title, use `goal create`. A title always
+creates a new goal. When an open goal already has that title, ignoring case, the
+command still creates the goal and adds a `GOAL_TITLE_EXISTS` entry to
+`warnings`, with the existing goal IDs in `details.goalIds`, and prints the
+warning on stderr. To pursue an existing goal, pass its ID.
 
 ```sh
 pardner vein create --title 'Edge caching' --goal 'p95 under 200ms' --actor alice

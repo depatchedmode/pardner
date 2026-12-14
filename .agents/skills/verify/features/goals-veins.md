@@ -36,7 +36,10 @@ view carry the Activity of the operations that wrote their fields.
 The CLI workflow creates two veins sharing a goal, links tasks, filters lists,
 removes an observed membership, marks work dead-end, and separately achieves
 the goal. Expected: the right memberships and states, a vein ready for verdict
-only when appropriate, and the goal still open until explicitly changed.
+only when appropriate, and the goal still open until explicitly changed. The same
+file checks that a title already held by an open goal still creates a goal and
+warns with the open goal's ID, and that a goal-ID-shaped `--goal` naming no goal
+is refused without creating anything.
 
 The domain fixture checks concurrent moves between goals: both destinations
 retain the disputed vein until explicit resolution, including history at both
