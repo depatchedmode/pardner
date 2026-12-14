@@ -61,13 +61,14 @@ async function hostileHub(answer) {
   const { owner: key, projectId } = project
   const revoked = () => new HandshakeError('REVOKED', 'This machine was removed from the project', { records: answer.records })
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  const refusals = []
   wss.on('connection', ws => {
     respondHandshake(ws, { key, projectId, role: 'hub', acceptRoute: () => true, phases: ['sync', 'download'],
       admit: async ({ requestMembership }) => {
         if (answer.restore) await requestMembership()
         if (answer.refuse) throw revoked()
         return { records: answer.records, checkpoint: null, documentUrl: null }
-      } }).catch(() => ws.close(4403))
+      } }).catch(error => { refusals.push(error); ws.close(4403) })
   })
   const sessions = new SessionServer({ key, projectId, acceptRoute: () => true, refusal: revoked,
     member: machineId => answer.refuse ? null : publicKeyFromMachineId(machineId),
@@ -92,7 +93,7 @@ async function hostileHub(answer) {
   http.listen(0, '127.0.0.1')
   await Promise.all([once(wss, 'listening'), once(http, 'listening')])
   return {
-    wsUrl: `ws://127.0.0.1:${wss.address().port}/automerge`, httpUrl: `http://127.0.0.1:${http.address().port}`,
+    wsUrl: `ws://127.0.0.1:${wss.address().port}/automerge`, httpUrl: `http://127.0.0.1:${http.address().port}`, refusals,
     async close() {
       for (const socket of wss.clients) socket.terminate()
       http.closeAllConnections()
@@ -116,12 +117,12 @@ function counted() {
   }
 }
 
-async function socketSession(hub, phase, evaluator) {
+async function socketSession(hub, phase, evaluator, ownRecords = () => project.all) {
   const socket = new WebSocket(hub.wsUrl)
   await once(socket, 'open')
   try {
     return await initiateHandshake(socket, { key: self, projectId: project.projectId, route: hub.wsUrl, role: 'replica', phase,
-      knownRecords: evaluator.knownRecords, membershipWith: evaluator.membershipWith, ownRecords: () => project.all, onRemoval: evaluator.onRemoval })
+      knownRecords: evaluator.knownRecords, membershipWith: evaluator.membershipWith, ownRecords, onRemoval: evaluator.onRemoval })
   } finally { socket.terminate() }
 }
 
@@ -196,11 +197,23 @@ async function eventually(check, message, timeout = 15000) {
   }
 }
 
-it('a replica refuses an oversized proof from its hub as its own state, keeps saving local work, and reopens offline', { timeout: 120000 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'pardner-proof-limits-'))
+/** A replica directory in `root` that joined the project through a real hub, which is then stopped. */
+async function joinedReplica(root) {
   const directory = join(root, 'replica')
   const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100 }), env: {}, apiToken: 'proof-limits',
     httpPort: 0, wsPort: 0, logger: {} })
+  try {
+    await server.start()
+    await admitMembers(server.store, project)
+    const joined = replicaRuntime(directory, project, 0, { hub: server, actors, retryMs: 100 })
+    await joined.init()
+    await joined.close()
+  } finally { await server.stop() }
+  return directory
+}
+
+it('a replica refuses an oversized proof from its hub as its own state, keeps saving local work, and reopens offline', { timeout: 120000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-proof-limits-'))
   const proofIds = new Set([profile(0).recordId, profile(0, { extra: Array.from({ length: 15 }, () => 'x'.repeat(4000)) }).recordId])
   const count = { evaluations: 0 }
   const carriesProof = records => Array.isArray(records) && records.some(record => proofIds.has(record?.recordId))
@@ -212,13 +225,7 @@ it('a replica refuses an oversized proof from its hub as its own state, keeps sa
     })
   }
   try {
-    await server.start()
-    await admitMembers(server.store, project)
-    const joined = replicaRuntime(directory, project, 0, { hub: server, actors, retryMs: 100 })
-    await joined.init()
-    await joined.close()
-    await server.stop()
-
+    const directory = await joinedReplica(root)
     for (const [name, answer] of [['welcome', { records: oversized(project.all, 'records') }], ['removal', { records: oversized(removal, 'bytes'), refuse: true }]]) {
       const hub = await hostileHub(answer)
       const member = replicaRuntime(directory, project, 0, { hubUrl: hub.httpUrl, hubWsUrl: hub.wsUrl, actors, retryMs: 50 })
@@ -261,7 +268,91 @@ it('a replica refuses an oversized proof from its hub as its own state, keeps sa
     }
   } finally {
     t.mock.restoreAll()
-    await server.stop().catch(() => {})
     await rm(root, { recursive: true, force: true })
   }
+})
+
+/** As test/native-replica-auth.test.js counts #317's rechecks: the dials a hold after 1, 2, 4 … 64 retry intervals allows in `window`. */
+function holdBound(window, retryMs) {
+  let asks = 1, elapsed = 0
+  for (let step = 0; ; step++) {
+    elapsed += retryMs * 2 ** Math.min(step, 6)
+    if (elapsed > window) return asks
+    asks++
+  }
+}
+
+it('after an oversized proof only the sync socket asks the hub again, on a growing interval, until a welcome within the limits', { timeout: 120000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-proof-hold-'))
+  const answer = { records: oversized(project.all, 'records') }
+  let hub = null
+  try {
+    const directory = await joinedReplica(root)
+    hub = await hostileHub(answer)
+    const retryMs = 20, window = 1000
+    const counts = { dials: 0, requests: 0 }
+    const reset = () => { for (const key of Object.keys(counts)) counts[key] = 0 }
+    const open = async () => {
+      const member = replicaRuntime(directory, project, 0, { hubUrl: hub.httpUrl, hubWsUrl: hub.wsUrl, actors, retryMs })
+      const handshake = member.hubHandshake
+      member.hubHandshake = function (...args) { counts.dials++; return handshake.apply(this, args) }
+      await member.init()
+      const send = member.hubSession.send
+      // Counts requests that reach the network: the runtime refuses others synchronously, before fetching.
+      member.hubSession.send = (...args) => { const sent = send(...args); counts.requests++; return sent }
+      await eventually(() => member.status().proofTooLarge, 'the oversized proof was never reported')
+      return member
+    }
+
+    let member = await open()
+    try {
+      const created = await member.execute({ operationId: randomUUID(), actorId: 'alice', type: 'task.create', payload: { title: 'Saved while the hub sends too much' } })
+      assert.equal(created.status.savedLocally, true, 'the operation is acknowledged once it is saved here')
+      assert.equal(created.syncPending, true)
+      reset()
+      await delay(window)
+      const measured = { ...counts }, status = member.status()
+      t.diagnostic(`window ${window} ms at retryMs ${retryMs}: ${JSON.stringify(measured)}`)
+      t.diagnostic(`status: ${JSON.stringify({ proofTooLarge: status.proofTooLarge, acknowledgementError: status.acknowledgementError, syncError: status.syncError })}`)
+      const bound = holdBound(window, retryMs)
+      assert.equal(measured.requests, 0, 'no signed request carries another oversized welcome while the hub is held off')
+      assert.ok(measured.dials <= bound, `${measured.dials} dials in ${window} ms; at most ${bound}`)
+      assert.ok(Date.parse(status.proofTooLarge.since) <= Date.parse(status.proofTooLarge.nextCheckAt))
+      assert.equal(status.savedLocally, true)
+      assert.equal(status.storageError, null)
+      assert.equal(status.hubRefusal, null)
+      assert.equal(status.removalDeclined, null)
+    } finally { await member.close() }
+    // A stop during the hold leaves no timer to ask the hub again.
+    reset()
+    await delay(350)
+    assert.deepEqual(counts, { dials: 0, requests: 0 }, 'a stopped replica asks the hub nothing more')
+
+    member = await open()
+    try {
+      answer.records = project.all
+      await eventually(() => member.status().proofTooLarge === null, 'a welcome within the limits did not clear the oversized proof')
+      await eventually(() => counts.requests > 0, 'the acknowledgement loop did not resume after a welcome within the limits')
+    } finally { await member.close() }
+  } finally {
+    await hub?.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('a restoring hub refuses an oversized membership reply by naming the limit it passed, and a malformed one as malformed', { timeout: 120000 }, async () => {
+  const hub = await hostileHub({ records: project.all, restore: true })
+  try {
+    for (const [name, reply, code, text] of [
+      ['too many records', oversized(project.all, 'records'), 'PROOF_TOO_LARGE', /^The membership records offered exceed .* \(2000 records, 8 MiB\)/],
+      ['too much data', oversized(project.all, 'bytes'), 'PROOF_TOO_LARGE', /^The membership data offered exceed .* \(2000 records, 8 MiB\)/],
+      ['malformed', 'not records', 'HANDSHAKE_INVALID', /^Expected membership records$/],
+    ]) {
+      const before = hub.refusals.length
+      await socketSession(hub, 'sync', counted(), () => reply).then(() => assert.fail(`${name}: the hub welcomed the reply`), () => {})
+      const refusal = await eventually(() => hub.refusals[before], `${name}: the hub never refused the reply`)
+      assert.equal(refusal.code, code, `${name}: ${refusal.message}`)
+      assert.match(refusal.message, text, name)
+    }
+  } finally { await hub.close() }
 })
