@@ -57,6 +57,11 @@ gate.
 - **Equivocation.** Two different changes with one actor and sequence number,
   both signed by one member's key, reach the hub from two members: the hub reports
   it once, names the machine, calls it proven, and keeps syncing with others.
+  When the refused change's signature sits behind thousands of stored values,
+  reporting it verifies at most one pass of them, the report reads as still being
+  checked (on the board and in `client review`), reading the summary verifies
+  nothing, and later passes prove it with the genuine signature kept as proof.
+  `scripts/bench-equivocation-proof.js` times this; it is not a gate.
 - **Board.** In the browser, Activity shows "Signed by Bob · Bob’s laptop",
   People and machines lists "Alice let Bob in as a member" signed by this
   computer, and an unsigned change from a modified client brings up the review
