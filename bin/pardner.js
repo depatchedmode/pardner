@@ -19,6 +19,7 @@ try {
     const { listing, ...data } = result
     process.stdout.write(`${JSON.stringify({ success: true, ...data })}\n`)
   }
+  for (const warning of result.warnings ?? []) process.stderr.write(`Warning: ${warning.message}\n`)
 } catch (error) {
   const result = { success: false, error: { code: error.code ?? 'INTERNAL_ERROR', message: error.message, details: error.details ?? null } }
   process.stdout.write(`${JSON.stringify(result)}\n`)
