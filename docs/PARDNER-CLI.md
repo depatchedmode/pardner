@@ -133,7 +133,10 @@ keep, so no machine can ever be admitted to it. Use the
 [local client](PARDNER-CLIENT.md) for a project that people open or that other
 machines join.
 
-Register the first Actor explicitly, then register the other humans and agents:
+The first Actor authors its own registration, so its `--actor` is its own ID. Any
+other `--actor` on an empty workspace is refused with `UNKNOWN_ACTOR` and a message
+that names the `--actor` to use; nothing is registered. Then register the other
+humans and agents:
 
 ```sh
 pardner actors register alice --handle alice --kind human --actor alice
