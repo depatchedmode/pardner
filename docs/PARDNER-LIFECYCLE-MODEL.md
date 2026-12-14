@@ -1199,3 +1199,34 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 and `ReplicaAckCommit`. Local operations still acknowledge after the
 persistence barrier, and shutdown draining is unchanged. No guard, effect,
 atomicity note, anchor, invariant, witness or mutation text changed.
+
+## Hub hold mapping review (#316 follow-up)
+
+The mapping records source revision `dc8e0fffd61979f641eb3e5581a6148760dde94d`.
+`lib/workspace-runtime.js` and `automerge-sync-server.js` changed among the
+mapped files:
+
+- #317's declined-removal hold becomes the runtime's one hold, `hubHold`, set
+  by `holdHub()` for a declined removal and for a `PROOF_TOO_LARGE` refusal.
+  The latter is noted once per refusal, from the adapter's transport state or
+  from `requestHub()`, which still rethrows every error unchanged.
+- While `hubHold` is set, `scheduleSync()` and `synchronizeAcknowledgement()`
+  return before any request and the session's `send` refuses before the
+  network, as they did for `removalDeclined`. The acknowledgement request is
+  the unfair `ReplicaSendAck`; no acknowledgement is recorded without a
+  verified receipt (`ReplicaReceive`, `ReplicaAckCommit`). The sync socket's
+  next dial waits through the adapter's `holdMs`, within the unfair `SyncDown`.
+- A welcome releases the hold and, when sync is pending, schedules the
+  acknowledgement loop again. The hold adds no timer: shutdown still clears
+  `syncTimer` and the adapter's retry timer (`StopBegin`, `StoreCloseBegin`,
+  `StoreCloseComplete`).
+- The hub's handshake refusal log names the limit for `PROOF_TOO_LARGE`. It is
+  a log line only: admission, `Handle` and `Respond` are unchanged.
+
+Re-reviewed `Arrive`, `UpgradeArrive`, `ReplicaEdit`, `SyncDown`,
+`ReplicaSendAck`, `StopBegin`, `IdleConnectionEnds`, `Handle`,
+`BackgroundEnqueue`, `Respond`, `ReclaimIdle`, `ListenerClosed`,
+`StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive` and
+`ReplicaAckCommit`. Local operations still acknowledge after the persistence
+barrier, and shutdown draining is unchanged. No guard, effect, atomicity note,
+anchor, invariant, witness or mutation text changed.
