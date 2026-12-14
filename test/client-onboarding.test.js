@@ -903,12 +903,15 @@ test('identity, harness and revocation refusals name the actual problem', { time
   const exists = await refusal(alice.api, '/identity', { name: 'Alice', email: 'alice@elsewhere.test', operationId: 'fix-email' }, 409, 'IDENTITY_EXISTS',
     "This client already has an identity (Alice <alice@example.test>); it can't be changed. To use a different identity, start a separate client directory.")
   assert.deepEqual(exists.details, { identity: { name: 'Alice', email: 'alice@example.test' } })
-  const harness = 'Unsupported execution harness; use openai-codex, anthropic-claude-code or cursor'
-  assert.throws(() => setupAgent({ harnessId: 'claude' }), { code: 'INVALID_ARGUMENT', message: harness })
-  assert.equal(agentName({ name: 'Maya' }, { harnessId: 'not-a-harness', name: null }), 'Maya’s agent')
+  const harness = 'Use a harness ID of lowercase letters, digits and single hyphens that starts with a letter and has at most 32 characters, ' +
+    'such as openai-codex, anthropic-claude-code or cursor'
+  assert.throws(() => setupAgent({ harnessId: 'Claude' }), { code: 'INVALID_ARGUMENT', message: harness })
+  // A known harness has a name; any other ID, an Object property name included, is shown as itself.
   assert.equal(agentName({ name: 'Maya' }, setupAgent({ harnessId: 'cursor' })), 'Maya’s Cursor')
+  assert.equal(agentName({ name: 'Maya' }, setupAgent({ harnessId: 'devin' })), 'Maya’s devin')
+  assert.equal(agentName({ name: 'Maya' }, setupAgent({ harnessId: 'constructor' })), 'Maya’s constructor')
   const { result: { project } } = await alice.api('/projects', { name: 'Refusals', operationId: 'create' })
-  await refusal(alice.api, `/projects/${project.id}/agent-grant`, { harnessId: 'claude' }, 400, 'INVALID_ARGUMENT', harness)
+  await refusal(alice.api, `/projects/${project.id}/agent-grant`, { harnessId: 'Claude' }, 400, 'INVALID_ARGUMENT', harness)
   const aliceId = alice.client.registry.read().identity.id
   // Removing your own person is leaving, which the owner can't do.
   await refusal(alice.api, `/projects/${project.id}/revoke`, { kind: 'member', id: aliceId, operationId: 'self' }, 403, 'FORBIDDEN',

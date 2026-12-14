@@ -448,7 +448,7 @@ for (const engine of [chromium, webkit]) it(`signs in, starts and joins projects
     await alphaRow.getByRole('button', { name: 'Alpha', exact: true }).click()
     const alphaProfile = page.getByRole('dialog', { name: 'Alpha' })
     await alphaProfile.getByText('claude-opus-5-5').waitFor()
-    await alphaProfile.getByText('Claude Code').first().waitFor()
+    await alphaProfile.getByText('Claude', { exact: true }).first().waitFor()
     await alphaProfile.getByText('T3').waitFor()
     await alphaProfile.getByRole('button', { name: 'Close' }).click()
     await alphaRoster.getByRole('button', { name: 'Close' }).click()
