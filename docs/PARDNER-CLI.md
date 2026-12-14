@@ -318,7 +318,8 @@ creates nothing. To give a goal such a title, use `goal create`. A title always
 creates a new goal. When an open goal already has that title, ignoring case, the
 command still creates the goal and adds a `GOAL_TITLE_EXISTS` entry to
 `warnings`, with the existing goal IDs in `details.goalIds`, and prints the
-warning on stderr. To pursue an existing goal, pass its ID.
+warning on stderr. The title check reads the board after the vein is saved. If that read fails,
+the vein and goal stand and the warning is `GOAL_TITLE_UNCHECKED`. To pursue an existing goal, pass its ID.
 
 ```sh
 pardner vein create --title 'Edge caching' --goal 'p95 under 200ms' --actor alice
