@@ -1,0 +1,216 @@
+import { it } from 'node:test'
+import assert from 'node:assert/strict'
+import { chromium, webkit } from 'playwright'
+import { showTaskActions, withClientWorkspace } from '../support/client-workspace.js'
+
+// Each draft kind is typed, then put through each way a person can leave it. Coming back to the same form must show
+// the typed text, marked as a restored unsaved draft (#121).
+const EVENTS = ['escape in text', 'escape elsewhere', 'close', 'another card', 'task from Activity', 'project switch', 'reload']
+const RESTORED = 'Restored your unsaved draft. It isn’t on the board yet.'
+const ESCAPE_NOTE = 'Escape doesn’t close the panel while this field has text.'
+const LAST_PROJECT = 'pardner:client:last-project'
+
+/**
+ * Runs `kind(board)` through each event and checks that every draft came back, marked as restored. A diagnostic line
+ * records the cells in EVENTS order: K kept, L lost, E the step failed; Y or N whether the restored draft was marked.
+ */
+async function walkDrafts(t, engine, kind) {
+  await withClientWorkspace(engine, { actors: [{ id: 'builder', handle: 'builder', kind: 'agent', displayName: 'Builder' }] },
+    async ({ page, operate, call, project, open }) => {
+      await operate('task.create', { title: 'Draft home' })
+      const { result: { taskId: other } } = await operate('task.create', { title: 'Another card' })
+      await call('/projects', { name: 'Other board', operationId: 'other-board' })
+      // The board under test is the one this browser opens first, whatever order the client lists projects in.
+      await page.addInitScript(([key, id]) => { if (!localStorage.getItem(key)) localStorage.setItem(key, id) }, [LAST_PROJECT, project.id])
+      await open()
+      const details = page.getByRole('dialog', { name: 'Task details' })
+      const board = {
+        page, details,
+        newTask: page.getByRole('dialog', { name: 'New task' }),
+        home: page.locator('.task-card', { hasText: 'Draft home' }),
+        tab: name => page.getByRole('navigation', { name: 'Workspace views' }).getByRole('tab', { name, exact: true }),
+      }
+      const { start, typed, field, elsewhere, reopen, read, discard } = kind(board)
+      const switchTo = async name => {
+        await page.getByRole('button', { name: /^Project: .+\. Switch project$/ }).click()
+        await page.getByRole('menuitemradio', { name: new RegExp(`^${name}`) }).click()
+        await page.getByRole('button', { name: `Project: ${name}. Switch project` }).waitFor({ timeout: 30000 })
+        await page.getByRole('button', { name: /^Project status, / }).waitFor({ timeout: 30000 })
+      }
+      const leave = {
+        'escape in text': () => field().press('Escape'),
+        'escape elsewhere': async () => { await elsewhere().focus(); await page.keyboard.press('Escape') },
+        close: () => page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click(),
+        'another card': () => page.locator('.task-card', { hasText: 'Another card' }).click(),
+        'task from Activity': async () => {
+          await board.tab('Activity').click()
+          await page.locator(`.activity article button[data-task-id="${other}"]`).first().click({ force: true })
+          await details.getByRole('heading', { name: 'Another card', exact: true }).waitFor()
+          await board.tab('Tasks').click()
+        },
+        'project switch': async () => { await switchTo('Other board'); await switchTo('Test board') },
+        reload: async () => {
+          await page.reload()
+          await page.getByRole('button', { name: /^Project status, / }).waitFor({ timeout: 30000 })
+        },
+      }
+      const outcome = {}, restored = {}
+      let announced = false
+      try {
+        for (const event of EVENTS) {
+          try {
+            await start()
+            await leave[event]()
+            if (event === 'escape in text') {
+              announced = await page.getByRole('status').filter({ hasText: ESCAPE_NOTE }).waitFor({ timeout: 2000 }).then(() => true, () => false)
+            }
+            await reopen()
+            outcome[event] = JSON.stringify(await read()) === JSON.stringify(typed) ? 'kept' : 'lost'
+            restored[event] = await page.getByText(RESTORED, { exact: true }).isVisible()
+            await discard()
+          } catch (failure) {
+            outcome[event] = `failed: ${failure.message.split('\n')[0]}`
+            await page.reload()
+            await page.getByRole('button', { name: /^Project status, / }).waitFor({ timeout: 30000 })
+          }
+        }
+      } finally {
+        const cells = EVENTS.map(event => outcome[event] === 'kept' ? 'K' : outcome[event] === 'lost' ? 'L' : 'E').join('')
+        t.diagnostic(`drafts ${engine.name()} ${kind.name}: ${cells} restored=${EVENTS.map(event => restored[event] ? 'Y' : 'N').join('')} escape-note=${announced ? 'Y' : 'N'}`)
+      }
+      assert.deepEqual(outcome, Object.fromEntries(EVENTS.map(event => [event, 'kept'])))
+      // Text typed in this opening of the form is not a restored draft; every other route back restores it.
+      assert.deepEqual(restored, Object.fromEntries(EVENTS.map(event => [event, event !== 'escape in text'])))
+      assert.ok(announced, 'Escape in a field with text says why the panel stayed open')
+    })
+}
+
+/** Opens Task details on Draft home, unless it is already open there. */
+async function openHome({ details, home }) {
+  if (!await details.getByRole('heading', { name: 'Draft home', exact: true }).isVisible()) await home.click()
+  await details.locator('.task-overview').waitFor()
+}
+
+function newTask({ page, details, newTask: panel }) {
+  const title = panel.getByLabel('Title', { exact: true })
+  const reopen = async () => {
+    if (await panel.isVisible()) return
+    if (await details.isVisible()) await details.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.getByRole('button', { name: 'New task', exact: true }).click()
+    await title.waitFor()
+  }
+  return {
+    typed: 'Audit empty states on Goals',
+    start: async () => { await reopen(); await title.fill('Audit empty states on Goals') },
+    field: () => title,
+    elsewhere: () => panel.getByLabel('Priority', { exact: true }),
+    reopen,
+    read: () => title.inputValue(),
+    discard: async () => {
+      const discard = panel.getByRole('button', { name: 'Discard draft', exact: true })
+      if (await discard.isVisible()) await discard.click()
+    },
+  }
+}
+
+function taskEdit(board) {
+  const { details } = board
+  const editor = details.locator('.editor')
+  const description = editor.locator('textarea')
+  const reopen = async () => {
+    await openHome(board)
+    await details.locator('.editor, .task-action-disclosure').first().waitFor()
+  }
+  return {
+    typed: 'Two paragraphs of rewritten description.',
+    start: async () => {
+      await reopen()
+      if (!await editor.isVisible()) {
+        await showTaskActions(details)
+        await details.getByRole('button', { name: 'Edit task', exact: true }).click()
+      }
+      await description.fill('Two paragraphs of rewritten description.')
+    },
+    field: () => description,
+    elsewhere: () => editor.getByLabel('Priority', { exact: true }),
+    reopen,
+    read: async () => await editor.isVisible() ? description.inputValue() : '',
+    discard: async () => {
+      const cancel = details.getByRole('button', { name: 'Cancel edit', exact: true })
+      if (await cancel.isVisible()) await cancel.click()
+    },
+  }
+}
+
+function comment(board) {
+  const field = board.details.getByLabel('Comment', { exact: true })
+  const reopen = async () => { await openHome(board); await field.waitFor() }
+  return {
+    typed: 'Half-typed review note',
+    start: async () => { await reopen(); await field.fill('Half-typed review note') },
+    field: () => field,
+    elsewhere: () => board.details.getByLabel('Link GitHub issue'),
+    reopen,
+    read: () => field.inputValue(),
+    discard: () => field.fill(''),
+  }
+}
+
+function handoff(board) {
+  const { details } = board
+  const recipient = details.getByLabel('Recipient', { exact: true })
+  const message = details.getByLabel('Handoff message', { exact: true })
+  const reopen = () => openHome(board)
+  return {
+    typed: { to: 'builder', message: 'Taking over the runbook' },
+    start: async () => {
+      await reopen()
+      if (!await message.isVisible()) {
+        await showTaskActions(details)
+        await details.getByRole('button', { name: 'Hand off work', exact: true }).click()
+      }
+      await recipient.selectOption('builder')
+      await message.fill('Taking over the runbook')
+    },
+    field: () => message,
+    elsewhere: () => recipient,
+    reopen,
+    read: async () => await message.isVisible() ? { to: await recipient.inputValue(), message: await message.inputValue() } : null,
+    discard: async () => {
+      const cancel = details.locator('.task-handoff').getByRole('button', { name: 'Cancel', exact: true })
+      if (await cancel.isVisible()) await cancel.click()
+    },
+  }
+}
+
+for (const engine of [chromium, webkit]) {
+  it(`keeps a New task draft wherever the person goes in ${engine.name()}`, { timeout: 300000 }, t => walkDrafts(t, engine, newTask))
+  it(`keeps a task edit draft wherever the person goes in ${engine.name()}`, { timeout: 300000 }, t => walkDrafts(t, engine, taskEdit))
+  it(`keeps a comment draft wherever the person goes in ${engine.name()}`, { timeout: 300000 }, t => walkDrafts(t, engine, comment))
+  it(`keeps a handoff draft wherever the person goes in ${engine.name()}`, { timeout: 300000 }, t => walkDrafts(t, engine, handoff))
+}
+
+for (const engine of [chromium, webkit]) it(`discards a restored comment draft in one action in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, operate, task, open }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Draft home' })
+    await open()
+    const details = page.getByRole('dialog', { name: 'Task details' })
+    const comment = details.getByLabel('Comment', { exact: true })
+    const discard = details.getByRole('button', { name: 'Discard draft', exact: true })
+    await page.locator('.task-card', { hasText: 'Draft home' }).click()
+    await comment.fill('Never meant to send this')
+    assert.equal(await discard.count(), 0, 'text typed in this opening is not a restored draft')
+    await page.reload()
+    await comment.waitFor()
+    assert.equal(await comment.inputValue(), 'Never meant to send this')
+    await details.getByText(RESTORED, { exact: true }).waitFor()
+    await discard.click()
+    assert.equal(await comment.inputValue(), '')
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Comment')
+    assert.equal(await details.getByText(RESTORED, { exact: true }).count(), 0)
+    assert.equal(await discard.count(), 0)
+    await comment.fill('A new thought')
+    assert.equal(await details.getByText(RESTORED, { exact: true }).count(), 0, 'new typing is not marked as restored')
+    assert.deepEqual((await task(taskId)).comments, [], 'nothing was sent')
+  })
+})
