@@ -88,7 +88,11 @@ enrolls the acceptance topology through approvals.
   with `PROOF_TOO_LARGE` before the replica's evaluator sees any record. A
   proof at the count limit is evaluated and accepted. The replica runtime
   reports `proofTooLarge`, never a removal, acknowledges local operations
-  meanwhile and reopens offline afterwards.
+  meanwhile and reopens offline afterwards. Over a fixed window it then makes
+  no signed request and dials only on the declined-removal interval, a stop
+  leaves nothing asking, and a welcome within the limits clears it. A
+  restoring hub refuses an oversized membership reply as `PROOF_TOO_LARGE`
+  naming the limit, and a malformed one as `HANDSHAKE_INVALID`.
 - **Re-admission.** A removed machine key and a removed person's directory are
   refused with advice before taking a place; a fresh directory pairs as a new
   machine, or joins as a new person with a new person ID.

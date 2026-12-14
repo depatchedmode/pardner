@@ -73,7 +73,9 @@ confirmation, `details.records` in a `REVOKED` answer). A handshake control
 message, or an HTTP session or confirmation answer, longer than 8 MiB plus
 64 KiB is refused before it is parsed. Either refusal is the initiator's
 `PROOF_TOO_LARGE`, never a removal: nothing in the proof is checked or saved.
-A hub bounds a member's `membership` reply to the same limits.
+A hub bounds a member's `membership` reply to the same limits and refuses one
+past them with `PROOF_TOO_LARGE`, naming the limit; a reply without a record
+list is `HANDSHAKE_INVALID`.
 
 ## Protected messages
 
