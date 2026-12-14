@@ -53,7 +53,11 @@ lost-response case checks identical operation attempts and exactly one comment
 through CLI readback. The edit retry exercise holds the saved request,
 checks keyboard focus during and after retry, and verifies the same operation is
 replayed. It also retries from the board after reloading, then saves text typed
-after the original request from the rebased draft. Its stale-write case checks a preserved draft and an
+after the original request from the rebased draft. The refused-request cases
+check that FORBIDDEN clears the saved request, and that OPERATION_INTEGRITY_CONFLICT
+or REVOKED keeps it with **Discard saved request** instead of Retry, names the
+change and the reason after a reload, sends nothing on discard, and keeps the
+comment draft. Its stale-write case checks a preserved draft and an
 unchanged newer task value. The focus case checks that the Task details heading
 has focus as soon as the panel opens, before a user enters a comment or issue
 reference. The full-width panel case holds the task read open, checks that the
