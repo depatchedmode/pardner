@@ -992,6 +992,8 @@ function measureName(page, { name, owner = null, within, controls = [] }) {
       return found
     }
     const box = target => { const { left, right, top, bottom } = target.getBoundingClientRect(); return { left, right, top, bottom } }
+    // A control below the fold of a scrolling panel is reached by scrolling, as a person would.
+    for (const selector of controls) find(selector).scrollIntoView({ block: 'nearest', inline: 'nearest' })
     const text = find(name)
     let ink = box(text)
     if (getComputedStyle(text).overflowX === 'visible') {
