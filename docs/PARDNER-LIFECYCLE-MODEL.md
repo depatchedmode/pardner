@@ -1175,3 +1175,27 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `ReplicaReceive`,
 operations still acknowledge after the persistence barrier, and shutdown
 draining is unchanged. No guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
+
+## Membership proof limits mapping review (#316)
+
+The mapping records source revision `0ca921298317aa924a412895c95530a5daae83e1`.
+Only `lib/workspace-runtime.js` changed among the mapped files, and only on the
+replica's hub-facing side:
+
+- `requestHub()` notes a `PROOF_TOO_LARGE` refusal from the signed session in
+  memory and rethrows every error unchanged, so `synchronizeAcknowledgement()`
+  records the same failure and no acknowledgement is recorded without a
+  verified receipt (`ReplicaSendAck`, `ReplicaReceive`, `ReplicaAckCommit`).
+- `recordHubRefusal()` notes the same refusal from the sync socket, and a
+  welcome clears it, beside `hubRefusal` and `removalDeclined`. The proof limit
+  itself runs in `lib/machine-handshake.js` and `lib/machine-session.js`, before
+  any record is evaluated or admitted; native sync remains the unfair
+  `SyncDown`.
+- `status()` reports `proofTooLarge`, which touches neither persistence nor
+  acknowledgement.
+
+Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
+`BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
+and `ReplicaAckCommit`. Local operations still acknowledge after the
+persistence barrier, and shutdown draining is unchanged. No guard, effect,
+atomicity note, anchor, invariant, witness or mutation text changed.
