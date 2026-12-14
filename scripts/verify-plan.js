@@ -139,6 +139,11 @@ const groups = [
   // Browser fixtures: the local client with one or more people's replicas behind the workspace UI.
   { name: 'ui-fixtures', scripts: ['test:ui'], files: names('support/client-workspace.js test/event-copy.test.js') },
   { name: 'control-runtime', scripts: ['test:control-runtime'], files: names('scripts/control-runtime.py test/control_runtime_test.py') },
+  // Pins what the pinned Automerge does with a change writing the key __proto__ (#229).
+  {
+    name: 'automerge-proto-key', scripts: ['test:runtime'], files: names('support/proto-key-process.js test/automerge-proto-key.test.js'),
+    focused: [{ command: 'node --test test/automerge-proto-key.test.js', note: 'A change writing __proto__ into a board map: the PanicError, its neighbours, and a replica receiving it over sync' }],
+  },
   {
     name: 'lifecycle-model', scripts: ['test:runtime'],
     files: names('formal/lifecycle/checker.js formal/lifecycle/model.js formal/lifecycle/check.js formal/lifecycle/mutations.js formal/lifecycle/mapping.json'),
