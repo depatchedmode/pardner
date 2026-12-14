@@ -58,7 +58,10 @@ and replay. `onboarding-flow` uses browser cookies across project switching,
 authority outage, offline client restart and reconnection; it also redeems the
 short setup prompt. `client-onboarding` additionally covers admission ordering
 (a rejected attempt leaves the invitation unbound; revocation during enrollment
-wins; an unauthenticated upgrade cannot wake a runtime), outage classification
+wins; an unauthenticated upgrade cannot wake a runtime; an enrollment call that
+proves neither the invitation nor a recipient proof gets an unsigned `{code,
+error}` with no genesis, per the stage table in
+[the channel spec](../../../../docs/PARDNER-CHANNEL-SPEC.md#enrollment-replies-by-stage)), outage classification
 (an HTML 502 gateway page and a hub `SERVICE_STOPPING` 503 keep local saves
 working while an explicit `AUTH_REQUIRED` revokes), boundary normalisation of
 agent/device metadata, an aborted WebSocket handshake leaking no upstream
