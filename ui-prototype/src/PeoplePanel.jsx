@@ -93,7 +93,8 @@ function ProfileEditor({ api, project, person, onSaved, onCancel }) {
   return <form className="profile-editor" aria-label="Your name and email" onSubmit={save}>
     <label>Name<input ref={nameField} required maxLength={200} autoComplete="name" value={name} onChange={event => setName(event.target.value)} /></label>
     <label>Email<input required type="email" maxLength={320} autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} /></label>
-    <p className="muted small">Everyone in “{project.name}” sees the new details. Projects you start or join from this computer later use them too.
+    {/* One text node, so WebKit can break an unbroken name inside its quotes. */}
+    <p className="muted small">{`Everyone in “${project.name}” sees the new details.`} Projects you start or join from this computer later use them too.
       Your agents keep the names they were given when they joined, such as “{person.agents[0]?.name ?? `${person.name}’s Codex`}”.</p>
     <Failure error={failure} />
     <div className="actions">

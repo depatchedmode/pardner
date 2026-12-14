@@ -1838,7 +1838,8 @@ li .invite-state[data-state='issued'] { color: var(--accent); }
 .client-entry { max-width: 520px; }
 .client-entry .lead { color: #d6d6d6; margin: 0 0 26px; }
 .client-entry > p:not(.lead) { color: inherit; margin-bottom: 20px; }
-.client-entry form button { max-width: 100%; overflow-wrap: anywhere; }
+.client-entry form button,
+.client-entry > .back { max-width: 100%; overflow-wrap: anywhere; }
 .inline-error,
 .inline-notice { border: 1px solid #825349; border-radius: var(--radius-control); padding: 12px 15px; }
 .inline-notice { border-color: #80643b; margin-bottom: 20px; }
