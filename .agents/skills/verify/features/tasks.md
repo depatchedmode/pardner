@@ -100,6 +100,13 @@ checks that the unread stripe
 mirrors in RTL, and confirms that marking read preserves the comment text edge
 and width.
 Typing while a comment is saving keeps the newer draft when the receipt arrives.
+`test/ui-drafts.test.js` types a New task, task edit, comment and handoff draft in
+Chromium and WebKit, then leaves each by Escape in the text field, Escape on a select
+or empty field, Close, another card, a task opened from Activity, a project switch and
+back, and a reload. Each draft must be there on return, marked **Restored your unsaved
+draft**, and Escape in a field with text must say why the panel stayed open. A restored
+comment has **Discard draft**; a handoff sent by Retry after its panel closed does not
+come back as a draft.
 Inspect the resulting UI for presentation changes.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to
 move between Tasks, Goals and Activity. It verifies selection, focus and which
