@@ -7,6 +7,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startClient } from '../lib/client-service.js'
+import { ClientPresence } from '../lib/client-presence.js'
 import { invitationData } from '../lib/client-invites.js'
 import { REGISTRY_VERSION } from '../lib/client-registry.js'
 import { SCHEMA_VERSION } from '../lib/workspace-schema.js'
@@ -207,6 +208,70 @@ test('an agent Actor runs coordination commands through the client proxy with --
     assert.equal(mismatch.code, 'ACTOR_MISMATCH')
     const both = await pardnerFailure(['tasks', '--token', grant.token, '--token-file', grantFile])
     assert.equal(both.code, 'INVALID_ARGUMENT')
+  } finally { await client?.stop(); await rm(directory, { recursive: true, force: true }) }
+})
+
+test('an agent reports presence with its agent-grant credential file, and an unrenewed session lapses to offline', { timeout: 60000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-agent-presence-'))
+  let client
+  try {
+    client = await startClient({ directory, port: 0 })
+    let time = 0
+    client.presence = new ClientPresence({ now: () => time })
+    const operator = client.registry.read().operatorToken
+    const api = async (path, body) => {
+      const response = await fetch(`${client.url}/pardner/client/v1${path}`, { method: body === undefined ? 'GET' : 'POST',
+        headers: { Authorization: `Bearer ${operator}`, 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+      assert.equal(response.status, 200); return response.json()
+    }
+    await api('/identity', { name: 'Alice', email: 'alice@example.test', operationId: 'identity' })
+    const { project } = await api('/projects', { name: 'Presence board', operationId: 'create' })
+    const grantFile = join(directory, 'agent.json')
+    await pardner(['client', 'agent-grant', '--data', directory, '--project', project.id, '--output-file', grantFile])
+    const grant = JSON.parse(await readFile(grantFile, 'utf8'))
+    const agentOf = async () => (await api(`/projects/${project.id}/presence`)).actors.find(actor => actor.actorId === grant.actorId)
+
+    // The obvious guess from the file, a sessions route under apiBase, is not the presence route and starts nothing.
+    const guess = await fetch(`${grant.apiBase}/sessions`, { method: 'POST',
+      headers: { Authorization: `Bearer ${grant.token}`, 'Content-Type': 'application/json' }, body: '{}' })
+    t.diagnostic(`POST {apiBase}/sessions answered ${guess.status} ${(await guess.json()).code}`)
+    assert.ok(guess.status >= 400)
+    assert.equal(await agentOf(), undefined)
+
+    const { result: { taskId } } = await pardner(['task', 'create', '--title', 'Presence focus', '--token-file', grantFile])
+    const started = await pardner(['presence', 'start', '--model', 'claude-opus-5-5', '--managed-by', 'T3', '--token-file', grantFile])
+    assert.equal(started.ttlMs, 45000)
+    const { sessionId } = started
+    assert.equal((await agentOf()).state, 'idle')
+    assert.deepEqual((await agentOf()).sessions.map(s => [s.kind, s.model, s.managedBy]), [['agent', 'claude-opus-5-5', 'T3']])
+
+    const report = (seq, state, ...extra) => pardner(['presence', 'report', sessionId, '--seq', String(seq), '--state', state, ...extra, '--token-file', grantFile])
+    assert.equal((await report(1, 'active', '--task', taskId)).state, 'active')
+    assert.equal((await agentOf()).state, 'active')
+    assert.deepEqual((await agentOf()).focusTaskIds, [taskId])
+
+    // Connected without current activity is idle, a successful report, and stays visible while it is renewed.
+    time += 1000
+    const idle = await report(2, 'idle')
+    assert.equal(idle.state, 'idle')
+    time += 44999
+    assert.equal((await agentOf()).state, 'idle')
+
+    // An unrenewed report lapses: the agent is offline and the old session cannot be renewed.
+    time += 1
+    assert.equal(await agentOf(), undefined)
+    const lapsed = await pardnerFailure(['presence', 'report', sessionId, '--seq', '3', '--state', 'active', '--token-file', grantFile])
+    assert.equal(lapsed.code, 'SESSION_EXPIRED')
+    assert.equal(await agentOf(), undefined)
+
+    // A file holding only the token works with an explicit --server, as for coordination commands.
+    const rawFile = join(directory, 'agent-token')
+    await writeFile(rawFile, `${grant.token}\n`, { mode: 0o600 })
+    const fresh = await pardner(['presence', 'start', '--server', grant.apiBase, '--token-file', rawFile])
+    assert.notEqual(fresh.sessionId, sessionId)
+    assert.equal((await agentOf()).state, 'idle')
+    assert.equal((await pardner(['presence', 'end', fresh.sessionId, '--token-file', grantFile])).ended, true)
+    assert.equal(await agentOf(), undefined)
   } finally { await client?.stop(); await rm(directory, { recursive: true, force: true }) }
 })
 
