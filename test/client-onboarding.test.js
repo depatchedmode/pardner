@@ -7,7 +7,7 @@ import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { startClient } from '../lib/client-service.js'
-import { CLIENT_API, agentName, setupAgent } from '../lib/client-identity.js'
+import { CLIENT_API, UNSUPPORTED_HARNESS, actorId, agentName, setupAgent } from '../lib/client-identity.js'
 import { invitationData, unreachableInvitation } from '../lib/client-invites.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
 import { joinApproved, unwrap } from '../support/enrollment.js'
@@ -50,8 +50,8 @@ async function blankClient(t, prefix, options) {
   }
   return { client, call, directory }
 }
-async function eventually(read, predicate) {
-  const end = Date.now() + 10000
+async function eventually(read, predicate, timeout = 10000) {
+  const end = Date.now() + timeout
   while (Date.now() < end) { const value = await read(); if (predicate(value)) return value; await new Promise(r => setTimeout(r, 50)) }
   assert.fail('Expected persisted replicas to converge')
 }
@@ -531,7 +531,6 @@ test('one identity cannot be admitted twice through two unrelated invitations', 
 })
 
 test('a second harness reuses Bob’s replica with distinct authorship, remote presence and delivery admission', { timeout: 45000 }, async t => {
-  const { actorId } = await import('../lib/client-identity.js')
   const { mkdtemp, writeFile, readFile } = await import('node:fs/promises')
   const { execFile } = await import('node:child_process')
   const { promisify } = await import('node:util')
@@ -638,6 +637,61 @@ test('the hub client also enrolls a second harness without changing its setup ag
   assert.equal(Object.keys(alice.client.registry.read().projects).length, 1)
   assert.deepEqual(alice.client.registry.read().setupAgent, initial.setupAgent)
   assert.deepEqual(alice.client.registry.read().identity, initial.identity)
+})
+
+test('an agent enrolls under any well-formed harness ID, which names it and grants no more than a known harness', { timeout: 60000 }, async t => {
+  const alice = await fixture(t, 'Alice'), bob = await fixture(t, 'Bob')
+  const { result: { project } } = await alice.api('/projects', { name: 'Any harness', operationId: 'create' })
+  const { result: human } = await alice.api(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'human' })
+  await enroll(bob, alice, human.invitation)
+  const bobId = bob.client.registry.read().identity.id
+  const grant = (body, options) => bob.api(`/projects/${project.id}/agent-grant`, body, options)
+  const { result: invitation } = await bob.api(`/projects/${project.id}/invites`, { purpose: 'agent', operationId: 'devin-invite' })
+  for (const harnessId of ['Devin', 'devin_ai', 'devin ai', '-devin', 'devin-', 'de--vin', '1devin', 'd'.repeat(33), 'dévin', '', 7]) {
+    const join = await bob.api('/join', { invitation: invitation.invitation, operationId: `malformed-${harnessId}`, agent: { harnessId } }, { failure: true })
+    assert.deepEqual([join.response.status, join.result.code, join.result.error], [400, 'INVALID_ARGUMENT', UNSUPPORTED_HARNESS], `join as ${harnessId}`)
+    const refused = await grant({ harnessId }, { failure: true })
+    assert.deepEqual([refused.response.status, refused.result.code], [400, 'INVALID_ARGUMENT'], `grant for ${harnessId}`)
+  }
+  // A well-formed ID nobody enrolled here has no credential.
+  assert.equal((await grant({ harnessId: 'devin' }, { failure: true })).response.status, 403)
+
+  await bob.api('/join', { invitation: invitation.invitation, operationId: 'devin-join', agent: { harnessId: 'devin' } })
+  const { result: devin } = await grant({ harnessId: 'devin' })
+  const { result: codex } = await grant({})
+  assert.equal(devin.actorId, actorId(bobId, 'devin'))
+  assert.equal(devin.harnessId, 'devin')
+  assert.deepEqual(Object.keys(devin).sort(), Object.keys(codex).sort(), 'the same credential a known harness gets')
+  assert.equal(bob.client.project(project.id).people[devin.actorId].displayName, 'Bob’s devin')
+
+  // It writes as itself, and every member attributes the write to it rather than flagging the Actor.
+  const asDevin = { headers: { Authorization: `Bearer ${devin.token}` } }
+  const { result: saved } = await bob.api(`/projects/${project.id}/api/automerge/operations`,
+    { type: 'task.create', operationId: 'devin-task', payload: { title: 'Written by Devin' } }, asDevin)
+  assert.equal(saved.actorId, devin.actorId)
+  const signer = await eventually(async () => (await alice.api(`/projects/${project.id}/api/automerge/activity?limit=100`)).result
+    .entries.find(entry => entry.key === saved.operationId)?.changes[0], change => change?.state === 'signed', 30000)
+  assert.equal(signer.machineId, bob.client.registry.machineKey.machineId)
+  assert.equal(signer.actorMismatch, undefined)
+
+  // The label confers nothing a known harness's agent lacks: each request is refused the same way for both.
+  const bobHuman = actorId(bobId)
+  const attempts = label => [
+    ['GET', `/projects/${project.id}/invites`],
+    ['POST', `/projects/${project.id}/invites`, { purpose: 'agent', operationId: `${label}-invite` }],
+    ['POST', `/projects/${project.id}/agent-grant`, { harnessId: 'devin' }],
+    ['POST', `/projects/${project.id}/revoke`, { kind: 'agent', id: label === 'devin' ? codex.actorId : devin.actorId, operationId: `${label}-revoke` }],
+    ['POST', `/projects/${project.id}/api/automerge/operations`, { type: 'task.create', operationId: `${label}-as-bob`, actorId: bobHuman, payload: { title: 'Denied' } }],
+  ]
+  for (const [index, [method, path, body]] of attempts('devin').entries()) {
+    const outcome = async (credential, request) => {
+      const { result, response } = await bob.api(path, method === 'GET' ? undefined : request, { headers: { Authorization: `Bearer ${credential.token}` }, failure: true })
+      return [response.status, result.code]
+    }
+    const asKnown = await outcome(codex, attempts('codex')[index][2]), asLabel = await outcome(devin, body)
+    assert.ok(asKnown[0] >= 400, `${method} ${path} refuses a known harness's agent`)
+    assert.deepEqual(asLabel, asKnown, `${method} ${path}`)
+  }
 })
 
 test('a rejected enrollment leaves the invitation usable by its intended recipient', { timeout: 45000 }, async t => {
