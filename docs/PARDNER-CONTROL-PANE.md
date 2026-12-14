@@ -117,7 +117,13 @@ the evidence is stored with the review.
 - **Three separate verdicts.** *Execution* is how T3 ended the run. *Independent
   check* must come from an Actor other than the one that ran the work. *Human
   acceptance* must come from a human Actor. None implies another, and every verdict
-  is kept with its evidence.
+  is kept with its evidence. The pane lists every verdict with its evidence and
+  marks one that a later verdict of the same kind superseded.
+- **Verdicts and artifacts need a run.** They are accepted only once T3 has
+  reported the run ended, and only for an execution with an exact T3 run ID, which
+  includes a run that failed or was cancelled midway. Work withdrawn before
+  submission has no run, so both are refused with `INVALID_EXECUTION_STATE` and
+  the pane offers neither form.
 
 ## Authority
 
