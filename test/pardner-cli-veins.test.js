@@ -62,3 +62,63 @@ it('pursues a goal through veins and tasks with the public CLI', { timeout: 3000
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+async function withAlice(test) {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-veins-'))
+  const service = await startCliService(directory)
+  const attempt = args => cli(directory, [...args, '--actor', 'alice'])
+  const run = async args => {
+    const output = await attempt(args)
+    assert.equal(output.code, 0, output.stdout + output.stderr)
+    return output
+  }
+  try {
+    await run(['actors', 'register', 'alice', '--handle', 'alice', '--kind', 'human'])
+    await test({ attempt, run })
+  } finally {
+    await service.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+it('creates a goal from a title already taken by an open goal and names that goal in a warning', { timeout: 30000 }, async () => {
+  await withAlice(async ({ run }) => {
+    const first = await run(['vein', 'create', '--title', 'Edge caching', '--goal', 'p95 under 200ms'])
+    assert.equal(first.result.warnings, undefined)
+    const original = first.result.result.goalId
+
+    const retitled = ['vein', 'create', '--title', 'Rewrite hot path', '--goal', 'P95 under 200ms', '--operation-id', 'second-goal']
+    const second = await run(retitled)
+    assert.equal(second.result.result.createdGoal, true, 'a title always creates a goal')
+    const duplicate = second.result.result.goalId
+    assert.notEqual(duplicate, original)
+    assert.deepEqual(second.result.warnings?.map(({ code, details }) => ({ code, details })),
+      [{ code: 'GOAL_TITLE_EXISTS', details: { goalIds: [original] } }])
+    assert.match(second.stderr, new RegExp(`Warning: .*${original}`))
+
+    const replay = await run(retitled)
+    assert.equal(replay.result.result.goalId, duplicate)
+    assert.deepEqual(replay.result.warnings?.[0].details.goalIds, [original], 'a retry does not name the goal it created')
+
+    const joined = await run(['vein', 'create', '--title', 'Trim payloads', '--goal', original])
+    assert.equal(joined.result.result.goalId, original, 'an existing goal ID joins that goal')
+    assert.equal(joined.result.result.createdGoal, undefined)
+    assert.equal(joined.result.warnings, undefined)
+
+    const { revisions } = (await run(['goal', 'show', original])).result
+    await run(['goal', 'update', original, '--outcome', 'completed', '--revisions', JSON.stringify({ outcome: revisions.outcome })])
+    const third = await run(['vein', 'create', '--title', 'Smaller images', '--goal', 'p95 under 200ms'])
+    assert.deepEqual(third.result.warnings?.[0].details.goalIds, [duplicate], 'only open goals are named')
+  })
+})
+
+it('refuses a goal-ID-shaped --goal that names no goal and creates nothing', { timeout: 30000 }, async () => {
+  await withAlice(async ({ attempt, run }) => {
+    const typo = await attempt(['vein', 'create', '--title', 'Typo', '--goal', 'goal-2adcfd'])
+    assert.notEqual(typo.code, 0, typo.stdout)
+    assert.equal(typo.result.error.code, 'NOT_FOUND')
+    assert.match(typo.result.error.message, /goal-2adcfd.*pardner goals.*pardner goal create/)
+    assert.deepEqual((await run(['goals'])).result.goals, [])
+    assert.deepEqual((await run(['veins'])).result.veins, [])
+  })
+})
