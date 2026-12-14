@@ -126,6 +126,16 @@ and a process that answers but is not this client (it rejects the token, or it
 does not send both Pardner version headers) is `PORT_IN_USE`. `pardner up
 --http-port` then starts this client on the named port.
 
+A few operating-system and SQLite failures are reported in Pardner's terms, with
+the original text in `error.details.cause`. A `--data` path that is a file is
+`NOT_A_DIRECTORY`. A damaged database file, or a file that is not SQLite, is
+`STORAGE_DAMAGED`: the message names the data directory and says to restore it
+from a backup or start with a fresh one, and Pardner does not repair or replace
+the file. `pardner serve` on a port another process holds is `PORT_IN_USE`, with
+the port and `--http-port` / `--ws-port`. Any other failure keeps its own code and
+message. `pardner up` refuses a directory that holds files Pardner did not write
+(`INCOMPATIBLE_SCHEMA`) and adds nothing to it.
+
 The standalone service is **not** the client. It keeps its own data, so its tasks do
 not appear in `pardner up`, and the client's projects do not appear here. It serves
 no other machine: it signs its project genesis with a one-time key that it does not

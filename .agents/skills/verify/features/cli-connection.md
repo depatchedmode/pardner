@@ -17,7 +17,7 @@ and the other commands except `up`, `serve`, and `stop`) read
 
 ## Driving it with CLI
 
-`node --test test/pardner-cli-auth-fallback.test.js test/client-cli.test.js`
+`node --test test/pardner-cli-auth-fallback.test.js test/client-cli.test.js test/cli-errors.test.js`
 (also `npm run test:cli`).
 
 Expected:
@@ -42,3 +42,14 @@ Expected:
   `PORT_IN_USE`, naming `client-connection.json`. `pardner up` starts nothing
   in that case. `pardner up --http-port PORT` starts this client on that port
   instead, and the launch URL is that client's.
+- `--data` naming a regular file, for `pardner up`, `client status`, `status` and
+  `serve`: `NOT_A_DIRECTORY`, naming that path and `--data`, with the Node text in
+  `details.cause`.
+- A `client.sqlite` that is not a database: `STORAGE_DAMAGED`, naming the
+  directory and `pardner up --data`; the file is unchanged.
+- `pardner serve` on a held HTTP or WebSocket port: `PORT_IN_USE` with the port,
+  `--http-port` and `--ws-port`.
+- `pardner up` or `client serve` on a directory with other files:
+  `INCOMPATIBLE_SCHEMA`, and no file is added to it.
+- A failure not in that table (for example `connection.json` that is a
+  directory) keeps its own code and text.
