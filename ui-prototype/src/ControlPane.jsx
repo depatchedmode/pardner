@@ -28,13 +28,25 @@ function Freshness({ now, observedAt, stale, unreachable }) {
     : <span className="fresh-label">Read {age(now, observedAt)}</span>
 }
 
+const VERDICT_KINDS = { checker: 'Independent check', human: 'Human acceptance' }
+
 function Verdicts({ execution, actors }) {
   const verdict = value => value ? `${value.verdict} by ${actorName(actors, value.actor)}` : 'Not recorded'
-  return <dl className="verdicts">
-    <dt>Execution</dt><dd>{execution.completion ?? 'Not ended'}</dd>
-    <dt>Independent check</dt><dd>{verdict(execution.checker)}</dd>
-    <dt>Human acceptance</dt><dd>{verdict(execution.human)}</dd>
-  </dl>
+  const { verdicts } = execution
+  return <>
+    <dl className="verdicts">
+      <dt>Execution</dt><dd>{execution.completion ?? 'Not ended'}</dd>
+      <dt>{VERDICT_KINDS.checker}</dt><dd>{verdict(execution.checker)}</dd>
+      <dt>{VERDICT_KINDS.human}</dt><dd>{verdict(execution.human)}</dd>
+    </dl>
+    {verdicts.length > 0 && <ol aria-label="Verdict history">
+      {verdicts.map((item, index) => <li key={index}>
+        {VERDICT_KINDS[item.kind]}: {verdict(item)} · {new Date(item.at).toLocaleString()}
+        {verdicts.some((later, at) => at > index && later.kind === item.kind) && ' · superseded by a later verdict'}
+        <div>Evidence: {item.evidence}</div>
+      </li>)}
+    </ol>}
+  </>
 }
 
 function ExecutionCard({ execution, state, actors, actor, act, busy }) {
