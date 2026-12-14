@@ -160,7 +160,8 @@ selected. An agent of the client, using `--token-file`, may also pass `--assigne
 and `--to` an Actor's name as the client shows it, ignoring case. An exact ID or
 handle wins over a name. A name several Actors share fails with `AMBIGUOUS_ACTOR`,
 whose `details.candidates` lists each Actor's `id`, `handle`, `displayName` and
-`kind`, and nothing is written. A name selects only whom a task or to-do is for or
+`kind`, and nothing is written. A removed person's name, and their agents' names,
+match nothing: pass the ID or handle to name one of them. A name selects only whom a task or to-do is for or
 whose work is read: `--actor` and `--agent` take an ID or handle, and the author is
 always the credential's own Actor. `UNKNOWN_ACTOR` names `pardner actors list`,
 which shows each Actor's ID, handle and name. Mutations require `--actor` or `PARDNER_ACTOR`; the selected identity must

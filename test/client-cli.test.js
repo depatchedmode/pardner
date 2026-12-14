@@ -803,3 +803,16 @@ test('text shaped like an Actor ID or client handle is never read as a display n
   people.gamma = { id: `actor-${'c'.repeat(64)}`, handle: `agent-${'c'.repeat(20)}-openai-codex`, kind: 'agent', displayName: 'agent-smith' }
   assert.equal(actorReference(people, 'Agent-Smith'), people.gamma.id)
 })
+
+test('a removed Actor’s display name does not match, so a current Actor who shares it is not ambiguous', () => {
+  const former = { id: `actor-${'a'.repeat(64)}`, handle: `human-${'a'.repeat(20)}`, kind: 'human', displayName: 'Sam', removed: true }
+  const current = { id: `actor-${'b'.repeat(64)}`, handle: `human-${'b'.repeat(20)}`, kind: 'human', displayName: 'Sam' }
+  assert.equal(actorReference({ former, current }, 'sam'), current.id)
+  // Alone, the removed Actor's name passes through for the project to refuse as unknown; the ID and handle still reach it.
+  assert.equal(actorReference({ former }, 'Sam'), 'Sam')
+  for (const reference of [former.id, former.handle]) assert.equal(actorReference({ former, current }, reference), reference)
+  // Two current Actors with one name are still refused with both candidates.
+  const twin = { ...current, id: `actor-${'c'.repeat(64)}`, handle: `human-${'c'.repeat(20)}` }
+  assert.throws(() => actorReference({ former, current, twin }, 'Sam'),
+    error => error.code === 'AMBIGUOUS_ACTOR' && error.details.candidates.length === 2)
+})
