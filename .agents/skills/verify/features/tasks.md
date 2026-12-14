@@ -32,6 +32,11 @@ the CLI and a real service, and covers a change between pages, an unusable
 operation index (`page.index: "fallback"`), no snapshot built and no side effects.
 `test/client-cli.test.js` and `test/client-local-admission.test.js` cover the
 client proxy, local admission and an enrolled replica reopened with its hub down.
+Through the client proxy, `--assignee`, `--to` and `handoff --to` also take an
+Actor's name as the client shows it (`lib/client-proxy.js actorReference`); an
+exact ID or handle wins, a shared name fails with `AMBIGUOUS_ACTOR` and its
+candidates, and the author stays the credential's Actor. `test/client-cli.test.js`
+covers each, with `--project` names and `AMBIGUOUS_PROJECT`.
 `node scripts/bench-work.js` compares bytes, latency, peak memory and snapshot
 builds with the full board read on boards of 100 and 10,000 operations.
 
