@@ -88,6 +88,16 @@ for (const engine of [chromium, webkit]) it(`shows stale reads, approval blocks,
     await second.getByText('Queued in Pardner').waitFor()
     await thread.getByText(/Dispatch held: Awaiting this controller/).waitFor()
 
+    // Work withdrawn before T3 started a run has nothing to judge or record.
+    await followUp.fill('Never send this')
+    await thread.getByRole('button', { name: 'Queue follow-up' }).click()
+    const withdrawn = thread.getByRole('article').filter({ hasText: 'Never send this' })
+    await withdrawn.getByRole('button', { name: 'Withdraw follow-up' }).click()
+    await withdrawn.getByText('Ended: cancelled').waitFor()
+    await withdrawn.getByText('Cancelled before submission').waitFor()
+    assert.equal(await withdrawn.getByLabel('Verdict evidence').count(), 0)
+    assert.equal(await withdrawn.getByLabel('Record artifact').count(), 0)
+
     // T3 becomes unreachable: the last read is shown as stale rather than current.
     const port = new URL(t3.origin).port
     await t3.stop()
