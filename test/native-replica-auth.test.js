@@ -12,6 +12,7 @@ import { fetchMachineResponse } from '../lib/machine-response.js'
 import { initiateHandshake } from '../lib/machine-handshake.js'
 import { RecordStore } from '../lib/record-store.js'
 import { buildRecord, removalFor } from '../lib/membership.js'
+import { generateMachineKey } from '../lib/machine-key.js'
 import { admitMembers, handshakeSocket, hubRuntime, replicaRuntime, signedRequest, testProject } from '../support/machines.js'
 
 // Transport admission at the project runtime (docs/PARDNER-TRUST-DESIGN.md, section 5): another machine reaches a
@@ -227,6 +228,105 @@ it('removal received from a locally revoked signer leaves the durable membership
     assert.equal(member.records.get(historicalRemoval.recordId), undefined)
     assert.equal(member.status().hubRefusal, null)
     assert.ok(member.membership().machines.some(machine => machine.id === project.keys[0].machineId))
+  })
+})
+
+/**
+ * How many times a replica may ask the hub in `window` ms once it declines the hub's removal proof: the first recheck
+ * after one retry interval, each later one after twice the last, up to 64 intervals (docs/PARDNER-CLIENT.md).
+ */
+function declinedRecheckBound(window, retryMs) {
+  let asks = 1, elapsed = 0
+  for (let step = 0; ; step++) {
+    elapsed += retryMs * 2 ** Math.min(step, 6)
+    if (elapsed > window) return asks
+    asks++
+  }
+}
+
+it('a removal proof this machine’s records decline is its own state, keeps local work, and is rechecked on a growing interval (#317)', { timeout: 60000 }, async t => {
+  await withHub(async ({ root, project, hub, replica }) => {
+    const server = await hub()
+    const directory = join(root, 'declining')
+    const [self] = project.keys
+    const admin = project.stranger
+    const adminAdmission = project.admit(admin, 3, 'admin')
+    const staleRemoval = project.remove(self, admin)
+    await (await replica(server, 0, directory)).close()
+    // While this machine is offline, the hub accepts the admin's removal of it, then the owner's removal of the admin.
+    await server.store.addRecords([adminAdmission])
+    await server.store.addRecords([staleRemoval])
+    await server.store.addRecords([project.remove(admin)])
+    assert.ok(server.store.records.membership().removedMachines.includes(self.machineId))
+    // This machine heard of the admin's removal first (from another member), so its store refuses the admin's later record.
+    const store = new RecordStore(join(directory, 'records.sqlite'), project.projectId)
+    try { store.admit([adminAdmission, project.remove(admin)]) } finally { store.close() }
+
+    const retryMs = 20, window = 1000
+    const member = replicaRuntime(directory, project, 0, { hub: server, actors, retryMs })
+    const counts = { evaluations: 0, dials: 0, requests: 0 }
+    const learn = member.learnRemoval, handshake = member.hubHandshake
+    member.learnRemoval = function (records) { counts.evaluations++; return learn.call(this, records) }
+    member.hubHandshake = function (...args) { counts.dials++; return handshake.apply(this, args) }
+    try {
+      await member.init()
+      const send = member.hubSession.send
+      member.hubSession.send = (...args) => { counts.requests++; return send(...args) }
+      await eventually(() => counts.evaluations > 0, 'the hub never offered its removal proof')
+      const verdict = JSON.stringify(member.records.membership()), stored = member.records.all().map(record => record.recordId)
+
+      const created = await member.execute({ operationId: randomUUID(), actorId: 'alice', type: 'task.create', payload: { title: 'Saved while the hub disagrees' } })
+      assert.equal(created.status.savedLocally, true, 'the operation is acknowledged only after it is saved here')
+      assert.equal(created.syncPending, true)
+
+      for (const key of Object.keys(counts)) counts[key] = 0
+      await delay(window)
+      const measured = { ...counts }
+      const status = member.status()
+      t.diagnostic(`window ${window} ms at retryMs ${retryMs}: ${JSON.stringify(measured)}`)
+      t.diagnostic(`status: ${JSON.stringify({ hubRefusal: status.hubRefusal, syncError: status.syncError,
+        acknowledgementError: status.acknowledgementError, storageError: status.storageError, removalDeclined: status.removalDeclined })}`)
+
+      // The declined proof never marks the machine removed, and repeated offers leave the durable verdict as it was.
+      assert.equal(member.records.membership().removedMachines.includes(self.machineId), false)
+      assert.notEqual(status.hubRefusal?.code, 'REVOKED')
+      assert.equal(JSON.stringify(member.records.membership()), verdict)
+      assert.deepEqual(member.records.all().map(record => record.recordId), stored)
+      assert.equal(member.records.get(staleRemoval.recordId), undefined)
+      assert.equal(status.savedLocally, true)
+      assert.equal(status.storageError, null)
+      // Its own state: the hub reports this machine removed, and this machine's records decline the proof.
+      assert.equal(status.removalDeclined?.reason, 'Signer was removed before this record arrived')
+      assert.ok(status.removalDeclined.offers >= 1)
+      assert.ok(Date.parse(status.removalDeclined.since) <= Date.parse(status.removalDeclined.nextCheckAt))
+      // Only the sync socket asks again, on the growing interval.
+      const bound = declinedRecheckBound(window, retryMs)
+      assert.equal(measured.requests, 0, 'no acknowledgement request goes to a hub that reports this machine removed')
+      assert.ok(measured.dials <= bound, `${measured.dials} dials in ${window} ms; at most ${bound}`)
+      assert.ok(measured.evaluations <= bound, `${measured.evaluations} proof evaluations in ${window} ms; at most ${bound}`)
+
+      // New membership evidence ends the wait at once.
+      const waiting = await eventually(() => {
+        const declined = member.status().removalDeclined
+        return Date.parse(declined.nextCheckAt) - Date.now() > 300 && declined
+      }, 'the recheck interval never grew')
+      const dials = counts.dials
+      member.admitRecords([project.admit(generateMachineKey(), 4)])
+      await eventually(() => counts.dials > dials, 'new membership evidence did not trigger a recheck')
+      assert.ok(Date.now() < Date.parse(waiting.nextCheckAt), 'the recheck waited out its interval')
+      await eventually(() => member.status().removalDeclined?.offers > waiting.offers, 'the recheck was not declined again')
+      assert.equal(member.records.membership().removedMachines.includes(self.machineId), false)
+
+      // A later proof this machine's records accept still stops sync.
+      await server.store.addRecords([project.trust.remove(project.owner, self.machineId)])
+      await eventually(() => member.status().hubRefusal?.code === 'REVOKED', 'the accepted removal was never applied')
+      assert.equal(member.status().hubRefusal.proof, 'verified')
+      assert.equal(member.status().removalDeclined, null)
+      assert.ok(member.records.membership().removedMachines.includes(self.machineId))
+      for (const key of Object.keys(counts)) counts[key] = 0
+      await delay(350)
+      assert.deepEqual(counts, { evaluations: 0, dials: 0, requests: 0 }, 'a removed machine asks the hub nothing more')
+    } finally { await member.close() }
   })
 })
 
