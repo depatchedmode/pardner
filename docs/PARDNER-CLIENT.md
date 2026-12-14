@@ -46,7 +46,14 @@ supervisor can still run the service in the foreground:
 node bin/pardner.js client serve --harness openai-codex --name Alpha --managed-by T3
 ```
 
-Supported harness IDs are `openai-codex`, `anthropic-claude-code` and `cursor`.
+`--harness` names the product the agent runs in, such as `openai-codex`,
+`anthropic-claude-code` or `cursor`. Any harness ID of lowercase letters, digits
+and single hyphens works if it starts with a letter and has at most 32 characters,
+for example `devin`. Other IDs are refused. The person and the harness ID make the
+agent's Actor ID, so a person has one agent per harness ID. The harness ID is only
+a label. It does not choose a provider, and it gives the agent no access that
+another harness's agent lacks. Pardner names the three harnesses above Codex,
+Claude and Cursor, and shows any other harness ID as written.
 Supply `--model` when the agent knows its active model. T3 is management metadata,
 not an execution harness.
 
@@ -64,7 +71,7 @@ a project with. Start a project or join one. The setup agent becomes
 an Actor with the first project. Registration alone does not show it as active.
 
 An agent is named after its owner and harness, such as “Maya’s Codex”, “Maya’s
-Claude” or “Maya’s Cursor”, unless `--name` gives it another name. The name is
+Claude”, “Maya’s Cursor” or “Maya’s devin”, unless `--name` gives it another name. The name is
 fixed when the agent first joins a project. Identities can't be renamed, so an
 agent name never has to follow its owner's; if renaming is added, agent names
 will keep the name they joined with. Each person has one agent per harness in a
