@@ -109,8 +109,17 @@ agent can run coordination commands with `--token-file`.
 This is a minimal attach. Standalone bridges select each mapping's local Actor
 credential; client bridges continue to accept exactly one grant Actor.
 
-`status` reports persisted observations, not a process-liveness guarantee; use
-your terminal or supervisor to check whether the bridge process is still running.
+`status` reports the bridge's persisted observations and checks whether any
+process holds the inbox exclusively. The operating system releases that hold
+when the bridge exits, however it exits. If no process holds it, a bridge
+recorded as `running` reports `stale` (it exited without stopping, for example
+after SIGKILL or a crash) and `connected` observations report `unknown`. Restart
+with `bridge run`: it marks a dispatch the exited bridge had begun as `uncertain`
+and reconciles it against harness history before dispatching more. A bridge's
+exit never marks a delivery accepted. The check cannot tell a hung bridge from a
+working one, because a hung process still holds the inbox; use your supervisor
+for that. A status check that coincides with a bridge start can make that start
+fail with `STORAGE_IN_USE`; start it again.
 
 Stop and restart to apply configuration changes. Explicit task/sender allowlists
 can be expanded or revoked. Received work retains its original Actor, endpoint,
