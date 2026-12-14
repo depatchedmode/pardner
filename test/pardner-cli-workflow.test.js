@@ -144,3 +144,31 @@ it('refuses standalone data from before Actor credentials and data whose credent
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+it('shows the --actor that registers the first Actor and keeps unknown authors unknown afterwards', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-first-actor-'))
+  const service = await startCliService(directory)
+  const register = (id, actor) => cli(directory, ['actors', 'register', id, '--handle', id, '--kind', 'human', '--actor', actor])
+  try {
+    const mismatched = await register('priya', 'pkumar')
+    assert.notEqual(mismatched.code, 0)
+    assert.equal(mismatched.result.error.code, 'UNKNOWN_ACTOR')
+    assert.match(mismatched.result.error.message, /first Actor must author its own registration/)
+    assert.match(mismatched.result.error.message, /--actor priya\b/)
+    await assert.rejects(stat(join(directory, 'actor-credentials', 'priya.json')), { code: 'ENOENT' })
+
+    const corrected = await register('priya', 'priya')
+    assert.equal(corrected.code, 0, corrected.stdout + corrected.stderr)
+    assert.equal(corrected.result.result.actorId, 'priya')
+    const listed = await cli(directory, ['actors', 'list', '--actor', 'priya'])
+    assert.deepEqual(listed.result.actors.map(actor => actor.id), ['priya'])
+
+    const unknown = await register('omar', 'pkumar')
+    assert.equal(unknown.result.error.code, 'UNKNOWN_ACTOR')
+    assert.equal(unknown.result.error.message, 'Unknown Actor: pkumar')
+    assert.equal((await register('omar', 'priya')).code, 0)
+  } finally {
+    await service.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
