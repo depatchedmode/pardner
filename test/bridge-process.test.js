@@ -1,7 +1,8 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { spawn } from 'node:child_process'
+import { spawn, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { mkdtemp, rm, writeFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -10,7 +11,9 @@ import { WebSocketServer } from 'ws'
 import { BridgeInbox } from '../lib/bridge-inbox.js'
 import { withWorkspaceServer } from '../support/workspace-test.js'
 
-it('SIGKILL during a real CLI dispatch preserves intake and reconciles without another turn/start', { timeout: 15000 }, () => withWorkspaceServer(async ({ directory, server, create, context, operation }) => {
+const execFileAsync = promisify(execFile)
+
+it('SIGKILL during a real CLI dispatch reports a stale bridge, preserves intake and reconciles without another turn/start', { timeout: 15000 }, () => withWorkspaceServer(async ({ directory, server, create, context, operation }) => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-bridge-process-'))
   const harness = new WebSocketServer({ host: '127.0.0.1', port: 0 })
   await once(harness, 'listening')
@@ -59,9 +62,24 @@ it('SIGKILL during a real CLI dispatch preserves intake and reconciles without a
       children.push(child); child.stdout.resume(); child.stderr.resume()
       return child
     }
+    const status = async () => {
+      const { stdout } = await execFileAsync(process.execPath, ['bin/pardner.js', 'bridge', 'status', '--config', configPath])
+      const { states, deliveries } = JSON.parse(stdout)
+      return { ...Object.fromEntries(states.map(({ scope, state }) => [scope, state])), deliveries }
+    }
     const first = launch()
     await eventually(() => dispatchCount === 1)
+    const live = await status()
+    assert.equal(live.bridge, 'running')
+    assert.equal(live.source, 'connected')
     await stop(first, 'SIGKILL')
+    const killed = await status()
+    assert.match(killed.bridge, /^stale: .*bridge run/)
+    assert.match(killed.source, /^unknown: /)
+    assert.match(killed['delivery:builder'], /^unknown: /)
+    // Process death says nothing about whether the harness accepted the in-flight dispatch.
+    assert.deepEqual(killed.deliveries.map(({ state, turnId, dispatchedAt }) => ({ state, turnId, dispatchedAt })),
+      [{ state: 'dispatching', turnId: null, dispatchedAt: null }])
     inbox = new BridgeInbox(join(config.inboxDirectory, 'inbox.sqlite'), { workspaceId: config.workspaceId, replicaId: config.replicaId })
     assert.equal(inbox.rows()[0].state, 'dispatching')
     assert.equal((await server.store.pendingDeliveries('builder')).mentions.length, 0)
@@ -71,6 +89,9 @@ it('SIGKILL during a real CLI dispatch preserves intake and reconciles without a
     assert.equal(dispatchCount, 1)
     await stop(second, 'SIGTERM')
     assert.equal(second.exitCode, 0)
+    const stopped = await status()
+    assert.equal(stopped.bridge, 'stopped')
+    assert.match(stopped.source, /^unknown: /)
   } finally {
     for (const child of children) await stop(child, 'SIGKILL')
     inbox?.close()
