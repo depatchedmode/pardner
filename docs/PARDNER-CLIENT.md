@@ -52,8 +52,8 @@ and single hyphens works if it starts with a letter and has at most 32 character
 for example `devin`. Other IDs are refused. The person and the harness ID make the
 agent's Actor ID, so a person has one agent per harness ID. The harness ID is only
 a label. It does not choose a provider, and it gives the agent no access that
-another harness's agent lacks. Pardner names the three harnesses above Codex,
-Claude and Cursor, and shows any other harness ID as written.
+another harness's agent lacks. Default agent names use Codex, Claude and Cursor for
+the three harnesses above, and any other harness ID as written.
 Supply `--model` when the agent knows its active model. T3 is management metadata,
 not an execution harness.
 

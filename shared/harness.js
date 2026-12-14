@@ -8,8 +8,18 @@ const HARNESS_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 
 export const isHarnessId = value => typeof value === 'string' && value.length <= HARNESS_ID_LIMIT && HARNESS_ID.test(value)
 
-/** The harnesses Pardner has a name for. "Maya’s Claude" is an agent's default name, so these names stay fixed. */
-export const KNOWN_HARNESSES = new Map([['openai-codex', 'Codex'], ['anthropic-claude-code', 'Claude'], ['cursor', 'Cursor']])
+/**
+ * The harnesses Pardner has names for. `name` is the word in an agent's default name ("Maya’s Claude"); the hub and a
+ * joining machine both compute that name, so it stays fixed. `product` is what the harness is called where it is shown.
+ */
+export const KNOWN_HARNESSES = new Map([
+  ['openai-codex', { name: 'Codex', product: 'Codex' }],
+  ['anthropic-claude-code', { name: 'Claude', product: 'Claude Code' }],
+  ['cursor', { name: 'Cursor', product: 'Cursor' }],
+])
 
-/** A known harness's name, otherwise the ID itself. */
-export const harnessName = harnessId => KNOWN_HARNESSES.get(harnessId) ?? harnessId
+/** A known harness's word for a default agent name, otherwise the ID itself. */
+export const harnessName = harnessId => KNOWN_HARNESSES.get(harnessId)?.name ?? harnessId
+
+/** A known harness's product name, otherwise the ID itself. */
+export const harnessProduct = harnessId => KNOWN_HARNESSES.get(harnessId)?.product ?? harnessId
