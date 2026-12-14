@@ -1905,11 +1905,11 @@ for (const engine of [chromium, webkit]) it(`reconciles a retried edit and keeps
     const attempts = []
     let release
     const held = new Promise(resolve => { release = resolve })
+    // The first attempt never reaches the service: a write that lands is confirmed from the board without Retry.
     await page.route(operations, async route => {
       const operation = route.request().postDataJSON()
       attempts.push(operation)
       if (attempts.length === 1) {
-        assert.equal((await route.fetch()).status(), 200)
         await route.abort('failed')
       } else {
         await held
@@ -1996,7 +1996,7 @@ for (const engine of [chromium, webkit]) it(`recovers the inline Outcome select 
     await alert.getByRole('button', { name: 'Dismiss', exact: true }).click()
     await page.unroute('**/automerge/operations')
 
-    // Lost response: Retry replays the same operation exactly once.
+    // Lost request: Retry replays the same operation exactly once. A lost reply is confirmed from the board instead.
     const attempts = []
     let lost = false
     await page.route('**/automerge/operations', async route => {
@@ -2004,7 +2004,6 @@ for (const engine of [chromium, webkit]) it(`recovers the inline Outcome select 
       if (operation.type === 'task.update') attempts.push(operation)
       if (operation.type === 'task.update' && !lost) {
         lost = true
-        assert.equal((await route.fetch()).status(), 200)
         await route.abort('failed')
       } else await route.continue()
     })
