@@ -15,7 +15,7 @@ import { disputedOutcomeText } from './record-conflicts.js'
 import { BoardStatus, PendingReplication } from './BoardStatus.jsx'
 import { isNewComment } from './comments.js'
 import { mentionHint, remarkMentionChips, unmatchedHandles } from './mentions.js'
-import { describeEvent, sortEvents } from './events.js'
+import { describeEvent, sortEvents, table } from './events.js'
 import { boardData, dictionary } from './board-data.js'
 import { emptyFields, unreadableLines } from './unreadable.js'
 import { useActivityPages } from './activity-pages.js'
@@ -110,6 +110,25 @@ const FORM_SLOTS = ['task.update', 'task.handoff', 'todo.add', 'comment.add', 't
 const labelActor = (actor) =>
   actor ? `${actor.displayName || actor.handle} · ${actor.kind}` : 'Unassigned'
 
+// Refusals the service gives every retry of the same request. The saved request is kept, with the refusal, until the
+// person discards it: an integrity conflict means its retry key already names more than one acknowledged request.
+const REFUSED_FOR_GOOD = ['OPERATION_INTEGRITY_CONFLICT', 'REVOKED']
+const SAVED_REQUEST_ACTIONS = table({
+  'task.create': 'Create task', 'task.update': 'Edit', 'task.resolve': 'Resolve a conflict on', 'task.handoff': 'Hand off',
+  'task.link-issue': 'Link an issue to', 'task.unlink-issue': 'Unlink an issue from', 'todo.add': 'Assign a to-do on',
+  'todo.complete': 'Complete a to-do on', 'comment.add': 'Comment on', 'comment.resolve': 'Keep one version of a comment on',
+  'read.mark': 'Mark comments read on', 'goal.update': 'Edit goal', 'goal.resolve': 'Resolve a conflict on goal',
+  'vein.update': 'Edit vein', 'vein.resolve': 'Resolve a conflict on vein',
+})
+/** A saved request in words: what it asks for, on which record as the board names it now, and for whom. */
+function savedRequestText({ type, payload }, doc, actors) {
+  const record = type === 'task.create' ? payload
+    : payload.goalId ? doc.goals[payload.goalId] : payload.veinId ? doc.veins[payload.veinId]
+      : doc.tasks[payload.taskId ?? doc.comments[payload.commentId]?.taskId]
+  const to = payload.to ? ` to ${actors[payload.to] ? labelActor(actors[payload.to]) : payload.to}` : ''
+  return `${SAVED_REQUEST_ACTIONS[type] ?? type} ${record ? `“${record.title}”` : 'a record that isn’t on this board'}${to}`
+}
+
 // Only an Outcome select sends an update of the outcome alone: the edit form has no Outcome field, and veins and
 // goals have no other update control. Read from the request itself, so a replay after a reload is recognised too.
 function outcomeSelectTarget({ type, payload } = {}) {
@@ -185,7 +204,7 @@ function MarkdownBody({ children, extraPlugins = [], labelFor, assigneeHandle })
 }
 // Buttons are type="button": the notice can sit inside the form that failed.
 // `notice` replaces the server text when an Outcome select was refused: that control keeps no draft.
-function ErrorNotice({ error, retry, busy, onDismiss, notice = null }) {
+function ErrorNotice({ error, retry, discard, busy, onDismiss, notice = null }) {
   if (!error) return null
   const follow = notice?.detail ?? (error.code === 'STALE_UPDATE'
     ? 'Your draft is preserved. Review the latest context before making a new edit.'
@@ -194,8 +213,9 @@ function ErrorNotice({ error, retry, busy, onDismiss, notice = null }) {
     <div className="error" role="alert">
       <strong>{notice?.heading ?? error.message}</strong>
       {(notice || error.code === 'STALE_UPDATE' || !error.preflight) && <p>{follow}</p>}
-      {(retry || onDismiss) && <div className="actions">
+      {(retry || discard || onDismiss) && <div className="actions">
         {retry && <button type="button" aria-disabled={busy} onClick={retry}>Retry saved request</button>}
+        {discard && <button type="button" onClick={discard}>Discard saved request</button>}
         {onDismiss && <button type="button" onClick={onDismiss}>Dismiss</button>}
       </div>}
     </div>
@@ -673,6 +693,9 @@ export function Workspace({ config, reloadConfiguration, session }) {
         ].includes(failure.code)
       ) {
         try { client.savePending(null); setPending(null) } catch (storageFailure) { setError(storageFailure) }
+      } else if (REFUSED_FOR_GOOD.includes(failure.code)) {
+        const refused = { ...operation, refusal: { code: failure.code, message: failure.message } }
+        try { client.savePending(refused); setPending(refused) } catch (storageFailure) { setError(storageFailure) }
       }
       return null
     } finally {
@@ -751,7 +774,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     setView('goals')
   }
   // One routed message: inside the open panel (beside the form that failed), else under the header.
-  // A pending request keeps Retry and cannot be dismissed, wherever the message sits.
+  // A pending request keeps Retry, or Discard once refused for good, and cannot be dismissed, wherever the message sits.
   const errorSlot = !error ? null : /^(goal|vein)\./.test(errorOrigin?.type ?? '') ? (view === 'goals' ? 'record' : 'page')
     : creating ? 'create' : selected
     ? (errorOrigin?.taskId === selected ? errorOrigin.type : 'panel') : 'page'
@@ -769,29 +792,46 @@ export function Workspace({ config, reloadConfiguration, session }) {
   if (outcomeNotice?.by && outcomeRead && outcomeRead.settled !== outcomeNotice.by) refusedOutcome.settle(outcomeNotice.by)
   const errorNotice = <ErrorNotice
     error={error}
-    retry={pending ? retrySavedRequest : null}
+    retry={pending && !pending.refusal ? retrySavedRequest : null}
+    discard={pending?.refusal ? discardSavedRequest : null}
     busy={busy}
     onDismiss={pending ? null : () => setError(null)}
     notice={outcomeNotice}
   />
   const pendingTodoId = pending?.type === 'todo.complete' && doc.comments[pending.payload.commentId]?.taskId === selected
     ? pending.payload.commentId : null
-  const pendingNotice = pending && !error && <div className="notice">
+  const pendingNotice = pending && !error && (pending.refusal ? <div className="notice warning">
+    <p><strong>A saved request was refused:</strong> {savedRequestText(pending, doc, actors)}.</p>
+    <p>{pending.refusal.message}</p>
+    <p>Retrying won’t change this. Discard it to make other changes; your drafts are kept. Retry key {pending.operationId}.</p>
+    <button type="button" onClick={discardSavedRequest}>Discard saved request</button>
+  </div> : <div className="notice">
     A request is awaiting confirmation.{' '}
     <button type="button" aria-disabled={busy} onClick={retrySavedRequest}>Retry saved request</button>
-  </div>
+  </div>)
   const todoNotice = errorSlot === 'todo.complete' ? { id: errorOrigin.todoId, content: errorNotice }
     : pendingTodoId && !error && !busy ? { id: pendingTodoId, content: pendingNotice } : null
-  function retrySavedRequest(event) {
-    if (inflight.current) return
-    const button = event.currentTarget
+  // When the pressed button goes away, focus moves to what replaces it rather than to <body>.
+  function refocusAfter(button) {
     if (document.activeElement === button) retryFocus.current = {
       button,
       panel: button.closest('.side-panel'),
       record: button.closest('[data-goal-id], [data-vein-id]'),
       todo: button.closest('.task-todo-row'),
     }
+  }
+  function retrySavedRequest(event) {
+    if (inflight.current) return
+    refocusAfter(event.currentTarget)
     void submit(null, null, { replay: pending })
+  }
+  // Only the person discards a refused request; nothing is sent, and every draft stays as typed.
+  function discardSavedRequest(event) {
+    if (inflight.current) return
+    refocusAfter(event.currentTarget)
+    try { client.savePending(null) } catch (failure) { setError(failure); return }
+    setPending(null)
+    setError(null)
   }
   // Closing a panel clears its message but never the pending request; the page notice then offers Retry.
   const closeCreate = () => { setCreating(false); setError(null) }
