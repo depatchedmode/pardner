@@ -1047,7 +1047,7 @@ async function measureNamePlaces(page, project, deviceInvitation) {
     controls: ['.client-header .board-status', '.client-header .avatar-stack', '.client-header .people-button'] })
 
   await switcher.click()
-  const menu = page.getByRole('menu', { name: 'Projects' })
+  const menu = page.locator('.project-menu')
   await menu.waitFor()
   places.switcher = await measureName(page, { name: '.project-menu [aria-checked="true"] .menu-label',
     within: ['.project-menu [aria-checked="true"]', '.project-menu'] })
