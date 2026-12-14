@@ -9,12 +9,13 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket, WebSocketServer } from 'ws'
 import AutomergeSyncServer from '../automerge-sync-server.js'
-import { HandshakeError, PROOF_MAX_BYTES, PROOF_MAX_RECORDS, initiateHandshake, respondHandshake } from '../lib/machine-handshake.js'
+import { HandshakeError, PROOF_MAX_BYTES, PROOF_MAX_RECORDS, initiateHandshake, proofExcess, respondHandshake } from '../lib/machine-handshake.js'
 import { publicKeyFromMachineId } from '../lib/machine-key.js'
 import { fetchMachineResponse, machineAnswer } from '../lib/machine-response.js'
 import { SessionClient, SessionServer } from '../lib/machine-session.js'
 import { computeMembership } from '../lib/membership.js'
 import { RecordStore } from '../lib/record-store.js'
+import { canonical } from '../lib/workspace-schema.js'
 import { admitMembers, hubRuntime, replicaRuntime, testProject } from '../support/machines.js'
 
 // A replica bounds the membership records another machine sends it during session setup (#316) before it evaluates
@@ -141,6 +142,19 @@ const paths = [
   { name: 'HTTP welcome', open: httpSession, answer: records => ({ records: records(project.all) }) },
   { name: 'HTTP refusal', open: httpSession, answer: records => ({ records: records(removal), refuse: true }) },
 ]
+
+it('the limits count records and the bytes of their canonical JSON, inclusive', () => {
+  // {"p":"…"} is 8 bytes around its text; the array adds its brackets.
+  const exactly = [{ p: 'x'.repeat(PROOF_MAX_BYTES - 10) }]
+  assert.equal(Buffer.byteLength(canonical(exactly)), PROOF_MAX_BYTES)
+  assert.equal(proofExcess(exactly), null)
+  assert.equal(proofExcess([{ p: 'x'.repeat(PROOF_MAX_BYTES - 9) }]), 'bytes')
+  assert.equal(proofExcess(Array.from({ length: PROOF_MAX_RECORDS }, () => ({}))), null)
+  assert.equal(proofExcess(Array.from({ length: PROOF_MAX_RECORDS + 1 }, () => ({}))), 'records')
+  const records = [...project.all, profile(1, { extra: ['é', { b: 1, a: 2 }] })]
+  assert.equal(proofExcess(records), null)
+  assert.equal(sizeOf(records), Buffer.byteLength(canonical(records)))
+})
 
 it('an oversized membership proof is refused before any of it is evaluated, on every session-setup path and transport', { timeout: 120000 }, async t => {
   for (const by of ['records', 'bytes']) {
