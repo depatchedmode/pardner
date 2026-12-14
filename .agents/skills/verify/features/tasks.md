@@ -53,7 +53,13 @@ lost-response case checks identical operation attempts and exactly one comment
 through CLI readback. The edit retry exercise holds the saved request,
 checks keyboard focus during and after retry, and verifies the same operation is
 replayed. It also retries from the board after reloading, then saves text typed
-after the original request from the rebased draft. The refused-request cases
+after the original request from the rebased draft. When a create or task edit
+lands and only its reply is lost, the live board names the request's stored
+operation ID (or the task that ID created), and the saved request clears without
+Retry. The lost-reply cases check that for the Outcome select, the edit form and
+**Create task**. With live updates held, Retry replays the same request once. A second
+**Create task** is refused while the request is saved. The same outcome or title from
+another Actor keeps the saved request and its Retry. The refused-request cases
 check that FORBIDDEN clears the saved request, and that OPERATION_INTEGRITY_CONFLICT
 or REVOKED keeps it with **Discard saved request** instead of Retry, names the
 change and the reason after a reload, sends nothing on discard, and keeps the
