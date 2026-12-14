@@ -120,11 +120,21 @@ for (const engine of [chromium, webkit]) it(`shows stale reads, approval blocks,
 
     await first.getByLabel('Verdict evidence').fill('Partial output reviewed; not accepted')
     await first.getByRole('button', { name: 'Reject' }).click()
-    await first.getByText('rejected by Alice').waitFor()
+    await first.locator('.verdicts').getByText('rejected by Alice').waitFor()
     const verdicts = await first.locator('.verdicts').innerText()
     assert.match(verdicts, /Execution\s+interrupted/)
     assert.match(verdicts, /Independent check\s+Not recorded/)
     assert.match(verdicts, /Human acceptance\s+rejected by Alice/)
+
+    // A later verdict of the same kind supersedes the earlier one, which stays listed with its evidence.
+    await first.getByLabel('Verdict evidence').fill('Partial registry is enough for now')
+    await first.getByRole('button', { name: 'Accept', exact: true }).click()
+    await first.locator('.verdicts').getByText('accepted by Alice').waitFor()
+    const history = first.getByRole('list', { name: 'Verdict history' }).getByRole('listitem')
+    assert.equal(await history.count(), 2)
+    assert.match(await history.nth(0).innerText(), /^Human acceptance: rejected by Alice · .* · superseded by a later verdict\s+Evidence: Partial output reviewed; not accepted$/)
+    assert.match(await history.nth(1).innerText(), /^Human acceptance: accepted by Alice · [^\n]*\s+Evidence: Partial registry is enough for now$/)
+    assert.doesNotMatch(await history.nth(1).innerText(), /superseded/)
 
     await openAgentSetup(page)
     await setupThread.getByLabel('Review evidence').fill('Confirmed the interrupted run ended')
