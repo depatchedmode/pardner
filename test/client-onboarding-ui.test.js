@@ -1041,7 +1041,8 @@ async function measureNamePlaces(page, project, deviceInvitation) {
   const places = {}
   const switcher = page.getByRole('button', { name: `Project: ${project.name}. Switch project`, exact: true })
   await switcher.waitFor({ timeout: 30000 })
-  await page.getByRole('button', { name: /^Project status, / }).waitFor({ timeout: 30000 })
+  // The status button is narrower while it is still checking; compare it once it shows the peer count.
+  await page.locator('.client-header .board-status .peer-count').waitFor({ timeout: 30000 })
   places.header = await measureName(page, { name: '.client-header .switcher > span', owner: '.client-header .switcher',
     within: ['.client-header .switcher', '.client-header .client-identity', '.client-header'],
     controls: ['.client-header .board-status', '.client-header .avatar-stack', '.client-header .people-button'] })
@@ -1051,11 +1052,16 @@ async function measureNamePlaces(page, project, deviceInvitation) {
   await menu.waitFor()
   places.switcher = await measureName(page, { name: '.project-menu [aria-checked="true"] .menu-label',
     within: ['.project-menu [aria-checked="true"]', '.project-menu'] })
+  // An unconfirmed earlier start names its project on the Start form.
+  await page.evaluate(name => sessionStorage.setItem('pardner:client:pending-create', JSON.stringify({ name, operationId: 'unconfirmed' })), project.name)
   await menu.getByRole('menuitem', { name: 'Start or join a project…' }).click()
   const back = page.getByRole('button', { name: `Back to ${project.name}`, exact: true })
   await back.waitFor()
   places.start = await measureName(page, { name: '.welcome > .back', within: ['.welcome > .back', '.welcome'],
     controls: ['.welcome form button.primary'] })
+  places.unconfirmed = await measureName(page, { name: '.welcome form p.muted:first-of-type', within: ['.welcome form', '.welcome'],
+    controls: ['.welcome form button.primary'] })
+  await page.evaluate(() => sessionStorage.removeItem('pardner:client:pending-create'))
   await page.getByRole('button', { name: 'Join a project' }).click()
   await page.getByRole('textbox', { name: 'Invitation' }).fill(deviceInvitation)
   await page.locator('.welcome form p[role="status"]', { hasText: project.name }).waitFor()
