@@ -21,6 +21,20 @@ Use `todo add`, `todos`, and `todo complete` to assign, find and finish a review
 in the original discussion. Check one item and one mention after a retry. The
 named Actor completes it, and Activity identifies the operation and signer.
 
+`tasks --assignee` and `todos` read one Actor's work through `GET
+/automerge/work` (`lib/work-read.js`) without building the board snapshot, 100
+matches a page, with `--limit`, `--cursor` and `--all`. A cursor from an earlier
+board version fails with `BOARD_CHANGED`. `test/work-read.test.js` (in
+`test:runtime`) compares every page size with filtering the full board at the same
+version, over conflicts, retries, ended tasks, deleted comments and concurrent
+completions. `test/pardner-cli-work.test.js` (in `test:cli`) does the same through
+the CLI and a real service, and covers a change between pages, an unusable
+operation index (`page.index: "fallback"`), no snapshot built and no side effects.
+`test/client-cli.test.js` and `test/client-local-admission.test.js` cover the
+client proxy, local admission and an enrolled replica reopened with its hub down.
+`node scripts/bench-work.js` compares bytes, latency, peak memory and snapshot
+builds with the full board read on boards of 100 and 10,000 operations.
+
 ## Driving it with CLI and Playwright
 
 `npm run verify:smoke` launches a disposable real service, checks readiness with

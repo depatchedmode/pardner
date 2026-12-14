@@ -249,6 +249,20 @@ even when the parent task has ended. Use `todos --assignee ACTOR` to look up
 someone else’s open to-dos. The request stays as written and findings can be
 added as ordinary comments in the same discussion.
 
+`tasks --assignee ACTOR` and `todos` read only that Actor's work. The local
+service finds the Actor's tasks or open to-dos without building the full board
+read and returns them with the same fields and in the same order. A page holds
+100 matches; `--limit N` sets 1 to 1000. While `page.complete` is false, pass
+`page.cursor` to `--cursor` with the same filters to read the next page. Every
+page of one read belongs to the board version of its first page. If the board
+changes between pages, the next page fails with `BOARD_CHANGED`, whose
+`details.boardVersion` is the current version; read again from the first page.
+`--all` returns every match in one response. `page.index` is `current` when
+issue links came from the operation index, and `fallback` when they were read
+from every operation because the index was missing, out of date or could not
+be used; the result is complete either way. It is `none` when the page needed
+no issue links. `tasks` without `--assignee` still reads the full board.
+
 `comment-delete COMMENT --revisions '["REVISION"]'` removes a comment from the
 conversation. Only its author can delete it, and an assigned to-do cannot be
 deleted; either refusal returns `FORBIDDEN`. Supply the comment revisions from
