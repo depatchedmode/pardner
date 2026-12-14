@@ -67,7 +67,7 @@ async function hostileHub(answer) {
       admit: async ({ requestMembership }) => {
         if (answer.restore) await requestMembership()
         if (answer.refuse) throw revoked()
-        return { records: answer.records, checkpoint: null, documentUrl: null }
+        return { records: answer.records, checkpoint: null, documentUrl: answer.documentUrl ?? null }
       } }).catch(error => { refusals.push(error); ws.close(4403) })
   })
   const sessions = new SessionServer({ key, projectId, acceptRoute: () => true, refusal: revoked,
@@ -329,6 +329,8 @@ it('after an oversized proof only the sync socket asks the hub again, on a growi
 
     member = await open()
     try {
+      // The replica opens only the document it holds.
+      answer.documentUrl = member.manifest.url
       answer.records = project.all
       await eventually(() => member.status().proofTooLarge === null, 'a welcome within the limits did not clear the oversized proof')
       await eventually(() => counts.requests > 0, 'the acknowledgement loop did not resume after a welcome within the limits')
