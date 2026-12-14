@@ -81,6 +81,14 @@ enrolls the acceptance topology through approvals.
   only from a replica that already recognizes the responder.
   `test/ticket-reconnect.test.js` checks a slow sealed welcome alongside early
   local readiness. The TLS relay rehearsal is tracked in #215.
+- **Proof limits (#316).** `test/membership-proof-limits.test.js`: a hub
+  answering on the native socket (sync and download phases) and over HTTP with
+  one record past the count limit, or past the byte budget, in its welcome,
+  after a restore's membership request, or in a removal refusal, is refused
+  with `PROOF_TOO_LARGE` before the replica's evaluator sees any record. A
+  proof at the count limit is evaluated and accepted. The replica runtime
+  reports `proofTooLarge`, never a removal, acknowledges local operations
+  meanwhile and reopens offline afterwards.
 - **Re-admission.** A removed machine key and a removed person's directory are
   refused with advice before taking a place; a fresh directory pairs as a new
   machine, or joins as a new person with a new person ID.
