@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import * as A from '@automerge/automerge'
-import { CANDIDATES_PER_PASS, MAX_CANDIDATES, SHARDS, createSignaturesData, keptCandidates, machineActor, machinePrefix, shardOf, signChange, storedSignatures, verifyChange } from '../lib/change-signatures.js'
+import { CANDIDATES_PER_PASS, MAX_CANDIDATES, SHARDS, createSignaturesData, isMapValue, keptCandidates, machineActor, machinePrefix, shardOf, signChange, storedSignatures, verifyChange } from '../lib/change-signatures.js'
 import { VerificationDeferred, machineIndex } from '../lib/attribution.js'
 import { ChangeLog } from '../lib/change-log.js'
 import { generateMachineKey } from '../lib/machine-key.js'
@@ -1045,6 +1045,141 @@ it('a change whose signature sits among hundreds of invalid candidates is examin
     assert.ok(examined.length >= Math.ceil(601 / CANDIDATES_PER_PASS), `the examination was not spread across slices: ${examined.length}`)
     assert.ok(attribution.verifications - start <= 601, `${attribution.verifications - start} verifications for 601 distinct values: some were verified again`)
   }, { hubOptions: { attribution: { quietMs: 400, pollMs: 100, checksKept: 40 } } })
+})
+
+/**
+ * A change by Bob's bare member that the hub holds and has verified, and a second change under its actor and sequence
+ * number whose genuine signature Bob stores behind `stored` other values: the hub has not seen the second change.
+ */
+async function crowdedEquivocation({ project, server, bob }, stored) {
+  const base = bob.board.doc()
+  const { hash: held } = writeTask(bob, 'Held by the hub')
+  bob.signatures.change(doc => { doc[shardOf(held)][held] = signChange(bob.key, project.projectId, held) })
+  const other = A.change(A.clone(base, { actor: A.getActorId(base) }), doc => { doc.name = new A.ImmutableString('Refused by the hub') })
+  const [refused] = A.getHeads(other)
+  const signature = signChange(bob.key, project.projectId, refused)
+  const junk = Array.from({ length: stored }, (_, index) => { const value = new Uint8Array(64); value[0] = index >> 8; value[1] = index & 255; return value })
+  bob.signatures.change(doc => { doc[shardOf(refused)][refused] = [...junk, signature] })
+  await eventually(() => server.store.attribution.stateOf(held).state === 'signed'
+    && storedSignatures(server.store.workspace.signatures.doc(), refused).length === stored + 1, 'the hub never held the first change and every value of the second', 60000)
+  // The sync message the hub refuses: it carries the second change (noteRefusedMessage).
+  const message = { type: 'sync', documentId: server.store.attribution.board.documentId, senderId: 'bob-peer',
+    data: A.encodeSyncMessage({ heads: [], need: [], have: [], changes: A.getChanges(base, other) }) }
+  return { held, refused, signature, message }
+}
+
+it('an equivocation whose refused change has thousands of stored values is proven in bounded passes, shown as being checked until then, and reading it verifies nothing', { timeout: 120000 }, async () => {
+  await withHub(async ({ project, server, bare }) => {
+    const attribution = server.store.attribution
+    const bob = await bare(1)
+    await eventually(() => bob.board.doc().operations && bob.signatures.doc().v, 'Bob never synced')
+    const stored = 2000
+    const { held, refused, signature, message } = await crowdedEquivocation({ project, server, bob }, stored)
+    // Every verification, counted by change, and every call to the verifier, a remembered result included.
+    const verified = new Map(), keep = attribution.keepCheck.bind(attribution), verifies = attribution.verifies.bind(attribution)
+    let calls = 0
+    attribution.keepCheck = (hash, ...rest) => { verified.set(hash, (verified.get(hash) ?? 0) + 1); return keep(hash, ...rest) }
+    attribution.verifies = (...args) => { calls++; return verifies(...args) }
+    const before = attribution.verifications
+    assert.equal(attribution.noteRefusedMessage(message, new Error('duplicate seq')), true)
+    const inCall = attribution.verifications - before
+    assert.ok(inCall <= 2 * CANDIDATES_PER_PASS, `reporting the conflict verified ${inCall} values in one call`)
+    const early = attribution.summary().equivocations[0]
+    assert.deepEqual(early.hashes, [held, refused])
+    assert.equal(early.proven, false, 'shown as proven before its proof was complete')
+    assert.equal(early.checking, true, 'not shown as being checked while its proof is incomplete')
+    // Reading the report again, with a new cache key each time, calls no verifier at all.
+    calls = 0
+    for (let index = 0; index < 3; index++) { attribution.version++; attribution.summary() }
+    assert.equal(calls, 0, `three reads of the summary called the verifier ${calls} times`)
+    // Proven after enough passes, each stored value verified once, and its genuine signature kept as the proof.
+    const report = await eventually(() => attribution.summary().equivocations[0].proven && attribution.summary().equivocations[0], 'the report was never proven', 60000)
+    assert.deepEqual([report.signed, report.checking], [[true, true], false])
+    assert.ok(verified.get(refused) <= stored + 1, `${verified.get(refused)} verifications for ${stored + 1} distinct values: some were verified again`)
+    const [key] = attribution.equivocations.keys()
+    await eventually(() => server.store.signatureCache.equivocationProofs(key).size === 2, 'the proof was never saved')
+    assert.ok(Buffer.from(server.store.signatureCache.equivocationProofs(key).get(refused)).equals(signature), 'the proof kept is not the genuine signature')
+    assert.match(reviewView(server.store.getDoc(), 'Board').listing, /signed two different changes with sequence number/)
+  })
+})
+
+it('a conflicting change whose signatures are still being checked is said to be so on the board and in client review, not unsigned', async () => {
+  const { reviewNotice } = await import('../ui-prototype/src/attribution.js')
+  const report = { document: 'board', actor: 'ab'.repeat(16), seq: 3, machineId: null, relayedBy: null, hashes: ['ab'.repeat(32), 'cd'.repeat(32)],
+    signed: [true, false], proven: false, checking: true }
+  const doc = report => ({ attribution: { summary: { equivocations: [report] }, review: [], waiting: [] }, activity: [] })
+  const notice = reviewNotice(doc(report).attribution).join('\n')
+  assert.match(notice, /conflicts with one already here, and their signatures are still being checked\./)
+  assert.doesNotMatch(notice, /signed/)
+  const { listing } = reviewView(doc(report), 'Board')
+  assert.match(listing, /conflicts with one already here; their signatures are still being checked\./)
+  assert.doesNotMatch(listing, /signed/)
+  // Once checked, each says which of the two is signed.
+  const checked = { ...report, checking: false }
+  assert.match(reviewNotice(doc(checked).attribution).join('\n'), /conflicts with one already here, and only one of them is signed\./)
+  assert.match(reviewView(doc(checked), 'Board').listing, /conflicts with one already here; only one of them is signed\./)
+})
+
+it('a signed change examined for a shard merge is released once the merge is written, so its results can be evicted again', { timeout: 90000 }, async () => {
+  await withHub(async ({ project, server, bare }) => {
+    const attribution = server.store.attribution
+    const bob = await bare(1)
+    await eventually(() => bob.board.doc().operations && bob.signatures.doc().v, 'Bob never synced')
+    const { hash } = writeTask(bob, 'Signed, then crowded'), shard = shardOf(hash)
+    const signature = signChange(bob.key, project.projectId, hash)
+    bob.signatures.change(doc => { doc[shard][hash] = signature })
+    await eventually(() => attribution.stateOf(hash).state === 'signed', 'the hub never verified the change')
+    // Forty values that sort before its signature, in one candidate list that keeps the signature too, so nothing is
+    // missing and no repair rewrites the entry while they arrive.
+    const junk = Array.from({ length: 40 }, (_, index) => { const value = new Uint8Array(64); value[2] = index + 1; return value })
+    bob.signatures.change(doc => { doc[shard][hash] = [...junk, signature] })
+    await eventually(() => storedSignatures(server.store.workspace.signatures.doc(), hash).length === 41, 'the values never arrived')
+    assert.ok(settleShard(attribution, shard) > 1, 'the values were all examined in one pass')
+    assert.equal(attribution.stateOf(hash).state, 'signed')
+    assert.ok(!attribution.examining.has(hash), 'a signed change examined for a merge stays pinned after the merge is written')
+  })
+})
+
+it('a shard whose deferred merge is no longer needed is released, on the hub and on a replica', { timeout: 90000 }, async () => {
+  await withHub(async ({ server, replica }) => {
+    const junk = Array.from({ length: 40 }, (_, index) => { const value = new Uint8Array(64); value[2] = index + 1; return value })
+    // Concurrent values at one shard key, one of them a map with forty values for a change no peer has: its merge takes
+    // passes. `winner` is written by the greater actor, so it is the value the shard key reads as.
+    const conflict = (handle, shard, hash, actors, winner) => {
+      const base = handle.doc()
+      const crowded = A.change(A.clone(base, { actor: actors[0] }), doc => { doc[shard] = { [hash]: junk } })
+      const other = A.change(A.clone(base, { actor: actors[1] }), doc => { doc[shard] = winner })
+      handle.update(doc => A.merge(A.merge(doc, crowded), other))
+    }
+    // On the hub: a conflicted shard's merge is deferred, then another writer makes the shard one map first.
+    const hub = server.store.attribution, hubSignatures = server.store.workspace.signatures
+    const hubHash = 'cd'.repeat(32), hubShard = shardOf(hubHash)
+    conflict(hubSignatures, hubShard, hubHash, ['a1'.repeat(16), 'a2'.repeat(16)], {})
+    hub.reader.changed(hubShard)
+    hub.resolveShards.add(hubShard)
+    hub.inPass(() => hub.resolveConflictedShards())
+    assert.ok(hub.merging.has(hubShard), 'the hub merged the shard in one pass')
+    hubSignatures.change(doc => { doc[hubShard] = {} })
+    hub.reader.changed(hubShard)
+    hub.inPass(() => hub.resolveConflictedShards())
+    assert.ok(!hub.resolveShards.has(hubShard))
+    assert.ok(!hub.merging.has(hubShard), 'a shard that left the hub’s list stays pinned')
+    // On a replica: writing its own signature into a shard that is not a map defers on the merge; once another writer
+    // has made the shard a map, the signature is written into it without one.
+    const member = await replica(0)
+    const own = member.attribution, ownSignatures = member.workspace.signatures
+    const memberHash = 'ef'.repeat(32), memberShard = shardOf(memberHash)
+    conflict(ownSignatures, memberShard, memberHash, ['b1'.repeat(16), 'b2'.repeat(16)], 'not a map')
+    own.reader.changed(memberShard)
+    assert.equal(isMapValue(ownSignatures.doc()[memberShard]), false, 'the shard key reads as a map')
+    const entry = { hash: `${memberShard}${'01'.repeat(31)}`, machineId: member.machineKey.machineId, signature: new Uint8Array(64).fill(9) }
+    assert.throws(() => own.inPass(() => own.writeEntries([entry])), VerificationDeferred)
+    assert.ok(own.merging.has(memberShard))
+    ownSignatures.change(doc => { doc[memberShard] = {} })
+    own.reader.changed(memberShard)
+    own.inPass(() => own.writeEntries([entry]))
+    assert.ok(!own.merging.has(memberShard), 'a shard written into as a map after its merge was deferred stays pinned')
+  })
 })
 
 // ---- What must always hold (docs/PARDNER-TRUST-DESIGN.md, section 3): views load, an honest signed change is
