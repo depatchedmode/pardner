@@ -1148,3 +1148,27 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `Respond`, `StoreCloseBegin`, `StoreCloseComplete`,
 `ReplicaReceive` and `ReplicaAckCommit`: no guard, effect, atomicity note,
 anchor, invariant, witness or mutation text changed.
+
+## Scoped work read mapping review (#386)
+
+The mapping records source revision `6113ecc776462b73d608087b75bdd222c1d6cc97`
+over `main` (`6879f2c9`).
+
+- `automerge-sync-server.js`: `GET /automerge/work` is one more board read
+  behind the same first middleware (stopping refuses it with 503) and the same
+  Actor-route admission as `GET /automerge/doc`. Its handler is synchronous: it
+  reads the current board, writes nothing, awaits nothing and responds before
+  `stop()` can take another step. `BOARD_CHANGED` joins the 409 refusals.
+- `lib/workspace-runtime.js`: `readWork()` reads the in-memory board at its
+  current heads through `lib/work-read.js`. Issue links use the operation index
+  through `readOperationIndex()`, the path `pagedSnapshot()` and
+  `taskContext()` already take. It changes no board, joins no operation queue,
+  flushes nothing and acknowledges nothing.
+
+The model's requests are operations, sync acknowledgements and upgrades; a read
+is none of them. Re-reviewed `Arrive`, `UpgradeArrive`, `ReplicaEdit`,
+`SyncDown`, `ReplicaSendAck`, `StopBegin`, `IdleConnectionEnds`, `Handle`,
+`BackgroundEnqueue`, `Respond`, `ReclaimIdle`, `ListenerClosed`,
+`StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive` and
+`ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
+witness or mutation text changed.
