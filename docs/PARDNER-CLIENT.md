@@ -532,6 +532,34 @@ browser shows **You were removed from “…”**, **This computer was removed f
 and the export command. It never shows the signed-out screen for a removal, and it
 offers no Retry: removal is permanent for that machine and person.
 
+**When the hub reports a removal this computer declines (#317).** The hub can
+report this machine removed with records that this computer's record store
+refuses. For example, the removal may be signed by an admin this
+computer already holds as removed, which the arrival rule refuses
+([trust design](PARDNER-TRUST-DESIGN.md), "Stale signers"). This computer then
+stays a member by its own records; the hub's word is not proof. `pardner status`
+shows `removalDeclined` with when the disagreement began (`since`), how many
+times the hub has offered such records (`offers`), why this computer's store
+refused them (`reason`) and when it asks the hub again (`nextCheckAt`). This is
+separate from a removal (`hubRefusal` with code `REVOKED` and proof
+`verified`), from an unreachable hub (`syncError`) and from a local storage
+failure (`storageError`).
+
+In this state you can keep working on this computer. Operations are
+acknowledged once they are saved here, the board reopens after a restart, and
+export keeps this copy's work. You cannot sync: the hub serves this machine
+nothing, so other members don't see your changes and `syncPending` stays true.
+Nothing on this computer can make the hub serve it. Ask the project's owner or an
+admin why the hub holds the removal; if it stands, join again from a fresh client
+directory, as after any removal.
+
+While the disagreement lasts, this computer asks the hub again only over its sync
+socket: after one second, then two, four and so on, at most once every 64
+seconds. The persistence acknowledgement and other signed requests to the hub
+wait. It asks at once when its own membership records change, and resumes normal
+sync as soon as the hub serves it again. If the hub later offers records this
+computer accepts, it treats the machine as removed at once.
+
 A paired machine has its own machine DID and acts for the existing person DID.
 If the first machine is lost or removed, other paired machines keep that
 person's project membership and Actors. Outside Pardner, whoever has the first

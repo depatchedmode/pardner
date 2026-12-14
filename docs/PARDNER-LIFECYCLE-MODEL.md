@@ -1148,3 +1148,30 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `Respond`, `StoreCloseBegin`, `StoreCloseComplete`,
 `ReplicaReceive` and `ReplicaAckCommit`: no guard, effect, atomicity note,
 anchor, invariant, witness or mutation text changed.
+
+## Declined removal proof mapping review (#317)
+
+The mapping records source revision `11c0f9b87502c46fba58a62843e51fdb7d6388c7`.
+Only `lib/workspace-runtime.js` changed among the mapped files, and only on the
+replica's hub-facing side:
+
+- `learnRemoval()` keeps a declined proof as `removalDeclined`, in memory, when
+  the record store refuses the records an authenticated hub offered. It admits
+  records exactly as before; `admitRecords()` now returns the store's result
+  instead of a count.
+- While `removalDeclined` is set, `scheduleSync()` and
+  `synchronizeAcknowledgement()` return before any request, as they already do
+  after a local removal, and the session's `send` refuses before the network.
+  The acknowledgement request is the unfair `ReplicaSendAck`, which may already
+  never happen; no acknowledgement is recorded without a verified receipt.
+- The sync socket's next dial waits for the recheck interval through the
+  adapter's `holdMs`. Native sync is the unfair `SyncDown`, which already
+  allows any delay. A welcome clears the state.
+- `status()` reports `removalDeclined`, which touches neither persistence nor
+  acknowledgement.
+
+Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `ReplicaReceive`,
+`ReplicaAckCommit`, `StoreCloseBegin` and `StoreCloseComplete`. Local
+operations still acknowledge after the persistence barrier, and shutdown
+draining is unchanged. No guard, effect, atomicity note, anchor, invariant,
+witness or mutation text changed.

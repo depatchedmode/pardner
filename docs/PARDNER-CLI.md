@@ -191,7 +191,12 @@ How machines authenticate:
   the socket connects. A failed request for the hub's persistence
   acknowledgement is reported in `acknowledgementError` and clears on the next
   answered request. The replica requires signed membership records before
-  treating a refusal as removal.
+  treating a refusal as removal. When the hub reports this machine removed and
+  this machine's record store declines the offered records, the replica stays a
+  member and `pardner status` shows `removalDeclined` (`since`, `offers`,
+  `reason`, `nextCheckAt`); it is `null` otherwise. Meanwhile only the sync
+  socket asks the hub again, on an interval that doubles from one second to
+  at most 64 seconds ([client guide](PARDNER-CLIENT.md#removal-roles-leaving-and-re-admission)).
 - **Inside one machine.** The client's own loopback hop to its project runtime keeps
   its local token and ticket, as do browser cookies, the operator token and agent
   grants. None of them is accepted between machines.
