@@ -271,7 +271,8 @@ it('a removal proof this machine’s records decline is its own state, keeps loc
     try {
       await member.init()
       const send = member.hubSession.send
-      member.hubSession.send = (...args) => { counts.requests++; return send(...args) }
+      // Counts requests that reach the network: the runtime refuses others synchronously, before fetching.
+      member.hubSession.send = (...args) => { const answer = send(...args); counts.requests++; return answer }
       await eventually(() => counts.evaluations > 0, 'the hub never offered its removal proof')
       const verdict = JSON.stringify(member.records.membership()), stored = member.records.all().map(record => record.recordId)
 
