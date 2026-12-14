@@ -67,7 +67,7 @@ async function hostileHub(answer) {
         if (answer.restore) await requestMembership()
         if (answer.refuse) throw revoked()
         return { records: answer.records, checkpoint: null, documentUrl: null }
-      } }).catch(() => ws.terminate())
+      } }).catch(() => ws.close(4403))
   })
   const sessions = new SessionServer({ key, projectId, acceptRoute: () => true, refusal: revoked,
     member: machineId => answer.refuse ? null : publicKeyFromMachineId(machineId),
