@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { once } from 'node:events'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { STORAGE_LOCK_PREFIX } from '../lib/storage-lease.js'
 import { withStorage, fileHashes } from '../support/storage-fixtures.js'
@@ -201,47 +200,88 @@ describe('idle compaction of a store opened soft-due', () => {
     })
   })
 
-  it('reports a failed idle compaction of a read-only session on its own, with no storage error, and compacts when armed again', { timeout: 30000 }, async () => {
+  it('reports a failed idle compaction in the service status apart from storageError, keeps saving, and clears it once the board compacts', { timeout: 30000 }, async t => {
     const A = await import('@automerge/automerge')
+    const { default: AutomergeSyncServer } = await import('../automerge-sync-server.js')
     const { openRuntime, seedSoftDueBoard, workspaceChunks } = await support()
     await withStorage(async directory => {
       const seeded = await seedSoftDueBoard(directory)
       const save = NodeFSStorageAdapter.prototype.save
+      // The board's first two snapshot writes fail: the compaction armed at the read-only open, then the one an edit arms.
       let snapshotWrites = 0
       NodeFSStorageAdapter.prototype.save = async function (key, data) {
-        if (key[0] === seeded.boardId && key[1] === 'snapshot' && snapshotWrites++ === 0) {
+        if (key[0] === seeded.boardId && key[1] === 'snapshot' && snapshotWrites++ < 2) {
           throw Object.assign(new Error('injected snapshot write failure'), { code: 'EIO' })
         }
         return save.call(this, key, data)
       }
+      const logged = t.mock.method(console, 'error', () => {})
+      const logLines = () => logged.mock.calls.map(call => call.arguments.join(' ')).filter(line => line.includes(seeded.boardId))
       const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
+      const server = new AutomergeSyncServer({ store: runtime, env: {}, apiToken: 'test-token', httpPort: 0, wsPort: 0, logger: {} })
+      const api = async (path, body) => (await fetch(`http://127.0.0.1:${server.httpPort}${path}`, {
+        method: body === undefined ? 'GET' : 'POST', body: body === undefined ? undefined : JSON.stringify(body),
+        headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json', Connection: 'close' } })).json()
+      // `pardner status` prints this route's JSON as it is.
+      const status = () => api('/automerge/status')
+      const until = async (check, message) => {
+        const deadline = Date.now() + 10_000
+        while (!(await check())) {
+          assert.ok(Date.now() < deadline, message)
+          await settle(20)
+        }
+      }
+      const edit = title => api('/automerge/operations', { operationId: title, actorId: 'writer', type: 'task.create', payload: { title } })
       try {
-        await runtime.init()
-        const failed = once(runtime.repo, 'storage-compaction-error', { signal: AbortSignal.timeout(10_000) })
+        await server.start()
         const storageErrors = []
         runtime.repo.on('storage-error', error => storageErrors.push(error))
-        const [event] = await failed
-        assert.equal(event.documentId, seeded.boardId)
-        assert.equal(event.error.code, 'EIO')
+        await until(async () => (await status()).compaction?.failed?.length, 'the failed compaction never appeared in the service status')
         await runtime.repo.persistenceQueue
+        const failed = await status()
+        assert.equal(failed.compaction.failed.length, 1)
+        const [first] = failed.compaction.failed
+        assert.deepEqual(Object.keys(first).sort(), ['documentId', 'failedAt', 'reason'])
+        assert.equal(first.documentId, seeded.boardId)
+        assert.ok(!Number.isNaN(Date.parse(first.failedAt)))
+        // The same message storageError would show for this error, and nothing more.
+        assert.equal(first.reason, 'injected snapshot write failure')
+        // Agents (lib/agent-bridge.js) and export (lib/client-service.js) gate on these two: neither is blocked.
+        assert.equal(failed.storageError, null)
+        assert.equal(failed.savedLocally, true)
         assert.deepEqual(storageErrors, [])
-        assert.equal(runtime.repo.storageError, null)
-        // Agents and export read these: nothing saved is at risk, so neither is blocked.
-        assert.equal(runtime.status().storageError, null)
-        assert.equal(runtime.status().savedLocally, true)
+        assert.equal(logLines().length, 1, 'one service log line per failed compaction')
+        assert.doesNotMatch(logLines()[0], /\n/)
         assert.deepEqual(await workspaceChunks(directory, seeded.boardId), seeded.chunks)
-        assert.deepEqual(runtime.repo.persistedHeads.get(seeded.boardId), seeded.heads)
         assert.deepEqual(A.getHeads(runtime.workspace.handle.doc()), seeded.heads)
 
+        // A save while the failure is reported is acknowledged only once it is on disk, as before; its compaction fails too.
+        const receipt = await edit('saved-while-failed')
+        assert.equal(receipt.savedLocally, true)
+        assert.deepEqual(runtime.repo.persistedHeads.get(seeded.boardId), receipt.heads)
+        await until(() => logLines().length === 2, 'the second failed compaction was not logged')
+        await runtime.repo.persistenceQueue
+        const again = await status()
+        assert.deepEqual(again.compaction.failed.map(failure => failure.documentId), [seeded.boardId])
+        assert.ok(Date.parse(again.compaction.failed[0].failedAt) >= Date.parse(first.failedAt))
+        assert.equal(again.storageError, null)
+        assert.equal(again.savedLocally, true)
+        assert.deepEqual(again.heads, receipt.heads)
+
+        // The next edit's compaction succeeds, and the report clears.
         const seen = compactions(runtime.repo)
-        runtime.compactOpenedDocuments()
+        const last = await edit('compacts')
+        assert.equal(last.savedLocally, true)
         await untilCompacted(runtime, seen, seeded.boardId)
-        assert.equal(snapshotWrites, 2)
+        assert.equal(snapshotWrites, 3)
+        const cleared = await status()
+        assert.deepEqual(cleared.compaction, { failed: [] })
+        assert.equal(cleared.storageError, null)
         assert.deepEqual((await workspaceChunks(directory, seeded.boardId)).map(chunk => chunk.split('/')[0]), ['snapshot'])
-        assert.equal(runtime.status().storageError, null)
+        assert.equal(logLines().length, 2)
       } finally {
         NodeFSStorageAdapter.prototype.save = save
-        await runtime.close()
+        await server.stop()
       }
     })
   })
