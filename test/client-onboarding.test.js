@@ -11,10 +11,10 @@ import { CLIENT_API, agentName, setupAgent } from '../lib/client-identity.js'
 import { invitationData, unreachableInvitation } from '../lib/client-invites.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
 import { joinApproved, unwrap } from '../support/enrollment.js'
-import { createHello, respondHandshake } from '../lib/machine-handshake.js'
-import { generateMachineKey } from '../lib/machine-key.js'
-import { buildOffer, encodeInvitation } from '../lib/enrollment.js'
-import { machineAnswer } from '../lib/machine-response.js'
+import { createHello, memberIn, respondHandshake } from '../lib/machine-handshake.js'
+import { generateMachineKey, publicKeyFromMachineId } from '../lib/machine-key.js'
+import { agentNameQuery, agentNameRecord, buildJoinRequest, buildOffer, encodeInvitation, joinMac } from '../lib/enrollment.js'
+import { machineAnswer, verifyMachineAnswer } from '../lib/machine-response.js'
 import { testProject } from '../support/machines.js'
 
 // Every fixture has an explicit loopback route unless `route: false` stands for a client started without --public-url.
@@ -308,6 +308,67 @@ test('recipient proof, removal and changed retries cannot recover another admiss
   await alice.api(`/projects/${project.id}/revoke`, { kind: 'machine', id: bobMachine, operationId: 'remove-bob' })
   await eventually(async () => (await bob.api(`/projects/${project.id}/api/automerge/operations`,
     { type: 'task.create', operationId: `denied-${Date.now()}`, payload: { title: 'denied' } }, { failure: true })).result, result => result.code === 'REVOKED')
+})
+
+// The stages are tabled in docs/PARDNER-CHANNEL-SPEC.md, "Enrollment replies by stage".
+test('an enrollment caller that proves neither the invitation nor a recipient proof learns nothing about the project', { timeout: 30000 }, async t => {
+  const alice = await fixture(t, 'Alice')
+  const { result: { project } } = await alice.api('/projects', { name: 'Quiet', operationId: 'create' })
+  const { result: invitation } = await alice.api(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+  const { offer, secret } = invitationData(invitation.invitation)
+  const endpoint = `${CLIENT_API}/enroll`
+  const post = async body => {
+    const response = await fetch(`${alice.client.url}${endpoint}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    return { status: response.status, body: await response.json(), signer: response.headers.get('x-pardner-responder'), signature: response.headers.get('x-pardner-response-signature'),
+      sent: JSON.parse(JSON.stringify(body)) }
+  }
+  // Nothing proved: exactly the code and message, unsigned, as for an invitation the hub never issued.
+  const unproved = async (body, status, code, error) => {
+    const answer = await post(body)
+    assert.deepEqual({ status: answer.status, body: answer.body, signer: answer.signer, signature: answer.signature },
+      { status, body: { code, error }, signer: null, signature: null }, JSON.stringify(body).slice(0, 120))
+  }
+  // Proved: the fields listed, signed by a machine the genesis proves belongs to this project, the way a joiner checks it.
+  const proved = async (body, status, fields) => {
+    const answer = await post(body)
+    assert.equal(answer.status, status, JSON.stringify(answer.body))
+    assert.deepEqual(Object.keys(answer.body).sort(), [...fields, 'genesis'].sort())
+    verifyMachineAnswer(answer, { projectId: offer.projectId, method: 'POST', suffix: endpoint, body: answer.sent }, answer.signer)
+    assert.ok(memberIn([answer.body.genesis], offer.projectId, answer.signer, publicKeyFromMachineId(answer.signer)))
+    return answer.body
+  }
+  const key = generateMachineKey(), agent = setupAgent({ harnessId: 'openai-codex', name: 'Carol agent' })
+  const joinBody = (invitationSecret, recipientProof = 'p'.repeat(48)) => {
+    const { request, mac } = buildJoinRequest(key, invitationSecret, { offer, personId: key.machineId, identity: { name: 'Carol', email: 'carol@example.test' },
+      device: { id: '66666666-7777-4888-9999-aaaaaaaaaaaa', name: 'Carol laptop' }, agent })
+    return { action: 'request', request, mac, records: [agentNameRecord(key, offer.projectId, key.machineId, agent)], recipientProof, challenge: 'c'.repeat(43) }
+  }
+  const wrongSecret = 'w'.repeat(43)
+
+  // No invitation, and an invitation this hub never issued.
+  await unproved({ action: 'request' }, 401, 'AUTH_REQUIRED', 'Invalid invitation')
+  const wrong = joinBody(wrongSecret)
+  await unproved({ ...wrong, request: { ...wrong.request, offerId: 'never-issued-offer' } }, 401, 'AUTH_REQUIRED', 'Invalid invitation')
+  // A real offer ID with the wrong invitation secret, for a join request and for the agent-name query.
+  await unproved(wrong, 401, 'AUTH_REQUIRED', 'Invalid invitation')
+  const query = agentNameQuery(offer.offerId, 'openai-codex')
+  await unproved({ ...query, mac: joinMac(wrongSecret, query) }, 401, 'AUTH_REQUIRED', 'Invalid invitation')
+  await unproved({ action: 'list', offerId: offer.offerId }, 400, 'INVALID_ARGUMENT', 'Unknown enrollment action')
+
+  // The invitation proved: a refusal the joiner can act on, and its pending request, both authenticated.
+  assert.deepEqual(await proved(joinBody(secret, 'short'), 401, ['code', 'error']), { code: 'AUTH_REQUIRED', error: 'Recipient proof required', genesis: alice.client.project(project.id).genesis })
+  const stored = await proved(joinBody(secret), 200, ['requestId', 'offerId', 'state', 'expiresAt', 'nonce'])
+  assert.equal(stored.state, 'pending')
+
+  // A status poll for that request with a wrong recipient proof, and the same poll replayed, prove nothing.
+  const poll = { action: 'status', offerId: offer.offerId, requestId: stored.requestId, recipientProof: 'q'.repeat(48), challenge: 'c'.repeat(43) }
+  await unproved(poll, 401, 'AUTH_REQUIRED', 'Join request not found')
+  await unproved(poll, 401, 'AUTH_REQUIRED', 'Join request not found')
+  // The right proof, and the whole join request replayed, are answered as before.
+  await proved({ ...poll, recipientProof: 'p'.repeat(48) }, 200, ['requestId', 'offerId', 'state', 'expiresAt', 'nonce'])
+  await proved(joinBody(secret), 200, ['requestId', 'offerId', 'state', 'expiresAt', 'nonce'])
+  // The join request replayed with another recipient proof still proves the invitation, so its refusal is authenticated.
+  assert.equal((await proved(joinBody(secret, 'r'.repeat(48)), 409, ['code', 'error'])).code, 'INVITE_USED')
 })
 
 test('browser WebSocket tickets bind origin, project and principal; direct child credentials remain private', { timeout: 30000 }, async t => {
