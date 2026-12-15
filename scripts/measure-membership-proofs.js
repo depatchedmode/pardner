@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 // Measures what a replica pays to take a membership proof during session setup (#316): the proof's canonical bytes,
 // and the time to evaluate it the way a welcome is taken (membershipWith, then admit into the record store, then the
-// store's membership), on a joining replica that holds nothing and on a member that lacks only the newest record.
+// store's membership), on a joining replica that holds nothing and on a member that lacks only the last record written.
 //
-//   node scripts/measure-membership-proofs.js [SIZE...]
+//   node scripts/measure-membership-proofs.js [--old | --remember-only] [--kinds mixed,chain] [SIZE...]
+//
+// --old takes the path before #316's verification memory: nothing remembered, and the offered records, then the saved
+// set, each evaluated in full. --remember-only remembers verified records but still evaluates twice. Each welcome
+// starts with an empty memory, as a newly started process; a member's store has checked its own records first.
 //
 // Each history mixes what a project accumulates: people admitted by the owner, their profiles, a second device and an
 // agent machine per person, agent names, and removals of people and machines. `chain` histories pair each machine
@@ -13,11 +17,14 @@ import { cpus, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { generateMachineKey } from '../lib/machine-key.js'
-import { buildRecord, computeMembership } from '../lib/membership.js'
+import { buildRecord, computeMembership, evaluateMembership, rememberValidRecords } from '../lib/membership.js'
 import { RecordStore } from '../lib/record-store.js'
 import { trustProject } from '../support/trust-records.js'
 
-const sizes = process.argv.slice(2).map(Number).filter(Number.isSafeInteger)
+const args = process.argv.slice(2)
+const MODE = args.includes('--old') ? 'old' : args.includes('--remember-only') ? 'remember-only' : 'new'
+const KINDS = args.includes('--kinds') ? args[args.indexOf('--kinds') + 1].split(',') : null
+const sizes = args.map(Number).filter(Number.isSafeInteger)
 const SIZES = sizes.length ? sizes : [10, 100, 1000, 10000]
 
 function* mixed(p) {
@@ -71,8 +78,9 @@ function history(kind, size) {
   const p = trustProject()
   const records = []
   for (const record of kind(p)) { if (records.length === size) break; records.push(record) }
+  const last = records.at(-1)
   // A hub sends its store in record ID order.
-  return { projectId: p.projectId, records: records.sort((a, b) => a.recordId < b.recordId ? -1 : 1) }
+  return { projectId: p.projectId, last, records: records.sort((a, b) => a.recordId < b.recordId ? -1 : 1) }
 }
 
 const ms = start => Math.round((performance.now() - start) * 10) / 10
@@ -81,17 +89,20 @@ const ms = start => Math.round((performance.now() - start) * 10) / 10
 function takeWelcome(projectId, records, held) {
   const directory = mkdtempSync(join(tmpdir(), 'pardner-proof-'))
   const store = new RecordStore(join(directory, 'records.sqlite'), projectId)
+  rememberValidRecords(MODE !== 'old')
   try {
     if (held.length) store.admit(held)
     store.membership()
     let start = performance.now()
-    const offered = store.membershipWith(records)
+    if (MODE === 'new') store.membershipWith(records)
+    else computeMembership([...store.all(), ...records], { projectId })
     const evaluate = ms(start)
     start = performance.now()
     const { accepted, refused } = store.admit(records)
     const admit = ms(start)
     start = performance.now()
-    store.membership()
+    if (MODE === 'new') store.membership()
+    else evaluateMembership(store.all(), { projectId })
     const reevaluate = ms(start)
     return `eval ${evaluate} admit ${admit} re ${reevaluate} = ${Math.round((evaluate + admit + reevaluate) * 10) / 10} ms (+${accepted.length} -${refused.length})`
   } finally {
@@ -100,21 +111,20 @@ function takeWelcome(projectId, records, held) {
   }
 }
 
-console.log(`node ${process.version}, ${cpus().length} x ${cpus()[0]?.model}`)
+console.log(`node ${process.version}, ${cpus().length} x ${cpus()[0]?.model}, ${MODE}`)
 console.log('history records bytes B/record machines | sizing ms | computeMembership ms | joining replica | member lacking one record')
 const kinds = [['mixed', mixed, SIZES], ['chain', chain, SIZES], ['padded', padded, SIZES.filter(size => size <= 1000)],
   ['chain-beside-forged', chainBesideForged, SIZES.filter(size => size <= 1000)]]
-for (const [name, kind, sizes] of kinds) {
+for (const [name, kind, sizes] of kinds.filter(([name]) => !KINDS || KINDS.includes(name))) {
   for (const size of sizes) {
-    const { projectId, records } = history(kind, size)
+    const { projectId, last, records } = history(kind, size)
     let start = performance.now()
     const bytes = records.reduce((sum, record) => sum + Buffer.byteLength(JSON.stringify(record)) + 1, 1)
     const sizing = ms(start)
     start = performance.now()
     const membership = computeMembership(records, { projectId })
     const compute = ms(start)
-    const newest = records.reduce((a, b) => (a.recordId > b.recordId ? a : b))
     console.log([name, records.length, bytes, Math.round(bytes / records.length), membership.machines.length, '|', sizing, '|', compute,
-      '|', takeWelcome(projectId, records, []), '|', takeWelcome(projectId, records, records.filter(record => record !== newest))].join(' '))
+      '|', takeWelcome(projectId, records, []), '|', takeWelcome(projectId, records, records.filter(record => record !== last))].join(' '))
   }
 }
