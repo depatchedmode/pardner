@@ -45,7 +45,7 @@ Start with hub gateway and proxy routes. Qualify managed direct and relay-only r
 - **Q4, owner.** Allow repeat downloads under the same admitted identity or require a complete backup or fresh enrollment after completion at that source. A project-wide completion rule would need shared records. If repeats are allowed, give each attempt a distinct ID. A matching receipt releases only that attempt’s pin. Drop its issued record with the pin and treat late receipts as no-ops. Otherwise, decide whether exact heads in the hub’s history suffice to accept a late receipt without an issued record.
 - **Q5, owner.** Decide whether an authenticated list of missing signatures helps ordinary attribution.
 - **Q6, owner.** Confirm disk limits and any receipt retention required by Q4.
-- **Q7, #316.** Set incoming proof limits and recovery for legitimate histories above them. Decided in #316: 2,000 records and 8 MiB on every session setup; a larger history cannot be joined or synced by this version ([implementation](PARDNER-IMPLEMENTATION.md)).
+- **Q7, #316.** Set incoming proof limits and recovery for legitimate histories above them. Decided in #316: 4,000 records and 16 MiB on every session setup; a larger history cannot be joined or synced by this version ([implementation](PARDNER-IMPLEMENTATION.md)).
 
 ## Qualification
 

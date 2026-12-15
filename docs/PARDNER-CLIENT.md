@@ -563,7 +563,7 @@ computer accepts, it treats the machine as removed at once.
 **When the hub sends more membership records than this version accepts
 (#316).** Each time this computer connects, the hub sends the project's
 membership records with its welcome, or with a removal notice. This computer
-checks at most 2,000 records and 8 MiB of them in one session. Larger proofs
+checks at most 4,000 records and 16 MiB of them in one session. Larger proofs
 are refused before any record is checked or saved.
 
 Taking a welcome holds up this computer's local service. On the sync socket,
@@ -579,14 +579,16 @@ every saved record again, at about what a joining computer pays.
 
 Measured with `scripts/measure-membership-proofs.js` on one test machine, two
 runs each, for a history mixing people, devices, agents and removals and for
-one where each machine was paired from the one before: at 2,000 records the
-socket step took 164 to 239 ms for a member lacking one record and 511 to
-890 ms for a joining computer. The same machine took 835 to 1,499 ms and
-1,179 to 2,441 ms without remembering checked records and evaluating once.
-Earlier measurements without them, on other machines, reached 3.9 s. At 5,000
-records the step took 403 to 763 ms for a member lacking one record and 1,225
-to 2,773 ms for a joining computer, past the 2.5 s within which Pardner aims
-to acknowledge a local operation.
+one where each machine was paired from the one before: at 4,000 records the
+socket step took 314 to 466 ms for a member lacking one record and 997 to
+1,716 ms for a joining computer. In one run on the same machine without
+remembering checked records and evaluating once, it took 1,694 to 2,278 ms and
+2,383 to 3,649 ms. At 5,000 records a joining computer took 1,378 to 3,380 ms;
+one of four runs passed the 2.5 s within which Pardner aims to acknowledge a
+local operation. At 16 MiB, 278 records each as large as a record may be took
+329 to 383 ms for a member lacking one record and 730 to 817 ms for a joining
+computer. 16 MiB holds 9,586 pairings of 1,750 bytes, the size measured above,
+so for such a history the record count is reached first.
 
 `pardner status` shows `proofTooLarge` with when it began (`since`), which
 limit was passed (`exceeds`, `records` or `bytes`), the limits (`limits`) and
@@ -601,7 +603,7 @@ the limits clears `proofTooLarge` and sync resumes. A computer joining such a
 project stops with `PROOF_TOO_LARGE`.
 
 A project's records only grow: every admission, pairing, profile, agent name
-and removal stays. When a legitimate history passes 2,000 records, this
+and removal stays. When a legitimate history passes 4,000 records, this
 version of Pardner cannot join or sync that project, and nothing on this
 computer or the hub can shrink the history. Keep each copy's work with export.
 A later version could raise the limit by sending only the records a computer
