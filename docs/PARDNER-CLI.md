@@ -446,6 +446,13 @@ whose layout is internal.
 `syncPending` clears only after an explicit hub persistence acknowledgement covers
 the current heads. An open socket alone is insufficient.
 
+`compaction.failed` in `pardner status` lists each stored document whose last
+idle compaction failed, with `failedAt` and the error message as `reason`. The
+service also logs one line per failure. A failed compaction keeps every saved
+chunk, so it never sets `storageError` and does not block saves, agents or export;
+the document's entry clears when a later compaction of it succeeds, and the list
+starts empty when the service restarts.
+
 ```sh
 npm run test:qualification
 npm run test:runtime

@@ -256,6 +256,58 @@ describe('idle snapshot compaction', () => {
     })
   })
 
+  it('lists a document whose idle compaction failed until a later compaction of it succeeds, not when another document compacts', async t => {
+    await withStorage(async directory => {
+      const idle = holdTimers(t, HELD_IDLE_MS)
+      const storage = new NodeFSStorageAdapter(directory)
+      const save = storage.save.bind(storage)
+      let failing = null
+      storage.save = async (key, data) => {
+        if (key[0] === failing && key[1] === 'snapshot') throw Object.assign(new Error('injected snapshot write failure'), { code: 'EIO' })
+        return save(key, data)
+      }
+      const repo = new DurableRepo({ storage, compactionIdleMs: HELD_IDLE_MS })
+      const layout = async documentId => (await storedChunks(directory, documentId)).map(chunk => chunk.split('/')[0])
+      try {
+        /** A new document, edited until a save arms its idle compaction. */
+        const softDue = async () => {
+          const handle = repo.create({ padding: noise(48000), edits: [] })
+          await repo.flush()
+          for (let edits = 1; !repo.idleCompactionTimers.has(handle.documentId); edits++) {
+            assert.ok(edits < 20, 'the document never became soft-due')
+            handle.change(doc => { doc.edits.push(noise(3000, edits)) })
+            await repo.flush()
+          }
+          return handle
+        }
+        const failed = await softDue(), other = await softDue()
+        failing = failed.documentId
+        const errors = []
+        repo.on('storage-compaction-error', event => errors.push(event))
+        // The timers fire in the order they were armed: the failing compaction runs first, then the other succeeds.
+        assert.equal(idle.fire(), 2)
+        await repo.persistenceQueue
+        assert.deepEqual(errors.map(event => event.documentId), [failed.documentId])
+        assert.deepEqual(await layout(other.documentId), ['snapshot'], 'the other document compacted')
+        const [failure] = repo.compactionFailures()
+        assert.deepEqual(repo.compactionFailures(), [{ documentId: failed.documentId, failedAt: failure.failedAt, reason: 'injected snapshot write failure' }])
+        assert.ok(!Number.isNaN(Date.parse(failure.failedAt)))
+        assert.equal(repo.storageError, null)
+        assert.ok((await layout(failed.documentId)).includes('incremental'), 'the failed compaction kept every saved chunk')
+
+        failing = null
+        failed.change(doc => { doc.edits.push('re-arm after the failure') })
+        await repo.flush()
+        assert.equal(idle.fire(), 1)
+        await repo.persistenceQueue
+        assert.deepEqual(repo.compactionFailures(), [])
+        assert.deepEqual(await layout(failed.documentId), ['snapshot'])
+      } finally {
+        await repo.shutdown()
+      }
+    })
+  })
+
   it('postpones idle compaction when another save arrives during the idle window', async t => {
     await withStorage(async directory => {
       const { url, documentId } = await seedSoftDueStore(directory)

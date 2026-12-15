@@ -91,7 +91,10 @@ board and its signature document share.
 `test/storage-compaction.test.js` covers what a reopened document saves, idle
 and backstop compaction, and interrupted packing with a pinned checkpoint.
 `test/storage-open-compaction.test.js` covers compaction of a store opened
-soft-due.
+soft-due, and a failed idle compaction listed in the service status under
+`compaction.failed`, apart from `storageError`, until the board compacts.
+`test/storage-compaction.test.js` checks that another document compacting does
+not clear that entry.
 The reopened board has the upstream loader's heads and view, through kills
 during and just after open, with Activity equal once it is derived again;
 overlapping snapshots with concurrent incremental tails load whole. An intact

@@ -1148,3 +1148,22 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `Respond`, `StoreCloseBegin`, `StoreCloseComplete`,
 `ReplicaReceive` and `ReplicaAckCommit`: no guard, effect, atomicity note,
 anchor, invariant, witness or mutation text changed.
+
+## Failed compaction report mapping review (#329)
+
+- `lib/durable-repo.js`: the idle timer's rejection handler records the
+  document's failure (time and error message) before it emits
+  `storage-compaction-error`, and `publishSnapshot` forgets it once a snapshot
+  of that document is published. Both run after the compaction job settles or
+  inside it, on in-memory state the model does not represent; neither enqueues
+  work, changes saved heads or `persistedHeads`, or sets `storageError`.
+- `lib/workspace-runtime.js`: `status()` lists those failures under
+  `compaction.failed`, and the runtime logs one line and emits status for each
+  `storage-compaction-error`. Both are reads or notifications with no
+  admission, persistence or shutdown effect.
+
+Re-reviewed `PersistRun` (the inline backstop snapshot also clears a recorded
+failure), `BackgroundEnqueue` (the compaction job and its failure path) and
+`StoreCloseBegin`/`StoreCloseComplete` (a failure handler may run while the
+queue drains; it writes nothing): no guard, effect, atomicity note, anchor,
+invariant, witness or mutation text changed.
