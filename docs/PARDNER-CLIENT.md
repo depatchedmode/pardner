@@ -572,14 +572,21 @@ uninterrupted step. An operation that arrives meanwhile waits until the step
 ends, then is saved and acknowledged as usual, late by whatever remained of the
 step. A welcome over the HTTP session that the persistence acknowledgement
 uses is checked but not saved, so it holds the service for the first check
-alone. At 2,000 records the socket step took from about 0.8 s to about 3 s in
-measurements, depending on the history and the machine: 820 ms for a member
-lacking one record of a history mixing people, devices, agents and removals,
-and, on a slower test machine, 2,932.8 ms for a joining computer and 2,699.7 ms
-for a member lacking records of a history where each machine was paired from
-the one before. The worst measured
-case is past the 2.5 s within which Pardner aims to acknowledge a local
-operation.
+alone. While it runs, the service remembers which records it has already
+checked, so the step checks the signatures of new records only, and it
+evaluates the membership once. The first check after the service starts reads
+every saved record again, at about what a joining computer pays.
+
+Measured with `scripts/measure-membership-proofs.js` on one test machine, two
+runs each, for a history mixing people, devices, agents and removals and for
+one where each machine was paired from the one before: at 2,000 records the
+socket step took 164 to 239 ms for a member lacking one record and 511 to
+890 ms for a joining computer. The same machine took 835 to 1,499 ms and
+1,179 to 2,441 ms without remembering checked records and evaluating once.
+Earlier measurements without them, on other machines, reached 3.9 s. At 5,000
+records the step took 403 to 763 ms for a member lacking one record and 1,225
+to 2,773 ms for a joining computer, past the 2.5 s within which Pardner aims
+to acknowledge a local operation.
 
 `pardner status` shows `proofTooLarge` with when it began (`since`), which
 limit was passed (`exceeds`, `records` or `bytes`), the limits (`limits`) and
