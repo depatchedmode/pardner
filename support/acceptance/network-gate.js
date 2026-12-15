@@ -95,7 +95,7 @@ export class NetworkGate {
       outgoing.write(body.subarray(index * size, (index + 1) * size))
     }
     outgoing.end()
-    this.events.push({ type: 'response-trickled', path, ms: Date.now() - started, at: Date.now() })
+    this.events.push({ type: 'response-trickled', path, ms: Date.now() - started, abandoned: outgoing.destroyed, at: Date.now() })
   }
 
   track(socket) {
@@ -131,7 +131,7 @@ export class NetworkGate {
 
   /**
    * A slow link that keeps moving: each response whose path ends with `path` sends its headers at once and its body
-   * in `chunks` parts, `gapMs` apart.
+   * in `chunks` parts, `gapMs` apart. Its `response-trickled` event says whether the client abandoned it.
    */
   slowResponses(path, { chunks, gapMs }) {
     this.slow.push({ path, chunks, gapMs })

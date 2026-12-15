@@ -66,7 +66,10 @@ it('a member is acknowledged by its hub when the welcome arrives slowly but stea
       assert.ok(Date.now() < deadline, `The hub never acknowledged the write: ${replica.status().acknowledgementError}`)
       await delay(50)
     }
-    assert.ok(gate.events.some(event => event.type === 'response-trickled' && event.ms >= 3000), 'The welcome did not take longer than the old limit')
+    const welcomes = gate.events.filter(event => event.type === 'response-trickled')
+    assert.ok(welcomes.some(event => event.ms >= 3000), 'No welcome took longer than the old limit')
+    // Every welcome that kept arriving was read to the end: the member never gave up on a moving transfer.
+    assert.deepEqual(welcomes.filter(event => event.abandoned).map(event => event.ms), [])
     assert.equal(hub.store.workspace.taskContext(written.result.taskId).task.title, 'Over a slow link')
   } finally {
     await replica?.close()
