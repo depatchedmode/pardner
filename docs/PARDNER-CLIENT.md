@@ -248,7 +248,9 @@ the report on its own board with both change hashes and the machine the actor
 names; other members are not promised to see it ([#336](https://github.com/depatchedmode/pardner/issues/336)).
 When both changes carry
 valid signatures, that machine signed both, and the board and `client review` say
-so. The report is kept in the signature cache with the signatures that prove it
+so. Any member can store many values for a change; they are checked a few at a time
+in the background, and until that is done the report says its signatures are still
+being checked rather than calling either change unsigned. The report is kept in the signature cache with the signatures that prove it
 (a failed save is retried until it succeeds), so it survives a restart and the entries' deletion from the signature document. Board
 changes from the peer that carries the conflicting change stop applying here until
 that machine is removed and its copy rebuilt; every other peer keeps syncing.

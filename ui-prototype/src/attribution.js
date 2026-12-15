@@ -228,7 +228,7 @@ export function reviewNotice(attribution) {
     const relayer = machineLabel(attribution, report.relayedBy)
     lines.push(report.proven
       ? `${machineLabel(attribution, report.machineId)} signed two different changes with the same number. Board changes from ${relayer} can’t be applied here until that machine is removed and its copy rebuilt.`
-      : `A change claiming to be from ${machineLabel(attribution, report.machineId)} conflicts with one already here, and ${report.signed?.some(Boolean) ? 'only one of them is' : 'neither is'} signed. Board changes from ${relayer} can’t be applied here until the machine that wrote it is removed.`)
+      : `A change claiming to be from ${machineLabel(attribution, report.machineId)} conflicts with one already here, and ${report.checking ? 'their signatures are still being checked' : `${report.signed?.some(Boolean) ? 'only one of them is' : 'neither is'} signed`}. Board changes from ${relayer} can’t be applied here until the machine that wrote it is removed.`)
   }
   return lines
 }
