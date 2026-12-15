@@ -1,5 +1,6 @@
 import { createServer, request } from 'node:http'
 import { createServer as createTcpServer, connect } from 'node:net'
+import { setTimeout as delay } from 'node:timers/promises'
 
 /**
  * Real sockets cross these gates; partitioning destroys existing connections too. The HTTP listener also relays
@@ -13,6 +14,7 @@ export class NetworkGate {
     this.connected = true
     this.sockets = new Set()
     this.drops = []
+    this.slow = []
     this.events = []
     this.http = createServer((incoming, outgoing) => {
       if (!this.connected) { incoming.socket.destroy(); return }
@@ -62,6 +64,7 @@ export class NetworkGate {
     const upstream = request(new URL(incoming.url, this.targetHttp), {
       method: incoming.method, headers: { ...incoming.headers, host: this.targetHttp.host, connection: 'close' },
     }, response => {
+      const slow = this.slow.find(entry => incoming.url.split('?')[0].endsWith(entry.path))
       if (drop?.remaining) {
         drop.remaining--
         response.resume()
@@ -69,7 +72,8 @@ export class NetworkGate {
           this.events.push({ type: 'response-lost', path: incoming.url, at: Date.now() })
           outgoing.destroy()
         })
-      } else {
+      } else if (slow) void this.trickle(incoming.url, response, outgoing, slow)
+      else {
         outgoing.writeHead(response.statusCode, response.headers)
         response.pipe(outgoing)
       }
@@ -79,6 +83,19 @@ export class NetworkGate {
     incoming.on('aborted', () => upstream.destroy())
     if (body) upstream.end(body)
     else incoming.pipe(upstream)
+  }
+
+  async trickle(path, response, outgoing, { chunks, gapMs }) {
+    const body = Buffer.concat(await response.toArray())
+    const started = Date.now()
+    outgoing.writeHead(response.statusCode, response.headers)
+    const size = Math.ceil(body.length / chunks)
+    for (let index = 0; index < chunks && !outgoing.destroyed; index++) {
+      if (index) await delay(gapMs)
+      outgoing.write(body.subarray(index * size, (index + 1) * size))
+    }
+    outgoing.end()
+    this.events.push({ type: 'response-trickled', path, ms: Date.now() - started, at: Date.now() })
   }
 
   track(socket) {
@@ -110,6 +127,14 @@ export class NetworkGate {
   loseResponse(path, count = 1, body) {
     this.drops = this.drops.filter(drop => drop.remaining && !(drop.path === path && drop.body === body))
     this.drops.push({ path, remaining: count, body })
+  }
+
+  /**
+   * A slow link that keeps moving: each response whose path ends with `path` sends its headers at once and its body
+   * in `chunks` parts, `gapMs` apart.
+   */
+  slowResponses(path, { chunks, gapMs }) {
+    this.slow.push({ path, chunks, gapMs })
   }
 
   retarget({ httpUrl, wsUrl }) {
