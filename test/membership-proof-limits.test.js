@@ -343,10 +343,11 @@ it('after an oversized proof only the sync socket asks the hub again, on a growi
 
 it('a restoring hub refuses an oversized membership reply by naming the limit it passed, and a malformed one as malformed', { timeout: 120000 }, async () => {
   const hub = await hostileHub({ records: project.all, restore: true })
+  const limits = `\\(${PROOF_MAX_RECORDS} records, ${PROOF_MAX_BYTES / 1024 / 1024} MiB\\)`
   try {
     for (const [name, reply, code, text] of [
-      ['too many records', oversized(project.all, 'records'), 'PROOF_TOO_LARGE', /^The membership records offered exceed .* \(2000 records, 8 MiB\)/],
-      ['too much data', oversized(project.all, 'bytes'), 'PROOF_TOO_LARGE', /^The membership data offered exceed .* \(2000 records, 8 MiB\)/],
+      ['too many records', oversized(project.all, 'records'), 'PROOF_TOO_LARGE', new RegExp(`^The membership records offered exceed .* ${limits}`)],
+      ['too much data', oversized(project.all, 'bytes'), 'PROOF_TOO_LARGE', new RegExp(`^The membership data offered exceed .* ${limits}`)],
       ['malformed', 'not records', 'HANDSHAKE_INVALID', /^Expected membership records$/],
     ]) {
       const before = hub.refusals.length
