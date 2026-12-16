@@ -16,6 +16,7 @@ import { HubNetworkAdapter } from './lib/native-network.js'
 import { serveDownload } from './lib/first-download-session.js'
 import { WorkspaceRuntime } from './lib/workspace-runtime.js'
 import { WorkspaceWaits } from './lib/workspace-wait.js'
+import { WORK_PARAMS } from './lib/work-read.js'
 import express from 'express'
 import crypto from 'crypto'
 import { createServer } from 'node:http'
@@ -470,7 +471,7 @@ class AutomergeSyncServer {
   isActorRoute(req) {
     if (req.path === '/pardner/control' || req.path.startsWith('/pardner/control/')) return true
     if (req.method === 'GET') {
-      return [AUTOMERGE_PATHS.doc, AUTOMERGE_PATHS.activity, AUTOMERGE_PATHS.status, AUTOMERGE_PATHS.url, AUTOMERGE_PATHS.deliveries]
+      return [AUTOMERGE_PATHS.doc, AUTOMERGE_PATHS.activity, AUTOMERGE_PATHS.work, AUTOMERGE_PATHS.status, AUTOMERGE_PATHS.url, AUTOMERGE_PATHS.deliveries]
         .includes(req.path) || /^\/automerge\/(task|vein|goal)\/[A-Za-z0-9_-]+\/context$/.test(req.path)
     }
     return req.method === 'POST' && [AUTOMERGE_PATHS.operations, AUTOMERGE_PATHS.wait, AUTOMERGE_PATHS.wsTicket,
@@ -887,7 +888,7 @@ class AutomergeSyncServer {
 
     const operationFailure = (res, error) => {
       const statuses = { NOT_FOUND: 404, STALE_UPDATE: 409, OPERATION_ID_REUSED: 409, OPERATION_INTEGRITY_CONFLICT: 409,
-        CONFLICT_REQUIRES_RESOLUTION: 409, ACTIVITY_CURSOR_EXPIRED: 409, WORKSPACE_MISMATCH: 409, STORAGE_FAILED: 507,
+        CONFLICT_REQUIRES_RESOLUTION: 409, ACTIVITY_CURSOR_EXPIRED: 409, BOARD_CHANGED: 409, WORKSPACE_MISMATCH: 409, STORAGE_FAILED: 507,
         LOCAL_SERVICE_UNAVAILABLE: 503, SERVICE_STOPPING: 503, HUB_UNAVAILABLE: 503, HUB_REQUIRED: 409, STALE_CLAIM: 409,
         TOO_MANY_REQUESTS: 429, AUTH_REQUIRED: 401, FORBIDDEN: 403, ACTOR_MISMATCH: 403, RECORD_REFUSED: 403 }
       res.status(statuses[error.code] ?? (error.code ? 400 : 500)).json({
@@ -907,6 +908,17 @@ class AutomergeSyncServer {
           throw Object.assign(new Error('Activity page size must be between 1 and 100'), { code: 'INVALID_ARGUMENT' })
         }
         res.json(this.store.activityPage({ cursor, actor, subject, show, type, omit, order, limit }))
+      } catch (error) { operationFailure(res, error) }
+    })
+
+    // An Actor's assigned tasks or open to-dos, page by page, read without the full board (lib/work-read.js).
+    this.app.get(AUTOMERGE_PATHS.work, (req, res) => {
+      try {
+        const query = Object.fromEntries(WORK_PARAMS.filter(name => req.query[name] !== undefined).map(name => [name, req.query[name]]))
+        if (Object.values(query).some(value => typeof value !== 'string' || value.length > 4096)) {
+          throw Object.assign(new Error('Invalid work filters'), { code: 'INVALID_ARGUMENT' })
+        }
+        res.json({ success: true, ...this.store.readWork(query) })
       } catch (error) { operationFailure(res, error) }
     })
 
