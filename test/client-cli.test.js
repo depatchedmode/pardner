@@ -290,6 +290,15 @@ test('an agent reports presence with its agent-grant credential file, and an unr
     assert.equal((await pardner(['presence', 'end', fresh.sessionId, '--token-file', grantFile])).ended, true)
     assert.equal(await agentOf(), undefined)
 
+    // The grant token is a bearer secret: presence output never carries it, whether the command succeeds or is refused.
+    const raw = args => execute(process.execPath, ['bin/pardner.js', 'presence', ...args, '--token-file', grantFile], { cwd: process.cwd() })
+      .catch(error => ({ stdout: error.stdout, stderr: error.stderr, refused: true }))
+    const opened = await raw(['start', '--model', 'claude-opus-5-5'])
+    const outputs = [opened, await raw(['report', JSON.parse(opened.stdout).sessionId, '--seq', '1', '--state', 'active', '--task', taskId]),
+      await raw(['end', JSON.parse(opened.stdout).sessionId]), await raw(['report', 'session-unknown', '--seq', '1', '--state', 'idle'])]
+    assert.deepEqual(outputs.map(output => output.refused ?? false), [false, false, false, true])
+    assert.equal(JSON.parse(outputs[3].stdout).success, false)
+    for (const { stdout, stderr } of outputs) assert.ok(!`${stdout}${stderr}`.includes(grant.token), 'presence output carries the grant token')
   } finally { await client?.stop(); await rm(directory, { recursive: true, force: true }) }
 })
 
