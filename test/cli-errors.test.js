@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cli } from '../support/cli-resources.js'
@@ -10,7 +10,7 @@ import { cli } from '../support/cli-resources.js'
 const RAW = /^(E[A-Z]+|ERR_[A-Z_]+|listen E[A-Z]+)\b|file is not a database/
 
 async function scratch(run) {
-  const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-errors-'))
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'pardner-cli-errors-')))
   try { await run(directory) } finally { await rm(directory, { recursive: true, force: true }) }
 }
 
@@ -47,6 +47,18 @@ test('--data naming a regular file says so for client and standalone commands', 
   })
 })
 
+test('a path below a valid data directory that runs through a file is named, without --data advice', async () => {
+  await scratch(async directory => {
+    await writeFile(join(directory, 'subdir'), 'a file, not a folder')
+    const { result } = await cli(directory, ['tasks', '--token-file', 'subdir/token'], { cwd: directory })
+    assert.equal(result.error.code, 'NOT_A_DIRECTORY', JSON.stringify(result.error))
+    assert.doesNotMatch(result.error.message, RAW)
+    assert.ok(result.error.message.includes(join(directory, 'subdir', 'token')), result.error.message)
+    assert.doesNotMatch(result.error.message, /data directory|--data/)
+    assert.match(result.error.details.cause, /^ENOTDIR/)
+  })
+})
+
 test('pardner up and client serve refuse a directory with other files and add nothing to it', async () => {
   await scratch(async directory => {
     await writeFile(join(directory, 'notes.md'), 'mine')
@@ -76,6 +88,22 @@ test('pardner serve on a port another process holds reports PORT_IN_USE with the
       })
     }
   } finally { held.close() }
+})
+
+test('pardner serve given one port for HTTP and WebSocket says so instead of blaming another process', async () => {
+  const probe = createServer()
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve))
+  const { port } = probe.address()
+  await new Promise(resolve => probe.close(resolve))
+  await scratch(async directory => {
+    const { result } = await cli(directory, ['serve', '--http-port', String(port), '--ws-port', String(port)])
+    assert.equal(result.error.code, 'PORT_IN_USE', JSON.stringify(result.error))
+    assert.doesNotMatch(result.error.message, RAW)
+    assert.ok(result.error.message.includes(`both ${port}`), result.error.message)
+    assert.doesNotMatch(result.error.message, /another process/)
+    assert.match(result.error.message, /different ports with --http-port and --ws-port, or 0/)
+    assert.match(result.error.details.cause, /EADDRINUSE/)
+  })
 })
 
 test('a failure the CLI does not recognise keeps its own code and text', async () => {
