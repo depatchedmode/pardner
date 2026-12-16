@@ -138,6 +138,16 @@ after verification under the session responder and the existing head and
 local persistence checks. A session-unknown response triggers a fresh
 session only when that response verifies for that exact request.
 
+A member waits for a hub reply for as long as it keeps arriving. It abandons
+a request with `HUB_UNAVAILABLE` only when nothing arrives for 10 s: neither
+the response headers nor any body bytes. Enrollment answers and the client's
+record, agent and approval writes allow 15 s. The people list, the machines
+list and the presence snapshot allow 3 s: each is read-only, and a silent hub
+leaves it showing the saved member list, the hub as unreachable or presence as
+unavailable. There is no limit on the total
+time, so a large welcome over a slow link completes. Stopping the local service
+abandons a request at once.
+
 An enrollment answer includes the hub's genesis proof and binds a fresh
 32-byte request challenge. The joiner verifies the signature and project
 before using a request ID, nonce, status or approval. The request binding uses
@@ -151,6 +161,45 @@ credentials for retry. The retry verifies its welcome before publication.
 Identity, authority and the local Actor IDs come from those records.
 The hub signs supplemental display metadata including the project title and
 device labels.
+
+### Enrollment replies by stage
+
+`POST /pardner/client/v1/enroll` is the only enrollment route. It has no
+WebSocket: an upgrade on it gets a bare 401, or a closed socket on the shared
+listener. The native route (`/replica/:id/session` and `/replica/:id/native`)
+admits only member machines through the handshake above. Its replies before
+admission are the hello reply and the early refusals described there.
+
+The joiner authenticates an enrollment reply in two steps. First it verifies
+the `pardner/response/v2` signature under the `x-pardner-responder` DID. The
+signature covers the invitation's project ID, the request binding (including
+the fresh challenge), the status and the body digest. Then it requires the
+body's `genesis` to hash to that project ID and to certify the responder. The
+invitation names the project and the machine that issued the offer, not the
+hub's key. The genesis is the only proof that the responder belongs to the
+project, so every reply the joiner acts on carries it. The project ID is the
+hash of the whole genesis, including the owner's display name, so the genesis
+cannot be shortened. Instead the hub sends it, and signs, only for a caller
+that has proved it holds the invitation or a join request.
+
+| Stage | What the caller has proved | Reply body | Signed, with `genesis` | How the joiner treats it |
+| --- | --- | --- | --- | --- |
+| Refused before the route: wrong host or origin, service stopping, or a path or method the shared listener does not carry | Nothing | `{code, error}` | No | Unauthenticated: `HUB_UNAVAILABLE`, retryable |
+| No invitation, an offer this hub never issued, or a real offer ID without its proof: a join request or agent-name query whose MAC fails, a status poll whose recipient proof matches no stored request, any other action | Nothing. An offer ID is not secret, because members see it in invitation history and admission records | `{code, error}`, the same on either listener whether the offer is shared, not shared or was never issued | No | Unauthenticated: `HUB_UNAVAILABLE`, retryable |
+| Join request or agent-name query with a MAC keyed by the invitation secret | The invitation | A refusal: `{code, error, details?}`, such as a missing recipient proof, invalid metadata, `INVITE_USED`, `INVITE_EXPIRED`, `REVOKED`, `AGENT_NAME_CONFLICT`, `TOO_MANY_REQUESTS` or `HUB_WAITING`. A stored request: `{requestId, offerId, state, expiresAt, nonce, reason?}`. An agent-name query: `{name}` | Yes | Authenticated. A 4xx refusal reaches the person as sent; a 5xx is retried as `HUB_UNAVAILABLE` |
+| Status poll whose recipient proof matches its stored request | The join request | `{requestId, offerId, state, expiresAt, nonce, reason?}`, plus `receipt` once approved. A revoked admission: `{code, error}` | Yes | Authenticated |
+
+On the shared listener, a proved call for a project that is not shared gets
+an unsigned `{code: "AUTH_REQUIRED", error: "Invalid invitation"}`.
+
+A caller that has proved the invitation learns the owner's display name and
+machine ID from the genesis, even when its request is refused. A caller that
+has proved nothing learns neither, nor whether the offer it named exists. The
+hub cannot check the recipient proof of a request it no longer holds, for
+example after a restore from a copy older than the request. That joiner gets
+an unauthenticated refusal and reports `HUB_UNAVAILABLE`, as it does when the
+hub no longer holds the invitation: the browser keeps waiting and says the hub
+is unreachable, and `client join` fails with that code on every retry.
 
 ## Contract for first download
 
@@ -277,5 +326,9 @@ withhold data. Its signed answer identifies the signer and request; a replica
 needs independent evidence to detect a lie. A stale replica may still accept
 an authorized removal from an admin it has yet to learn was removed
 ([#255](https://github.com/depatchedmode/pardner/issues/255)). The shipped hub's
-WebSocket ping proves reachability only to the relay path. A review of the
+WebSocket ping proves reachability only to the relay path. A hub, or anything
+on the path, that sends a byte at least every 10 s can hold a request open.
+A replica's persistence acknowledgement and its attribution lookups each keep
+one request in flight, so such a hub delays their next attempt. Local work
+continues to save. A review of the
 implementation and separate human cryptographic review remain gates.
