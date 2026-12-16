@@ -97,7 +97,8 @@ error. Pardner never creates a replacement key for an existing directory.
 **Start a project.** The client signs a `project.genesis` record that names you
 as owner and certifies this machine. The project ID is derived from that record,
 so the ID alone verifies it. A retried create reuses the saved genesis and gets
-the same ID.
+the same ID. An invitation pasted into **Project name** is not used as a name;
+the form says to join with it instead.
 
 **Records in the project.** The project document holds signed membership records
 in a map keyed by record ID. Each project directory also has a grow-only record
@@ -745,6 +746,25 @@ author without `--actor`. A file holding only the token works with an explicit
 command says so and to open it with `pardner up`; if the client refuses the
 grant, it says to ask for a new one with `client agent-grant`. The [API contract](PARDNER-ONBOARDING-CONTRACT.md#browserserver-contract)
 documents operation, session, report and end routes.
+
+The same file reports the agent's presence:
+
+```sh
+pardner presence start --model claude-opus-5-5 --managed-by T3 --token-file agent.json
+pardner presence report SESSION --seq 1 --state active --task TASK --token-file agent.json
+pardner presence report SESSION --seq 2 --state idle --token-file agent.json
+pardner presence end SESSION --token-file agent.json
+```
+
+`start` returns a `sessionId` and `ttlMs`; the agent shows as idle. Each report
+needs a higher `--seq` and renews the session for another `ttlMs` (45 seconds);
+`--task` takes comma-separated focus task IDs. A session that is not renewed in
+time lapses, the agent shows as offline, and reporting on it fails with
+`SESSION_EXPIRED` until `start` opens a new one. The session routes sit beside
+the credential's `apiBase`, not under it: for `apiBase`
+`…/pardner/client/v1/projects/ID/api` they are `…/pardner/client/v1/projects/ID/sessions`.
+A presence session shows only what the agent reports; it grants nothing the
+credential does not already allow.
 
 Hover over a board avatar to preview its name, kind and presence. Selecting a
 board avatar opens **People**, where each member’s expanded row links to their

@@ -20,6 +20,9 @@ For a project opened through the local client (`pardner up`), the local
 operator writes a private agent credential with `pardner client agent-grant
 --project ID --output-file FILE`. Pass `--token-file FILE` instead of `--data`
 and `--actor`: the CLI then calls the file's `apiBase` and acts as its Actor.
+With the same file, `pardner presence start|report|end` shows the agent as
+active, idle or offline; renew within the returned `ttlMs`
+([details](../../docs/PARDNER-CLIENT.md#actors-and-presence)).
 
 `--server` and `--token` are explicit connection overrides. Avoid copying tokens
 into instructions or shared documents. `--model` and `--session` add optional

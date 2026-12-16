@@ -156,7 +156,10 @@ keep, so no machine can ever be admitted to it. Use the
 [local client](PARDNER-CLIENT.md) for a project that people open or that other
 machines join.
 
-Register the first Actor explicitly, then register the other humans and agents:
+The first Actor authors its own registration, so its `--actor` is its own ID. Any
+other `--actor` on an empty workspace is refused with `UNKNOWN_ACTOR` and a message
+that names the `--actor` to use; nothing is registered. Then register the other
+humans and agents:
 
 ```sh
 pardner actors register alice --handle alice --kind human --actor alice
@@ -366,8 +369,18 @@ needs the revisions it observed, so a link another replica added concurrently st
 
 A vein is a line of work toward a goal. Every vein pursues exactly one goal.
 `--goal` takes an existing goal ID, or the title of a new goal to create in the
-same operation. A mistyped generated goal ID is rejected rather than becoming a
-title.
+same operation. A value shaped like a goal ID (`goal-` followed by hex digits,
+ignoring surrounding whitespace) must name an existing goal; otherwise the
+command fails with `NOT_FOUND` and creates nothing. To give a goal such a title,
+use `goal create`. A title always creates a new goal. When an open goal already
+has that title, ignoring case, the command still creates the goal and adds a
+`GOAL_TITLE_EXISTS` entry to `warnings`, with the existing goal IDs in
+`details.goalIds`, and prints the warning on stderr. The warning tells how to move
+the new vein onto an existing goal with `vein show` and `vein update --goal`;
+running `vein create` again would add a second vein. The title check reads the
+board after the vein is saved. If that read fails, the vein and goal stand and
+the warning is `GOAL_TITLE_UNCHECKED`. To pursue an existing goal from the start,
+pass its ID.
 
 ```sh
 pardner vein create --title 'Edge caching' --goal 'p95 under 200ms' --actor alice
@@ -377,6 +390,7 @@ pardner vein add VEIN TASK --actor builder
 pardner tasks --vein VEIN --json
 pardner veins --goal GOAL --json
 pardner vein show VEIN --json
+pardner vein update VEIN --goal GOAL --revisions '{"goalId":["OBSERVED_REVISION"]}' --actor alice
 ```
 
 One task can contribute to several veins. Links are recorded individually, so
