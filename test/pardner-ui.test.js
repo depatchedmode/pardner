@@ -2488,6 +2488,38 @@ for (const engine of [chromium, webkit]) for (const [code, status, reason] of [
   })
 })
 
+for (const engine of [chromium, webkit]) for (const kind of ['comment', 'handoff']) it(`shows the text of a refused ${kind} wherever it can be discarded in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, { actors: [{ id: 'builder', handle: 'builder', kind: 'agent', displayName: 'Builder' }] }, async ({ page, operate, open, task }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Rotate API keys' })
+    await open()
+    const { panel, comment, add } = await commentOn(page, task, taskId, 'Rotate API keys')
+    await page.route('**/automerge/operations', route => route.fulfill({ status: 409, contentType: 'application/json',
+      body: JSON.stringify({ code: 'OPERATION_INTEGRITY_CONFLICT', error: 'This retry key has multiple acknowledged requests' }) }))
+    const text = `The ${kind} the service refused\n\nwith a second paragraph`
+    const label = kind === 'comment' ? 'Comment you sent' : 'Handoff message you sent'
+    if (kind === 'comment') {
+      await comment.fill(text)
+      await add.click()
+    } else {
+      await showTaskActions(panel)
+      await panel.getByRole('button', { name: 'Hand off work', exact: true }).click()
+      await panel.getByLabel('Recipient', { exact: true }).selectOption('builder')
+      await panel.getByLabel('Handoff message', { exact: true }).fill(text)
+      await panel.getByRole('button', { name: 'Hand off', exact: true }).click()
+    }
+    const refusal = panel.getByRole('alert').filter({ hasText: 'This retry key has multiple acknowledged requests' })
+    await refusal.getByRole('button', { name: 'Discard saved request', exact: true }).waitFor()
+    assert.equal(await refusal.getByLabel(label, { exact: true }).inputValue(), text, 'the alert offering Discard shows what was sent')
+
+    await page.reload()
+    const notice = page.locator('.notice').filter({ hasText: 'A saved request was refused:' })
+    await notice.getByRole('button', { name: 'Discard saved request', exact: true }).waitFor()
+    const shown = notice.getByLabel(label, { exact: true })
+    assert.equal(await shown.inputValue(), text, 'after a reload the notice still shows what was sent')
+    assert.equal(await shown.isEditable(), false, 'the sent text is shown read-only, for copying')
+  })
+})
+
 for (const engine of [chromium, webkit]) it(`keeps typing live while a submit receipt is delayed in ${engine.name()}`, { timeout: 120000 }, async () => {
   await withClientWorkspace(engine, {}, async ({ page, open, operate, task }) => {
     const { result: { taskId } } = await operate('task.create', { title: 'Type while saving' })

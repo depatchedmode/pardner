@@ -128,6 +128,24 @@ function savedRequestText({ type, payload }, doc, actors) {
   const to = payload.to ? ` to ${actors[payload.to] ? labelActor(actors[payload.to]) : payload.to}` : ''
   return `${SAVED_REQUEST_ACTIONS[type] ?? type} ${record ? `“${record.title}”` : 'a record that isn’t on this board'}${to}`
 }
+/** The words a person typed into a saved request, labelled as the form that took them labels them. */
+function savedRequestWords({ type, payload }) {
+  const typed = type === 'task.update' ? payload.updates
+    : ['task.create', 'comment.add', 'todo.add', 'task.handoff'].includes(type) ? payload : {}
+  return [['title', 'Title'], ['description', 'Description'], ['text', type === 'todo.add' ? 'To-do' : 'Comment'], ['message', 'Handoff message']]
+    .filter(([key]) => typeof typed?.[key] === 'string' && typed[key].trim())
+    .map(([key, label]) => ({ label: `${label} you sent`, text: typed[key] }))
+}
+// Shown wherever a refused request can be discarded, so its text can be copied first.
+function SavedRequestWords({ request }) {
+  const words = request ? savedRequestWords(request) : []
+  return words.length > 0 && <div className="saved-request-words">
+    {words.map(({ label, text }) => <label key={label}>
+      {label}
+      <textarea readOnly value={text} />
+    </label>)}
+  </div>
+}
 
 // Only an Outcome select sends an update of the outcome alone: the edit form has no Outcome field, and veins and
 // goals have no other update control. Read from the request itself, so a replay after a reload is recognised too.
@@ -212,7 +230,7 @@ function MarkdownBody({ children, extraPlugins = [], labelFor, assigneeHandle })
 }
 // Buttons are type="button": the notice can sit inside the form that failed.
 // `notice` replaces the server text when an Outcome select was refused: that control keeps no draft.
-function ErrorNotice({ error, retry, discard, busy, onDismiss, notice = null }) {
+function ErrorNotice({ error, retry, discard, refused = null, busy, onDismiss, notice = null }) {
   if (!error) return null
   const follow = notice?.detail ?? (error.code === 'STALE_UPDATE'
     ? 'Your draft is preserved. Review the latest context before making a new edit.'
@@ -221,6 +239,7 @@ function ErrorNotice({ error, retry, discard, busy, onDismiss, notice = null }) 
     <div className="error" role="alert">
       <strong>{notice?.heading ?? error.message}</strong>
       {(notice || error.code === 'STALE_UPDATE' || !error.preflight) && <p>{follow}</p>}
+      <SavedRequestWords request={refused} />
       {(retry || discard || onDismiss) && <div className="actions">
         {retry && <button type="button" aria-disabled={busy} onClick={retry}>Retry saved request</button>}
         {discard && <button type="button" onClick={discard}>Discard saved request</button>}
@@ -821,6 +840,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     error={error}
     retry={pending && !pending.refusal ? retrySavedRequest : null}
     discard={pending?.refusal ? discardSavedRequest : null}
+    refused={pending?.refusal ? pending : null}
     busy={busy}
     onDismiss={pending ? null : () => setError(null)}
     notice={outcomeNotice}
@@ -831,6 +851,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     <p><strong>A saved request was refused:</strong> {savedRequestText(pending, doc, actors)}.</p>
     <p>{pending.refusal.message}</p>
     <p>Retrying won’t change this. Discard it to make other changes; your drafts are kept. Retry key {pending.operationId}.</p>
+    <SavedRequestWords request={pending} />
     <button type="button" onClick={discardSavedRequest}>Discard saved request</button>
   </div> : <div className="notice">
     A request is awaiting confirmation.{' '}
