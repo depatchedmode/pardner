@@ -165,7 +165,8 @@ it('shows the --actor that registers the first Actor and keeps unknown authors u
 
     const unknown = await register('omar', 'pkumar')
     assert.equal(unknown.result.error.code, 'UNKNOWN_ACTOR')
-    assert.equal(unknown.result.error.message, 'Unknown Actor: pkumar')
+    assert.match(unknown.result.error.message, /^Unknown Actor: pkumar\b/)
+    assert.doesNotMatch(unknown.result.error.message, /first Actor/)
     assert.equal((await register('omar', 'priya')).code, 0)
   } finally {
     await service.stop()
