@@ -1,7 +1,7 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
-import { showTaskActions, withClientWorkspace } from '../support/client-workspace.js'
+import { eventually, showTaskActions, withClientWorkspace } from '../support/client-workspace.js'
 
 // Each draft kind is typed, then put through each way a person can leave it. Coming back to the same form must show
 // the typed text, marked as a restored unsaved draft (#121).
@@ -239,5 +239,134 @@ for (const engine of [chromium, webkit]) it(`does not bring back a handoff sent 
     await details.getByText('Task actions', { exact: true }).waitFor()
     assert.equal(await details.getByLabel('Handoff message', { exact: true }).count(), 0, 'the sent handoff is not a draft')
     assert.equal((await task(taskId)).task.assignee, 'builder')
+  })
+})
+
+const BUILDER = { id: 'builder', handle: 'builder', kind: 'agent', displayName: 'Builder' }
+
+for (const engine of [chromium, webkit]) it(`keeps a to-do draft that repeats one already sent when its panel reopens in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, { actors: [BUILDER] }, async ({ page, operate, task, open }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Draft home' })
+    await open()
+    const details = page.getByRole('dialog', { name: 'Task details' })
+    const home = page.locator('.task-card', { hasText: 'Draft home' })
+    const todos = details.getByRole('region', { name: 'To-dos' })
+    const text = 'Check the runbook'
+    await home.click()
+    await showTaskActions(details)
+    await details.getByRole('button', { name: 'Assign to-do', exact: true }).click()
+    await todos.getByLabel('Recipient', { exact: true }).selectOption('builder')
+    await todos.getByLabel('To-do', { exact: true }).fill(text)
+    await todos.getByRole('button', { name: 'Assign to-do', exact: true }).click()
+    await todos.getByRole('checkbox', { name: text }).waitFor()
+    await todos.getByLabel('To-do', { exact: true }).waitFor({ state: 'detached' })
+
+    // The same words to the same Actor again, left unsent: the earlier confirmation is not this draft's.
+    await todos.getByRole('button', { name: 'Assign to-do', exact: true }).click()
+    await todos.getByLabel('Recipient', { exact: true }).selectOption('builder')
+    await todos.getByLabel('To-do', { exact: true }).fill(text)
+    await details.getByRole('button', { name: 'Close', exact: true }).click()
+    await details.waitFor({ state: 'detached' })
+    await home.click()
+    await details.getByText('Task actions', { exact: true }).waitFor()
+    await details.getByText(RESTORED, { exact: true }).waitFor({ timeout: 5000 })
+    assert.equal(await todos.getByLabel('To-do', { exact: true }).inputValue(), text, 'the unsent to-do comes back as a draft')
+    assert.equal(await todos.getByLabel('Recipient', { exact: true }).inputValue(), 'builder')
+    assert.equal((await task(taskId)).comments.filter(comment => comment.content.includes(text)).length, 1, 'only the first to-do was sent')
+  })
+})
+
+const UNKEPT = 'Your latest draft couldn’t be kept on this device'
+
+for (const engine of [chromium, webkit]) it(`says when a draft can’t be kept on this device in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, operate, open }) => {
+    await operate('task.create', { title: 'Draft home' })
+    await open()
+    const details = page.getByRole('dialog', { name: 'Task details' })
+    const comment = details.getByLabel('Comment', { exact: true })
+    const warning = page.getByRole('status').filter({ hasText: UNKEPT })
+    await page.locator('.task-card', { hasText: 'Draft home' }).click()
+    await comment.fill('Kept on this device')
+    assert.equal(await warning.count(), 0)
+
+    // A full quota refuses every draft write; the text typed stays in the field and the person is told.
+    await page.evaluate(() => {
+      const setItem = Storage.prototype.setItem
+      window.restoreDraftStorage = () => { Storage.prototype.setItem = setItem }
+      Storage.prototype.setItem = function (key, value) {
+        if (this === sessionStorage && key.includes(':draft:')) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError')
+        return setItem.call(this, key, value)
+      }
+    })
+    await comment.fill('Typed while storage is full')
+    await details.getByRole('status').filter({ hasText: UNKEPT }).waitFor({ timeout: 5000 })
+    assert.equal(await comment.inputValue(), 'Typed while storage is full')
+
+    // Once a later write succeeds, the draft on this device is the latest again and the warning goes.
+    await page.evaluate(() => window.restoreDraftStorage())
+    await comment.fill('Typed after storage freed up')
+    await warning.waitFor({ state: 'detached', timeout: 5000 })
+    await page.reload()
+    await comment.waitFor()
+    assert.equal(await comment.inputValue(), 'Typed after storage freed up')
+  })
+})
+
+// A refused request and the draft it came from: the person can read what was sent, discard the request, and still send
+// the draft, as typed or as edited after the refusal, exactly once.
+for (const engine of [chromium, webkit]) for (const kind of ['comment', 'handoff']) for (const edited of [false, true]) it(`keeps a ${kind} draft through a refused request${edited ? ' edited before discarding' : ''} in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, { actors: [BUILDER] }, async ({ page, operate, task, open }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Draft home' })
+    await open()
+    const details = page.getByRole('dialog', { name: 'Task details' })
+    const sent = `The ${kind} the service refused`
+    const expected = edited ? `${sent}, reworded` : sent
+    const field = details.getByLabel(kind === 'comment' ? 'Comment' : 'Handoff message', { exact: true })
+    const send = details.getByRole('button', { name: kind === 'comment' ? 'Add comment' : 'Hand off', exact: true })
+    const operation = kind === 'comment' ? 'comment.add' : 'task.handoff'
+    const reload = async () => {
+      await page.reload()
+      await page.getByRole('button', { name: /^Project status, / }).waitFor({ timeout: 30000 })
+    }
+    await page.locator('.task-card', { hasText: 'Draft home' }).click()
+    await page.route('**/automerge/operations', route => route.fulfill({ status: 409, contentType: 'application/json',
+      body: JSON.stringify({ code: 'OPERATION_INTEGRITY_CONFLICT', error: 'This retry key has multiple acknowledged requests' }) }))
+    if (kind === 'handoff') {
+      await showTaskActions(details)
+      await details.getByRole('button', { name: 'Hand off work', exact: true }).click()
+      await details.getByLabel('Recipient', { exact: true }).selectOption('builder')
+    }
+    await field.fill(sent)
+    await send.click()
+    await details.getByRole('alert').getByRole('button', { name: 'Discard saved request', exact: true }).waitFor()
+
+    await reload()
+    const notice = page.locator('.notice').filter({ hasText: 'A saved request was refused:' })
+    const discard = notice.getByRole('button', { name: 'Discard saved request', exact: true })
+    await discard.waitFor()
+    assert.equal(await notice.getByLabel(kind === 'comment' ? 'Comment you sent' : 'Handoff message you sent', { exact: true }).inputValue(), sent)
+    assert.equal(await field.inputValue(), sent, 'the draft is kept beside the refused request')
+    if (edited) await field.fill(expected)
+
+    await page.unroute('**/automerge/operations')
+    const writes = []
+    await page.route('**/automerge/operations', route => {
+      const { type } = route.request().postDataJSON()
+      if (['comment.add', 'task.handoff', 'todo.add'].includes(type)) writes.push(type)
+      return route.continue()
+    })
+    await discard.click()
+    await notice.waitFor({ state: 'detached' })
+    await reload()
+    await field.waitFor()
+    assert.equal(await field.inputValue(), expected, 'the draft survives discarding the request and another reload')
+    assert.equal(await field.isEditable(), true)
+    if (kind === 'handoff') assert.equal(await details.getByLabel('Recipient', { exact: true }).inputValue(), 'builder')
+    await send.click()
+    await eventually(async () => (await task(taskId)).comments.some(comment => comment.content.includes(expected)), 'the draft was never sent')
+    assert.deepEqual(writes, [operation], 'discarding sent nothing and the draft was sent once')
+    const stored = (await task(taskId)).comments.map(comment => comment.content)
+    assert.equal(stored.filter(content => content.includes(expected)).length, 1)
+    if (edited) assert.equal(stored.some(content => content.includes(sent) && !content.includes(expected)), false, 'the refused wording was never stored')
   })
 })
