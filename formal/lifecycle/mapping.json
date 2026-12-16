@@ -1,9 +1,9 @@
 {
-  "revision": "186b2d147adaaef091e75f27bb988b5cf9df8798",
+  "revision": "1bcbd0377561a751d7cf69ce8eebeecd6287f6ec",
   "files": {
     "automerge-sync-server.js": "d6c1fc77e30286b4887115202c65fdda73a226f220e5f7e5e5bcc43b3c501ec9",
     "lib/durable-repo.js": "b9dc665cebac3ba6db11fd423618a2133f13a0614cceeedafc8255b594e97740",
-    "lib/workspace-runtime.js": "6e7f5bea2b3f70f66daedd0e69687ab6d5e2b38efa78b237eed97d66495f3356",
+    "lib/workspace-runtime.js": "c20434a9235db0915645de9c07a544c8244cdd6c7dd60bc55695146ffec939c6",
     "lib/workspace.js": "4f74a90caa55efd15ebc37de6b91a98136eb62685894066df3132a954ccac6e2"
   }
 }
