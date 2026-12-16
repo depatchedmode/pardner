@@ -122,3 +122,34 @@ it('refuses a goal-ID-shaped --goal that names no goal and creates nothing', { t
     assert.deepEqual((await run(['veins'])).result.veins, [])
   })
 })
+
+it('names every open goal with the title and tells how to move the vein onto one of them', { timeout: 30000 }, async () => {
+  await withAlice(async ({ run }) => {
+    const first = (await run(['vein', 'create', '--title', 'Edge caching', '--goal', 'p95 under 200ms'])).result.result.goalId
+    const second = (await run(['goal', 'create', '--title', 'p95 under 200ms'])).result.result.goalId
+
+    const created = (await run(['vein', 'create', '--title', 'Rewrite hot path', '--goal', 'p95 under 200ms'])).result
+    const { veinId, goalId: stray } = created.result
+    const [warning] = created.warnings
+    assert.equal(warning.code, 'GOAL_TITLE_EXISTS')
+    assert.deepEqual([...warning.details.goalIds].sort(), [first, second].sort())
+    assert.match(warning.message, new RegExp(`pardner vein show ${veinId}\\b`))
+    assert.match(warning.message, new RegExp(`pardner vein update ${veinId} --goal GOAL_ID --revisions`))
+
+    const { revisions } = (await run(['vein', 'show', veinId])).result
+    await run(['vein', 'update', veinId, '--goal', first, '--revisions', JSON.stringify({ goalId: revisions.goalId })])
+    assert.deepEqual((await run(['vein', 'show', veinId])).result.vein.goalIds, [first])
+    assert.equal((await run(['veins'])).result.veins.length, 2, 'moving the vein makes no second vein')
+    assert.ok((await run(['goals'])).result.goals.some(goal => goal.id === stray), 'the goal the title created stands')
+  })
+})
+
+it('joins the goal named by an ID with surrounding whitespace instead of creating a goal', { timeout: 30000 }, async () => {
+  await withAlice(async ({ run }) => {
+    const goalId = (await run(['vein', 'create', '--title', 'Edge caching', '--goal', 'p95 under 200ms'])).result.result.goalId
+    const joined = (await run(['vein', 'create', '--title', 'Rewrite hot path', '--goal', `\t${goalId}  `])).result
+    assert.equal(joined.result.goalId, goalId)
+    assert.equal(joined.result.createdGoal, undefined)
+    assert.deepEqual((await run(['goals'])).result.goals.map(goal => goal.id), [goalId])
+  })
+})
