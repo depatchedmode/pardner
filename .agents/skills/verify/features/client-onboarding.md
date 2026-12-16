@@ -65,7 +65,10 @@ and replay. `onboarding-flow` uses browser cookies across project switching,
 authority outage, offline client restart and reconnection; it also redeems the
 short setup prompt. `client-onboarding` additionally covers admission ordering
 (a rejected attempt leaves the invitation unbound; revocation during enrollment
-wins; an unauthenticated upgrade cannot wake a runtime), outage classification
+wins; an unauthenticated upgrade cannot wake a runtime; an enrollment call that
+proves neither the invitation nor a recipient proof gets an unsigned `{code,
+error}` with no genesis, per the stage table in
+[the channel spec](../../../../docs/PARDNER-CHANNEL-SPEC.md#enrollment-replies-by-stage)), outage classification
 (an HTML 502 gateway page and a hub `SERVICE_STOPPING` 503 keep local saves
 working while an explicit `AUTH_REQUIRED` revokes), boundary normalisation of
 agent/device metadata, an aborted WebSocket handshake leaking no upstream
@@ -94,6 +97,9 @@ and accept commands. An operator can stop an older service that identifies
 itself with those headers from the newer CLI.
 Agent-grant checks preserve separate harness reporting
 defaults, and agent-only clients reject human browser launch before issuing a link.
+An agent enrolled under a harness ID outside the three Pardner names (`devin`) is
+attributed on the hub and refused exactly where a known harness's agent is;
+malformed harness IDs are refused at join and agent grant.
 
 `npm run test:ui` includes `test/client-onboarding-ui.test.js`. Its Chromium and
 WebKit journeys use two real local client services for private opening, identity,
@@ -105,7 +111,9 @@ invitations pasted there are refused before reaching the hub. A third journey
 shows the loopback-only refusal and an unreachable-invitation join under human
 headings, then stops a real hub: the joined computer's Invite dialog shows no alert
 before any action, a failed list with **Retry** instead of endless "Loading…", and
-recovers once the hub restarts. Chromium additionally checks the
+recovers once the hub restarts. A fourth journey restores the hub's invitation
+from before a waiting join: the browser keeps waiting with no outage warning,
+then names the refusal once the invitation is revoked. Chromium additionally checks the
 clipboard; WebKit exercises explicit reveal and hide without unsupported clipboard
 permissions. Both engines must run; a missing backend or browser is a failure.
 

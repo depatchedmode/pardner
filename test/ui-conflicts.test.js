@@ -143,6 +143,50 @@ for (const engine of [chromium, webkit]) {
   })
 }
 
+it('marks both competing edits of a comment read and counts the comment once', { timeout: 90000 }, async () => {
+  await withClientReplicas(chromium, { humans: ['Alice', { name: 'Alice', device: true }, { name: 'Alice', device: true }, 'Carol'] },
+    async ({ people: [, alice, otherDevice, carol], newPage, partition, settled, eventually }) => {
+      const { result: { taskId } } = await alice.operate('task.create', { title: 'Weigh both edits' })
+      const added = await alice.operate('comment.add', { taskId, text: 'Original' })
+      const commentId = added.result.commentId
+      await eventually(async () => {
+        for (const person of [otherDevice, carol]) if ((await taskIfPresent(person, taskId))?.comments.length !== 1) return false
+        return settled()
+      })
+      await partition(async () => {
+        for (const [person, text] of [[alice, 'First alternative'], [otherDevice, 'Second alternative']]) {
+          await person.operate('comment.edit', { commentId, text, expectedRevisions: [added.operationId] })
+        }
+      }, async () => (await carol.task(taskId)).comments[0].conflicts.length === 2)
+      await carol.operate('comment.add', { taskId, text: 'Carol was here' })
+      const { revisionIds } = (await carol.task(taskId)).comments.find(comment => comment.id === commentId)
+      const page = await newPage()
+      const sent = []
+      await page.route('**/automerge/operations', async route => {
+        const operation = route.request().postDataJSON()
+        if (operation.type === 'read.mark') sent.push(operation)
+        await route.continue()
+      })
+      await carol.open(page)
+      await page.getByRole('button', { name: /Weigh both edits/ }).click()
+      const panel = page.getByRole('dialog', { name: 'Task details' })
+      await panel.getByText('Comments 2 · 1 new', { exact: true }).waitFor()
+      await panel.getByRole('button', { name: 'Mark all read', exact: true }).click()
+      await panel.getByText('Comments 2', { exact: true }).waitFor()
+      assert.equal(sent.length, 1)
+      assert.deepEqual(sent[0].payload.comments.map(receipt => receipt.revisionId).sort(), [...revisionIds].sort(),
+        'both competing revisions get receipts; Carol’s own comment gets none')
+      assert.ok(sent[0].payload.comments.every(receipt => receipt.commentId === commentId))
+
+      await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+      await page.getByLabel('Show', { exact: true }).selectOption({ label: 'Read receipts' })
+      const activity = page.locator('.activity')
+      await activity.getByText(/read \d+ comments? on/).first().waitFor()
+      const reads = (await activity.locator('article').allInnerTexts()).map(text => /read \d+ comments?|marked .* as read/.exec(text)?.[0]).filter(Boolean)
+      assert.deepEqual(reads, ['read 1 comment'], 'two receipts on one comment read as one comment')
+    })
+})
+
 for (const engine of [chromium, webkit]) {
   it(`finds and completes a review to-do on an ended task in ${engine.name()}`, { timeout: 90000 }, async () => {
     await withClientReplicas(engine, { humans: ['Alice', 'Bob'], contextOptions: { viewport: { width: 1280, height: 900 } } },
