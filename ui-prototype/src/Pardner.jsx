@@ -1677,7 +1677,12 @@ function TaskDetail({
     if (mode === 'todo') heading.current?.focus({ preventScroll: true })
     else refocusActions()
   }, [refocusActions])
+  // A confirmation acts once, on the forms open when it arrives. One that came before this panel opened has already
+  // settled the stored drafts (applyConfirmed), so a draft restored now is newer and must not be closed by it.
+  const appliedConfirmation = useRef(confirmedOperation)
   useEffect(() => {
+    if (confirmedOperation === appliedConfirmation.current) return
+    appliedConfirmation.current = confirmedOperation
     if (confirmedOperation?.payload.taskId !== taskId) return
     if (confirmedOperation.editDraft !== undefined && readDraft(taskId) === confirmedOperation.editDraft) {
       setDraftState(confirmedOperation.editDraft)
