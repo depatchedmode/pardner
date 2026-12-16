@@ -21,6 +21,25 @@ Use `todo add`, `todos`, and `todo complete` to assign, find and finish a review
 in the original discussion. Check one item and one mention after a retry. The
 named Actor completes it, and Activity identifies the operation and signer.
 
+`tasks --assignee` and `todos` read one Actor's work through `GET
+/automerge/work` (`lib/work-read.js`) without building the board snapshot, 100
+matches a page, with `--limit`, `--cursor` and `--all`. A cursor from an earlier
+board version fails with `BOARD_CHANGED`. `test/work-read.test.js` (in
+`test:runtime`) compares every page size with filtering the full board at the same
+version, over conflicts, retries, ended tasks, deleted comments and concurrent
+completions. `test/pardner-cli-work.test.js` (in `test:cli`) does the same through
+the CLI and a real service, and covers a change between pages, an unusable
+operation index (`page.index: "fallback"`), no snapshot built and no side effects.
+`test/client-cli.test.js` and `test/client-local-admission.test.js` cover the
+client proxy, local admission and an enrolled replica reopened with its hub down.
+Through the client proxy, `--assignee`, `--to` and `handoff --to` also take an
+Actor's name as the client shows it (`lib/client-proxy.js actorReference`); an
+exact ID or handle wins, a shared name fails with `AMBIGUOUS_ACTOR` and its
+candidates, and the author stays the credential's Actor. `test/client-cli.test.js`
+covers each, with `--project` names and `AMBIGUOUS_PROJECT`.
+`node scripts/bench-work.js` compares bytes, latency, peak memory and snapshot
+builds with the full board read on boards of 100 and 10,000 operations.
+
 ## Driving it with CLI and Playwright
 
 `npm run verify:smoke` launches a disposable real service, checks readiness with
@@ -42,7 +61,8 @@ underlined Actor handle to the instruction, including after a Markdown list.
 The browser exercise fails the completion request on a
 narrow viewport, checks that Retry is visible in the checklist, and verifies that
 retry sends the same saved request. The checklist announces the confirmed
-completion. The assigner sees the same checked item after sync. The runtime
+completion only in the panel open when it arrived; `test/ui-drafts.test.js`
+checks that reopening the panel does not repeat it. The assigner sees the same checked item after sync. The runtime
 partition case checks independent to-do creation and completion alongside a task
 outcome.
 
@@ -53,7 +73,18 @@ lost-response case checks identical operation attempts and exactly one comment
 through CLI readback. The edit retry exercise holds the saved request,
 checks keyboard focus during and after retry, and verifies the same operation is
 replayed. It also retries from the board after reloading, then saves text typed
-after the original request from the rebased draft. Its stale-write case checks a preserved draft and an
+after the original request from the rebased draft. When a create or task edit
+lands and only its reply is lost, the live board names the request's stored
+operation ID (or the task that ID created), and the saved request clears without
+Retry. The lost-reply cases check that for the Outcome select, the edit form and
+**Create task**. With live updates held, Retry replays the same request once. A second
+**Create task** is refused while the request is saved. The same outcome or title from
+another Actor keeps the saved request and its Retry. The refused-request cases
+check that FORBIDDEN clears the saved request, and that OPERATION_INTEGRITY_CONFLICT
+or REVOKED keeps it with **Discard saved request** instead of Retry, names the
+change and the reason after a reload, sends nothing on discard, and keeps the
+comment draft. A refused comment or handoff shows the text it carried, read-only,
+in the alert and in the notice after a reload. Its stale-write case checks a preserved draft and an
 unchanged newer task value. The focus case checks that the Task details heading
 has focus as soon as the panel opens, before a user enters a comment or issue
 reference. The full-width panel case holds the task read open, checks that the
@@ -89,7 +120,26 @@ a row, and Tab reaches the composer before wrapping. The case posts once,
 checks that the unread stripe
 mirrors in RTL, and confirms that marking read preserves the comment text edge
 and width.
+**Mark all read** sends receipts only for revisions that are new to the reader:
+unread and written by another Actor. The Mark-all-read case checks the
+operation payload after mixed authors, earlier reads, a lost response retried
+and a revision that arrives while the receipts save, which stays new. Activity
+says how many comments each read covered, once per comment, and a retry adds no
+entry. `ui-conflicts.test.js` marks both competing edits of one comment and
+expects Activity to count that comment once.
 Typing while a comment is saving keeps the newer draft when the receipt arrives.
+`test/ui-drafts.test.js` types a New task, task edit, comment and handoff draft in
+Chromium and WebKit, then leaves each by Escape in the text field, Escape on a select
+or empty field, Close, another card, a task opened from Activity, a project switch and
+back, and a reload. Each draft must be there on return, marked **Restored your unsaved
+draft**, and Escape in a field with text must say why the panel stayed open. A restored
+comment has **Discard draft**; a handoff sent by Retry after its panel closed does not
+come back as a draft, and an unsent to-do that repeats one already sent comes back
+after its panel reopens. With draft writes to sessionStorage refused, typing shows
+the warning that the draft couldn't be kept on this device, and it goes once a write
+succeeds. A comment or handoff refused for good shows its text beside **Discard saved
+request** after a reload; after discarding and another reload the draft, as typed or
+edited, is still editable and sends exactly one write.
 Inspect the resulting UI for presentation changes.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to
 move between Tasks, Goals and Activity. It verifies selection, focus and which

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import * as A from '@automerge/automerge'
 import { CANDIDATES_PER_PASS, MAX_CANDIDATES, SHARDS, createSignaturesData, keptCandidates, machineActor, machinePrefix, shardOf, signChange, storedSignatures, verifyChange } from '../lib/change-signatures.js'
-import { VerificationDeferred, machineIndex } from '../lib/attribution.js'
+import { VerificationDeferred, machineActors, machineIndex } from '../lib/attribution.js'
 import { ChangeLog } from '../lib/change-log.js'
 import { generateMachineKey } from '../lib/machine-key.js'
 import { actorId as actorFor } from '../lib/client-identity.js'
@@ -582,6 +582,16 @@ it('two keys sharing one 16-byte actor prefix attribute to neither', () => {
   const distinct = machineIndex([...machines, { ...machines[0], personId: 'person-three' }])
   assert.equal([...distinct.values()].some(entry => entry.ambiguous), false)
   assert.deepEqual(distinct.get(machinePrefix(one.publicKey)).personIds, ['person-one', 'person-three'])
+})
+
+it('a machine acts as its persons’ agents under a known harness or once labelled, never as another person’s agent', () => {
+  const alice = { personIds: ['alice'], agentsOnly: false }
+  const label = (personId, harness, machineId) => ({ id: actorFor(personId, harness), machineId, displayName: 'Agent', harness })
+  const known = ['openai-codex', 'anthropic-claude-code', 'cursor'].map(harness => actorFor('alice', harness))
+  assert.deepEqual([...machineActors(alice, [])].sort(), [actorFor('alice'), ...known].sort())
+  const labelled = machineActors(alice, [label('alice', 'devin', 'machine-a'), label('bob', 'devin', 'machine-b')])
+  assert.deepEqual([...labelled].sort(), [actorFor('alice'), ...known, actorFor('alice', 'devin')].sort(), 'Bob’s Devin is not Alice’s')
+  assert.deepEqual([...machineActors({ ...alice, agentsOnly: true }, [label('alice', 'devin', 'machine-a')])].sort(), [...known, actorFor('alice', 'devin')].sort())
 })
 
 it('an equivocation report is kept across a restart', { timeout: 90000 }, async () => {

@@ -7,14 +7,14 @@ import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { startClient } from '../lib/client-service.js'
-import { CLIENT_API, agentName, setupAgent } from '../lib/client-identity.js'
+import { CLIENT_API, UNSUPPORTED_HARNESS, actorId, agentName, setupAgent } from '../lib/client-identity.js'
 import { invitationData, unreachableInvitation } from '../lib/client-invites.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
 import { joinApproved, unwrap } from '../support/enrollment.js'
-import { createHello, respondHandshake } from '../lib/machine-handshake.js'
-import { generateMachineKey } from '../lib/machine-key.js'
-import { buildOffer, encodeInvitation } from '../lib/enrollment.js'
-import { machineAnswer } from '../lib/machine-response.js'
+import { createHello, memberIn, respondHandshake } from '../lib/machine-handshake.js'
+import { generateMachineKey, publicKeyFromMachineId } from '../lib/machine-key.js'
+import { agentNameQuery, agentNameRecord, buildJoinRequest, buildOffer, encodeInvitation, joinMac } from '../lib/enrollment.js'
+import { machineAnswer, verifyMachineAnswer } from '../lib/machine-response.js'
 import { testProject } from '../support/machines.js'
 
 // Every fixture has an explicit loopback route unless `route: false` stands for a client started without --public-url.
@@ -50,8 +50,8 @@ async function blankClient(t, prefix, options) {
   }
   return { client, call, directory }
 }
-async function eventually(read, predicate) {
-  const end = Date.now() + 10000
+async function eventually(read, predicate, timeout = 10000) {
+  const end = Date.now() + timeout
   while (Date.now() < end) { const value = await read(); if (predicate(value)) return value; await new Promise(r => setTimeout(r, 50)) }
   assert.fail('Expected persisted replicas to converge')
 }
@@ -310,6 +310,67 @@ test('recipient proof, removal and changed retries cannot recover another admiss
     { type: 'task.create', operationId: `denied-${Date.now()}`, payload: { title: 'denied' } }, { failure: true })).result, result => result.code === 'REVOKED')
 })
 
+// The stages are tabled in docs/PARDNER-CHANNEL-SPEC.md, "Enrollment replies by stage".
+test('an enrollment caller that proves neither the invitation nor a recipient proof learns nothing about the project', { timeout: 30000 }, async t => {
+  const alice = await fixture(t, 'Alice')
+  const { result: { project } } = await alice.api('/projects', { name: 'Quiet', operationId: 'create' })
+  const { result: invitation } = await alice.api(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+  const { offer, secret } = invitationData(invitation.invitation)
+  const endpoint = `${CLIENT_API}/enroll`
+  const post = async body => {
+    const response = await fetch(`${alice.client.url}${endpoint}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    return { status: response.status, body: await response.json(), signer: response.headers.get('x-pardner-responder'), signature: response.headers.get('x-pardner-response-signature'),
+      sent: JSON.parse(JSON.stringify(body)) }
+  }
+  // Nothing proved: exactly the code and message, unsigned, as for an invitation the hub never issued.
+  const unproved = async (body, status, code, error) => {
+    const answer = await post(body)
+    assert.deepEqual({ status: answer.status, body: answer.body, signer: answer.signer, signature: answer.signature },
+      { status, body: { code, error }, signer: null, signature: null }, JSON.stringify(body).slice(0, 120))
+  }
+  // Proved: the fields listed, signed by a machine the genesis proves belongs to this project, the way a joiner checks it.
+  const proved = async (body, status, fields) => {
+    const answer = await post(body)
+    assert.equal(answer.status, status, JSON.stringify(answer.body))
+    assert.deepEqual(Object.keys(answer.body).sort(), [...fields, 'genesis'].sort())
+    verifyMachineAnswer(answer, { projectId: offer.projectId, method: 'POST', suffix: endpoint, body: answer.sent }, answer.signer)
+    assert.ok(memberIn([answer.body.genesis], offer.projectId, answer.signer, publicKeyFromMachineId(answer.signer)))
+    return answer.body
+  }
+  const key = generateMachineKey(), agent = setupAgent({ harnessId: 'openai-codex', name: 'Carol agent' })
+  const joinBody = (invitationSecret, recipientProof = 'p'.repeat(48)) => {
+    const { request, mac } = buildJoinRequest(key, invitationSecret, { offer, personId: key.machineId, identity: { name: 'Carol', email: 'carol@example.test' },
+      device: { id: '66666666-7777-4888-9999-aaaaaaaaaaaa', name: 'Carol laptop' }, agent })
+    return { action: 'request', request, mac, records: [agentNameRecord(key, offer.projectId, key.machineId, agent)], recipientProof, challenge: 'c'.repeat(43) }
+  }
+  const wrongSecret = 'w'.repeat(43)
+
+  // No invitation, and an invitation this hub never issued.
+  await unproved({ action: 'request' }, 401, 'AUTH_REQUIRED', 'Invalid invitation')
+  const wrong = joinBody(wrongSecret)
+  await unproved({ ...wrong, request: { ...wrong.request, offerId: 'never-issued-offer' } }, 401, 'AUTH_REQUIRED', 'Invalid invitation')
+  // A real offer ID with the wrong invitation secret, for a join request and for the agent-name query.
+  await unproved(wrong, 401, 'AUTH_REQUIRED', 'Invalid invitation')
+  const query = agentNameQuery(offer.offerId, 'openai-codex')
+  await unproved({ ...query, mac: joinMac(wrongSecret, query) }, 401, 'AUTH_REQUIRED', 'Invalid invitation')
+  await unproved({ action: 'list', offerId: offer.offerId }, 400, 'INVALID_ARGUMENT', 'Unknown enrollment action')
+
+  // The invitation proved: a refusal the joiner can act on, and its pending request, both authenticated.
+  assert.deepEqual(await proved(joinBody(secret, 'short'), 401, ['code', 'error']), { code: 'AUTH_REQUIRED', error: 'Recipient proof required', genesis: alice.client.project(project.id).genesis })
+  const stored = await proved(joinBody(secret), 200, ['requestId', 'offerId', 'state', 'expiresAt', 'nonce'])
+  assert.equal(stored.state, 'pending')
+
+  // A status poll for that request with a wrong recipient proof, and the same poll replayed, prove nothing.
+  const poll = { action: 'status', offerId: offer.offerId, requestId: stored.requestId, recipientProof: 'q'.repeat(48), challenge: 'c'.repeat(43) }
+  await unproved(poll, 401, 'AUTH_REQUIRED', 'Join request not found')
+  await unproved(poll, 401, 'AUTH_REQUIRED', 'Join request not found')
+  // The right proof, and the whole join request replayed, are answered as before.
+  await proved({ ...poll, recipientProof: 'p'.repeat(48) }, 200, ['requestId', 'offerId', 'state', 'expiresAt', 'nonce'])
+  await proved(joinBody(secret), 200, ['requestId', 'offerId', 'state', 'expiresAt', 'nonce'])
+  // The join request replayed with another recipient proof still proves the invitation, so its refusal is authenticated.
+  assert.equal((await proved(joinBody(secret, 'r'.repeat(48)), 409, ['code', 'error'])).code, 'INVITE_USED')
+})
+
 test('browser WebSocket tickets bind origin, project and principal; direct child credentials remain private', { timeout: 30000 }, async t => {
   const { WebSocket } = await import('ws')
   const { client, api } = await fixture(t, 'Alice')
@@ -531,7 +592,6 @@ test('one identity cannot be admitted twice through two unrelated invitations', 
 })
 
 test('a second harness reuses Bob’s replica with distinct authorship, remote presence and delivery admission', { timeout: 45000 }, async t => {
-  const { actorId } = await import('../lib/client-identity.js')
   const { mkdtemp, writeFile, readFile } = await import('node:fs/promises')
   const { execFile } = await import('node:child_process')
   const { promisify } = await import('node:util')
@@ -638,6 +698,61 @@ test('the hub client also enrolls a second harness without changing its setup ag
   assert.equal(Object.keys(alice.client.registry.read().projects).length, 1)
   assert.deepEqual(alice.client.registry.read().setupAgent, initial.setupAgent)
   assert.deepEqual(alice.client.registry.read().identity, initial.identity)
+})
+
+test('an agent enrolls under any well-formed harness ID, which names it and grants no more than a known harness', { timeout: 60000 }, async t => {
+  const alice = await fixture(t, 'Alice'), bob = await fixture(t, 'Bob')
+  const { result: { project } } = await alice.api('/projects', { name: 'Any harness', operationId: 'create' })
+  const { result: human } = await alice.api(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'human' })
+  await enroll(bob, alice, human.invitation)
+  const bobId = bob.client.registry.read().identity.id
+  const grant = (body, options) => bob.api(`/projects/${project.id}/agent-grant`, body, options)
+  const { result: invitation } = await bob.api(`/projects/${project.id}/invites`, { purpose: 'agent', operationId: 'devin-invite' })
+  for (const harnessId of ['Devin', 'devin_ai', 'devin ai', '-devin', 'devin-', 'de--vin', '1devin', 'd'.repeat(33), 'dévin', '', 7]) {
+    const join = await bob.api('/join', { invitation: invitation.invitation, operationId: `malformed-${harnessId}`, agent: { harnessId } }, { failure: true })
+    assert.deepEqual([join.response.status, join.result.code, join.result.error], [400, 'INVALID_ARGUMENT', UNSUPPORTED_HARNESS], `join as ${harnessId}`)
+    const refused = await grant({ harnessId }, { failure: true })
+    assert.deepEqual([refused.response.status, refused.result.code], [400, 'INVALID_ARGUMENT'], `grant for ${harnessId}`)
+  }
+  // A well-formed ID nobody enrolled here has no credential.
+  assert.equal((await grant({ harnessId: 'devin' }, { failure: true })).response.status, 403)
+
+  await bob.api('/join', { invitation: invitation.invitation, operationId: 'devin-join', agent: { harnessId: 'devin' } })
+  const { result: devin } = await grant({ harnessId: 'devin' })
+  const { result: codex } = await grant({})
+  assert.equal(devin.actorId, actorId(bobId, 'devin'))
+  assert.equal(devin.harnessId, 'devin')
+  assert.deepEqual(Object.keys(devin).sort(), Object.keys(codex).sort(), 'the same credential a known harness gets')
+  assert.equal(bob.client.project(project.id).people[devin.actorId].displayName, 'Bob’s devin')
+
+  // It writes as itself, and every member attributes the write to it rather than flagging the Actor.
+  const asDevin = { headers: { Authorization: `Bearer ${devin.token}` } }
+  const { result: saved } = await bob.api(`/projects/${project.id}/api/automerge/operations`,
+    { type: 'task.create', operationId: 'devin-task', payload: { title: 'Written by Devin' } }, asDevin)
+  assert.equal(saved.actorId, devin.actorId)
+  const signer = await eventually(async () => (await alice.api(`/projects/${project.id}/api/automerge/activity?limit=100`)).result
+    .entries.find(entry => entry.key === saved.operationId)?.changes[0], change => change?.state === 'signed', 30000)
+  assert.equal(signer.machineId, bob.client.registry.machineKey.machineId)
+  assert.equal(signer.actorMismatch, undefined)
+
+  // The label confers nothing a known harness's agent lacks: each request is refused the same way for both.
+  const bobHuman = actorId(bobId)
+  const attempts = label => [
+    ['GET', `/projects/${project.id}/invites`],
+    ['POST', `/projects/${project.id}/invites`, { purpose: 'agent', operationId: `${label}-invite` }],
+    ['POST', `/projects/${project.id}/agent-grant`, { harnessId: 'devin' }],
+    ['POST', `/projects/${project.id}/revoke`, { kind: 'agent', id: label === 'devin' ? codex.actorId : devin.actorId, operationId: `${label}-revoke` }],
+    ['POST', `/projects/${project.id}/api/automerge/operations`, { type: 'task.create', operationId: `${label}-as-bob`, actorId: bobHuman, payload: { title: 'Denied' } }],
+  ]
+  for (const [index, [method, path, body]] of attempts('devin').entries()) {
+    const outcome = async (credential, request) => {
+      const { result, response } = await bob.api(path, method === 'GET' ? undefined : request, { headers: { Authorization: `Bearer ${credential.token}` }, failure: true })
+      return [response.status, result.code]
+    }
+    const asKnown = await outcome(codex, attempts('codex')[index][2]), asLabel = await outcome(devin, body)
+    assert.ok(asKnown[0] >= 400, `${method} ${path} refuses a known harness's agent`)
+    assert.deepEqual(asLabel, asKnown, `${method} ${path}`)
+  }
 })
 
 test('a rejected enrollment leaves the invitation usable by its intended recipient', { timeout: 45000 }, async t => {
@@ -849,12 +964,15 @@ test('identity, harness and revocation refusals name the actual problem', { time
   const exists = await refusal(alice.api, '/identity', { name: 'Alice', email: 'alice@elsewhere.test', operationId: 'fix-email' }, 409, 'IDENTITY_EXISTS',
     "This client already has an identity (Alice <alice@example.test>); it can't be changed. To use a different identity, start a separate client directory.")
   assert.deepEqual(exists.details, { identity: { name: 'Alice', email: 'alice@example.test' } })
-  const harness = 'Unsupported execution harness; use openai-codex, anthropic-claude-code or cursor'
-  assert.throws(() => setupAgent({ harnessId: 'claude' }), { code: 'INVALID_ARGUMENT', message: harness })
-  assert.equal(agentName({ name: 'Maya' }, { harnessId: 'not-a-harness', name: null }), 'Maya’s agent')
+  const harness = 'Use a harness ID of lowercase letters, digits and single hyphens that starts with a letter and has at most 32 characters, ' +
+    'such as openai-codex, anthropic-claude-code or cursor'
+  assert.throws(() => setupAgent({ harnessId: 'Claude' }), { code: 'INVALID_ARGUMENT', message: harness })
+  // A known harness has a name; any other ID, an Object property name included, is shown as itself.
   assert.equal(agentName({ name: 'Maya' }, setupAgent({ harnessId: 'cursor' })), 'Maya’s Cursor')
+  assert.equal(agentName({ name: 'Maya' }, setupAgent({ harnessId: 'devin' })), 'Maya’s devin')
+  assert.equal(agentName({ name: 'Maya' }, setupAgent({ harnessId: 'constructor' })), 'Maya’s constructor')
   const { result: { project } } = await alice.api('/projects', { name: 'Refusals', operationId: 'create' })
-  await refusal(alice.api, `/projects/${project.id}/agent-grant`, { harnessId: 'claude' }, 400, 'INVALID_ARGUMENT', harness)
+  await refusal(alice.api, `/projects/${project.id}/agent-grant`, { harnessId: 'Claude' }, 400, 'INVALID_ARGUMENT', harness)
   const aliceId = alice.client.registry.read().identity.id
   // Removing your own person is leaving, which the owner can't do.
   await refusal(alice.api, `/projects/${project.id}/revoke`, { kind: 'member', id: aliceId, operationId: 'self' }, 403, 'FORBIDDEN',

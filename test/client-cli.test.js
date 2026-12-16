@@ -8,12 +8,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startClient } from '../lib/client-service.js'
 import { invitationData } from '../lib/client-invites.js'
+import { actorReference } from '../lib/client-proxy.js'
 import { REGISTRY_VERSION } from '../lib/client-registry.js'
 import { SCHEMA_VERSION } from '../lib/workspace-schema.js'
 import { acquireStorageLease } from '../lib/storage-lease.js'
 import { joinApproved } from '../support/enrollment.js'
 import { eventually, sameComputerRoute } from '../support/client-workspace.js'
 import { unsignedWrite } from '../support/unsigned-peer.js'
+import { boardTasks, boardTodos } from '../support/work-oracle.js'
 
 const execute = promisify(execFile)
 const pardner = async (args, env = {}) => {
@@ -198,6 +200,21 @@ test('an agent Actor runs coordination commands through the client proxy with --
     const claim = await pardner(['mentions', 'claim-next', '--request-id', 'claim', '--token-file', grantFile])
     assert.equal(claim.claimed, true)
     assert.equal((await pardner(['mentions', 'ack', claim.mention.id, '--claim-token', claim.claimToken, '--token-file', grantFile])).acknowledged, true)
+    // The agent's tasks and to-dos come from the scoped read through the proxy, as filtering the full board gives them.
+    await pardner(['task', 'create', '--title', 'Assigned to the agent', '--assignee', handle, '--token-file', grantFile])
+    await api(`/projects/${project.id}/api/automerge/operations`, { type: 'todo.add', operationId: 'agent-todo', payload: { taskId, to: grant.actorId, text: 'Check the build' } })
+    const agentRead = path => fetch(`${grant.apiBase}${path}`, { headers: { Authorization: `Bearer ${grant.token}` } })
+    const { doc } = await (await agentRead('/automerge/doc')).json()
+    const tasks = await pardner(['tasks', '--assignee', handle, '--token-file', grantFile])
+    assert.deepEqual(tasks.tasks.map(task => task.title), ['Assigned to the agent'])
+    assert.deepEqual(tasks.tasks, boardTasks(doc, { assignee: grant.actorId }))
+    const todos = await pardner(['todos', '--limit', '1', '--token-file', grantFile], { PARDNER_ACTOR: undefined })
+    assert.deepEqual(todos.todos.map(todo => todo.content), ['Check the build'], 'todos defaults to the credential’s Actor')
+    assert.deepEqual(todos.todos, boardTodos(doc, grant.actorId))
+    assert.equal(todos.page.complete, true)
+    const unsupported = await agentRead(`/automerge/work?kind=tasks&assignee=${grant.actorId}&view=board`)
+    assert.equal(unsupported.status, 403)
+    assert.equal((await unsupported.json()).code, 'FORBIDDEN')
     // A file holding only the token works with an explicit --server; the Actor comes from the client session.
     const rawFile = join(directory, 'agent-token')
     await writeFile(rawFile, `${grant.token}\n`, { mode: 0o600 })
@@ -207,6 +224,99 @@ test('an agent Actor runs coordination commands through the client proxy with --
     assert.equal(mismatch.code, 'ACTOR_MISMATCH')
     const both = await pardnerFailure(['tasks', '--token', grant.token, '--token-file', grantFile])
     assert.equal(both.code, 'INVALID_ARGUMENT')
+  } finally { await client?.stop(); await rm(directory, { recursive: true, force: true }) }
+})
+
+test('CLI flags take the names the client shows for Actors and projects, refuse a shared name, and never change who acts', { timeout: 90000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-names-'))
+  let client
+  try {
+    // The setup agent is named like its person, so "Alice" names two Actors.
+    client = await startClient({ directory, ...(await sameComputerRoute()), setupAgent: { name: 'Alice' } })
+    const setup = (...args) => pardner(['client', ...args, '--data', directory])
+    const refused = (...args) => pardnerFailure(['client', ...args, '--data', directory])
+    await setup('identity', '--name', 'Alice', '--email', 'alice@example.test')
+    const { project } = await setup('create', '--name', 'Harbor billing')
+    const human = (await setup('show', '--project', project.id)).actors.find(entry => entry.kind === 'human')
+    // Two more agents of Alice on this computer: "Gamma", and one named with Alice's own handle.
+    const joined = {}
+    for (const [harness, name] of [['anthropic-claude-code', 'Gamma'], ['cursor', human.handle]]) {
+      const invitationFile = join(directory, `${harness}.txt`)
+      await setup('invite', '--project', project.id, '--purpose', 'agent', '--output-file', invitationFile)
+      joined[harness] = await setup('join', '--invitation-file', invitationFile, '--operation-id', `join-${harness}`, '--harness', harness, '--name', name)
+    }
+    const grantFile = join(directory, 'agent.json')
+    await setup('agent-grant', '--project', project.id, '--output-file', grantFile)
+    const grant = JSON.parse(await readFile(grantFile, 'utf8'))
+    const { actors } = await setup('show', '--project', project.id)
+    const actor = name => actors.find(entry => entry.displayName === name)
+    const [codex, gamma, lookalike] = [actors.find(entry => entry.kind === 'agent' && entry.displayName === 'Alice'), actor('Gamma'), actor(human.handle)]
+    assert.equal(codex.id, grant.actorId)
+
+    // client list and client join name the agent Actors this person enrolled here, not only the person's own Actor.
+    const named = ({ id, handle, displayName }) => ({ id, handle, displayName })
+    const listed = (await setup('list')).projects.find(entry => entry.id === project.id)
+    assert.equal(listed.actorId, human.id)
+    assert.deepEqual(listed.agents.map(named).sort((a, b) => a.id.localeCompare(b.id)), [codex, gamma, lookalike].map(named).sort((a, b) => a.id.localeCompare(b.id)))
+    assert.deepEqual(joined.cursor.project.agents.map(agent => agent.id).sort(), [codex.id, gamma.id, lookalike.id].sort())
+
+    // --assignee, --to and handoff --to take a name the client shows, ignoring case; the agent still authors each write.
+    const agent = (...args) => pardner([...args, '--token-file', grantFile])
+    const agentFailure = (...args) => pardnerFailure([...args, '--token-file', grantFile])
+    const created = await agent('task', 'create', '--title', 'Assigned by name', '--assignee', 'gAMMA')
+    assert.equal(created.actorId, grant.actorId)
+    const taskId = created.result.taskId
+    assert.equal((await agent('show', taskId)).task.assignee, gamma.id)
+    assert.deepEqual((await agent('tasks', '--assignee', 'Gamma')).tasks.map(task => task.title), ['Assigned by name'])
+    const todo = await agent('todo', 'add', taskId, '--to', 'gamma', '--message', 'Check the totals')
+    assert.equal(todo.actorId, grant.actorId)
+    assert.deepEqual((await agent('todos', '--assignee', 'Gamma')).todos.map(entry => entry.content), ['Check the totals'])
+    // An exact handle or ID wins over an Actor whose name is that text.
+    const assigned = async () => JSON.stringify({ assignee: (await agent('show', taskId)).revisions.assignee })
+    const handoff = await agent('handoff', taskId, '--to', human.handle, '--message', 'Over to you', '--revisions', await assigned())
+    assert.equal(handoff.actorId, grant.actorId)
+    assert.equal((await agent('show', taskId)).task.assignee, human.id)
+    assert.deepEqual((await agent('tasks', '--assignee', human.handle)).tasks.map(task => task.title), ['Assigned by name'])
+    assert.equal((await agent('task', 'create', '--title', 'By ID', '--assignee', human.id)).actorId, grant.actorId)
+
+    // A name two Actors share is refused with both, for every flag; nothing is written.
+    const candidates = [human, codex].map(({ id, handle, displayName, kind }) => ({ id, handle, displayName, kind })).sort((a, b) => a.id.localeCompare(b.id))
+    const written = async () => [(await agent('tasks')).tasks.length, (await agent('comments', taskId)).comments.length]
+    const before = await written()
+    for (const args of [['task', 'create', '--title', 'Whose?', '--assignee', 'alice'], ['tasks', '--assignee', 'Alice'],
+      ['todo', 'add', taskId, '--to', 'ALICE', '--message', 'Whose?'], ['handoff', taskId, '--to', 'Alice', '--message', 'Whose?', '--revisions', await assigned()]]) {
+      const error = await agentFailure(...args)
+      assert.equal(error.code, 'AMBIGUOUS_ACTOR', args.join(' '))
+      assert.deepEqual(error.details.candidates.sort((a, b) => a.id.localeCompare(b.id)), candidates)
+    }
+    assert.deepEqual(await written(), before)
+    assert.equal((await agent('show', taskId)).task.assignee, human.id)
+    const unknown = await agentFailure('task', 'create', '--title', 'Nobody', '--assignee', 'Nobody')
+    assert.equal(unknown.code, 'UNKNOWN_ACTOR')
+    assert.match(unknown.message, /pardner actors list/)
+
+    // A name never selects who acts: naming another Actor where the author goes is refused as before, unique or not.
+    for (const author of ['Gamma', 'Alice', gamma.id]) {
+      assert.equal((await agentFailure('comment', taskId, `As ${author}`, '--actor', author)).code, 'ACTOR_MISMATCH')
+    }
+    assert.ok(!(await agent('comments', taskId)).comments.some(comment => comment.content?.startsWith('As ')))
+
+    // --project takes a project's name, ignoring case; an ID wins over a project named with that ID; a shared name is refused.
+    const docs = (await setup('create', '--name', 'Docs')).project
+    assert.equal((await setup('show', '--project', 'docs')).project.id, docs.id)
+    const docsGrant = await setup('agent-grant', '--project', 'DOCS', '--output-file', join(directory, 'docs.json'))
+    assert.equal(docsGrant.projectId, docs.id)
+    await setup('create', '--name', project.id)
+    assert.equal((await setup('show', '--project', project.id)).project.name, 'Harbor billing')
+    const twin = (await setup('create', '--name', 'HARBOR BILLING')).project
+    const ambiguous = await refused('show', '--project', 'harbor billing')
+    assert.equal(ambiguous.code, 'AMBIGUOUS_PROJECT')
+    assert.deepEqual(ambiguous.details.candidates.map(entry => entry.id).sort(), [project.id, twin.id].sort())
+    assert.equal((await refused('agent-grant', '--project', 'Harbor billing', '--output-file', join(directory, 'none.json'))).code, 'AMBIGUOUS_PROJECT')
+    await assert.rejects(stat(join(directory, 'none.json')), { code: 'ENOENT' })
+    const missing = await refused('show', '--project', 'Nowhere')
+    assert.equal(missing.code, 'NOT_FOUND')
+    assert.match(missing.message, /pardner client list/)
   } finally { await client?.stop(); await rm(directory, { recursive: true, force: true }) }
 })
 
@@ -404,10 +514,12 @@ test('a client that stops between the readiness check and the request reports CL
     const url = `http://127.0.0.1:${service.address().port}`
     await writeFile(join(directory, 'client-connection.json'), JSON.stringify({ url, token: 'test-token' }), { mode: 0o600 })
     const exported = join(directory, 'export.json'), launch = join(directory, 'launch.txt')
+    // A project ID, which the CLI sends as given; a project name would first be looked up in the session.
+    const projectId = 'a'.repeat(64)
     const commands = [
       [['client', 'status'], ['GET', '/pardner/client/v1/session']],
       [['client', 'list'], ['GET', '/pardner/client/v1/session']],
-      [['client', 'export', '--project', 'p1', '--output-file', exported], ['GET', '/pardner/client/v1/projects/p1/export']],
+      [['client', 'export', '--project', projectId, '--output-file', exported], ['GET', `/pardner/client/v1/projects/${projectId}/export`]],
       [['up', '--output-file', launch], ['POST', '/pardner/client/v1/open']],
     ]
     for (const [args, sent] of commands) {
@@ -679,4 +791,28 @@ test('client review lists the changes whose signer could not be confirmed, in wo
     for (const client of clients.reverse()) await client.stop()
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('text shaped like an Actor ID or client handle is never read as a display name', () => {
+  const id = `actor-${'a'.repeat(64)}`, human = `human-${'b'.repeat(20)}`, agent = `agent-${'b'.repeat(20)}-openai-codex`
+  // The Actors those texts name are not in this client's list yet; three others took the texts as display names.
+  const people = Object.fromEntries([id, human, agent].map((displayName, index) => [`actor-${String(index).repeat(64)}`,
+    { id: `actor-${String(index).repeat(64)}`, handle: `human-${String(index).repeat(20)}`, kind: 'human', displayName }]))
+  for (const reference of [id, human, agent, human.toUpperCase()]) assert.equal(actorReference(people, reference), reference)
+  // An ordinary name still resolves, and a prefix alone does not make text ID-shaped.
+  people.gamma = { id: `actor-${'c'.repeat(64)}`, handle: `agent-${'c'.repeat(20)}-openai-codex`, kind: 'agent', displayName: 'agent-smith' }
+  assert.equal(actorReference(people, 'Agent-Smith'), people.gamma.id)
+})
+
+test('a removed Actor’s display name does not match, so a current Actor who shares it is not ambiguous', () => {
+  const former = { id: `actor-${'a'.repeat(64)}`, handle: `human-${'a'.repeat(20)}`, kind: 'human', displayName: 'Sam', removed: true }
+  const current = { id: `actor-${'b'.repeat(64)}`, handle: `human-${'b'.repeat(20)}`, kind: 'human', displayName: 'Sam' }
+  assert.equal(actorReference({ former, current }, 'sam'), current.id)
+  // Alone, the removed Actor's name passes through for the project to refuse as unknown; the ID and handle still reach it.
+  assert.equal(actorReference({ former }, 'Sam'), 'Sam')
+  for (const reference of [former.id, former.handle]) assert.equal(actorReference({ former, current }, reference), reference)
+  // Two current Actors with one name are still refused with both candidates.
+  const twin = { ...current, id: `actor-${'c'.repeat(64)}`, handle: `human-${'c'.repeat(20)}` }
+  assert.throws(() => actorReference({ former, current, twin }, 'Sam'),
+    error => error.code === 'AMBIGUOUS_ACTOR' && error.details.candidates.length === 2)
 })
