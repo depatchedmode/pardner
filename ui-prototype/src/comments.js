@@ -7,3 +7,7 @@ export function newRevisionIds(comment, actorId) {
 }
 
 export const isNewComment = (comment, actorId) => newRevisionIds(comment, actorId).length > 0
+
+/** The receipts Mark all read sends: each new revision as the reader saw it, so a later one stays new. */
+export const newReceipts = (comments, actorId) =>
+  comments.flatMap(comment => newRevisionIds(comment, actorId).map(revisionId => ({ commentId: comment.id, revisionId })))
