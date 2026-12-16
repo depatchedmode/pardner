@@ -130,7 +130,10 @@ session only when that response verifies for that exact request.
 A member waits for a hub reply for as long as it keeps arriving. It abandons
 a request with `HUB_UNAVAILABLE` only when nothing arrives for 10 s: neither
 the response headers nor any body bytes. Enrollment answers and the client's
-record, agent and approval writes allow 15 s. There is no limit on the total
+record, agent and approval writes allow 15 s. The people list, the machines
+list and the presence snapshot allow 3 s: each is read-only, and a silent hub
+leaves it showing the saved member list, the hub as unreachable or presence as
+unavailable. There is no limit on the total
 time, so a large welcome over a slow link completes. Stopping the local service
 abandons a request at once.
 
