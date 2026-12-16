@@ -276,6 +276,41 @@ for (const engine of [chromium, webkit]) it(`keeps a to-do draft that repeats on
   })
 })
 
+// The same rule as the drafts above: a confirmation speaks once, in the panel open when it arrives (#423).
+for (const engine of [chromium, webkit]) it(`says a to-do was marked done only in the panel open when it was confirmed in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, operate, open, actorId }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Draft home' })
+    await operate('task.create', { title: 'Another card' })
+    const text = 'Check the runbook'
+    await operate('todo.add', { taskId, to: actorId, text })
+    await open()
+    const details = page.getByRole('dialog', { name: 'Task details' })
+    const home = page.locator('.task-card', { hasText: 'Draft home' })
+    const todos = details.getByRole('region', { name: 'To-dos' })
+    const checkbox = todos.getByRole('checkbox', { name: text })
+    const status = todos.locator('.task-todo-status')
+    const reopenHome = async () => {
+      await home.click()
+      await checkbox.waitFor()
+      assert.equal(await checkbox.isChecked(), true)
+    }
+    await home.click()
+    await checkbox.click()
+    await status.getByText('To-do marked done.', { exact: true }).waitFor()
+    assert.equal(await status.getAttribute('role'), 'status')
+
+    await details.getByRole('button', { name: 'Close', exact: true }).click()
+    await details.waitFor({ state: 'detached' })
+    await reopenHome()
+    assert.equal(await status.textContent(), '', 'reopening the panel does not repeat the confirmation')
+
+    await page.locator('.task-card', { hasText: 'Another card' }).click()
+    await details.getByRole('heading', { name: 'Another card', exact: true }).waitFor()
+    await reopenHome()
+    assert.equal(await status.textContent(), '', 'coming back from another task does not repeat the confirmation')
+  })
+})
+
 const UNKEPT = 'Your latest draft couldn’t be kept on this device'
 
 for (const engine of [chromium, webkit]) it(`says when a draft can’t be kept on this device in ${engine.name()}`, { timeout: 120000 }, async () => {
