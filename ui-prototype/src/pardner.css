@@ -938,6 +938,11 @@ nav label {
 .error .actions {
   margin-top: 10px;
 }
+.saved-request-words {
+  display: grid;
+  gap: 8px;
+  margin: 7px 0;
+}
 .notice {
   background: var(--info-bg);
   border-color: var(--info-line);

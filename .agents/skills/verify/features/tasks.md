@@ -82,7 +82,8 @@ another Actor keeps the saved request and its Retry. The refused-request cases
 check that FORBIDDEN clears the saved request, and that OPERATION_INTEGRITY_CONFLICT
 or REVOKED keeps it with **Discard saved request** instead of Retry, names the
 change and the reason after a reload, sends nothing on discard, and keeps the
-comment draft. Its stale-write case checks a preserved draft and an
+comment draft. A refused comment or handoff shows the text it carried, read-only,
+in the alert and in the notice after a reload. Its stale-write case checks a preserved draft and an
 unchanged newer task value. The focus case checks that the Task details heading
 has focus as soon as the panel opens, before a user enters a comment or issue
 reference. The full-width panel case holds the task read open, checks that the
