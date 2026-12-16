@@ -1189,3 +1189,12 @@ aborted reply still only sets `acknowledgementError` (`ReplicaReceive`), and
 `acknowledgedHeads` still moves only through the requested snapshot
 (`ReplicaAckCommit`). The other actions' mapped code is unchanged. No anchor,
 guard, effect, atomicity note, invariant, witness or mutation text changed.
+
+## Scoped work read merged with the hub request stall limit
+
+The mapping records the merge of `main` (`2e191b07`, #417) into the scoped work
+read (#386). The merged `lib/workspace-runtime.js` and `automerge-sync-server.js`
+differ from `main` by exactly the #386 change lines reviewed above, and #417's
+`send` change is as reviewed in its own section. The two touch different
+functions. No anchor, guard, effect, atomicity note, invariant, witness or
+mutation text changed.
