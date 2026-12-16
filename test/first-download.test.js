@@ -10,7 +10,7 @@ import * as A from '@automerge/automerge'
 import { WebSocket } from 'ws'
 import AutomergeSyncServer from '../automerge-sync-server.js'
 import { FRAME, PHASE_FRAMES, channel } from '../lib/machine-channel.js'
-import { PROOF_MAX_RECORDS, initiateHandshake, withinProofLimits } from '../lib/machine-handshake.js'
+import { PROOF_MAX_BYTES, PROOF_MAX_RECORDS, initiateHandshake, proofExcess } from '../lib/machine-handshake.js'
 import { decodeDocument, digestOf, manifestId, manifestParts, readManifest, receiptBody, signReceipt } from '../lib/first-download.js'
 import { FirstDownloadStaging } from '../lib/first-download-staging.js'
 import { DownloadClient } from '../lib/first-download-session.js'
@@ -420,10 +420,10 @@ it('each phase cuts frames of the other: no Repo message on a download session, 
 })
 
 it('download sessions bound membership proofs before evaluating them', () => {
-  assert.equal(withinProofLimits(Array.from({ length: PROOF_MAX_RECORDS + 1 }, () => ({}))), false)
-  assert.equal(withinProofLimits([{ recordId: 'x', payload: 'y'.repeat(9 * 1024 * 1024) }]), false)
-  assert.equal(withinProofLimits([{ recordId: 'x' }]), true)
-  assert.equal(withinProofLimits(null), false)
+  assert.equal(proofExcess(Array.from({ length: PROOF_MAX_RECORDS + 1 }, () => ({}))), 'records')
+  assert.equal(proofExcess([{ recordId: 'x', payload: 'y'.repeat(PROOF_MAX_BYTES) }]), 'bytes')
+  assert.equal(proofExcess([{ recordId: 'x' }]), null)
+  assert.equal(proofExcess(null), 'records')
 })
 
 it('a failed part fetch settles only after every started save finishes, and starts no further part', async () => {

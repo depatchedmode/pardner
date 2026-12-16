@@ -182,7 +182,7 @@ reversible defaults:
 | Q4 repeats | The same admitted machine may download again; each attempt has its own pin and attempt ID, a receipt releases only its own pin, and a late receipt for a retired pin is a no-op. Completions are kept for the last 256 receipts. |
 | Q5 signatures | No list of missing signatures is sent; ordinary attribution applies. |
 | Q6 limits | 1 MiB parts, four outstanding, one pin per recipient, 16 active pins, 4,096 files and 512 MiB per pin, 4 GiB of pins per project, a 24-hour lifetime; on the receiver 4 GiB of staging, twice the download reserved, and a 256 MiB free-space floor. |
-| Q7 proofs | 10,000 records and 8 MiB per proof on the download path, checked before evaluation. Recovery for a larger legitimate history is not defined. |
+| Q7 proofs | 4,000 records and 16 MiB per proof on every session setup, both phases and HTTP, checked before evaluation (#316). This version cannot join or sync a project whose history is larger ([client guide](PARDNER-CLIENT.md#removal-roles-leaving-and-re-admission)). |
 | Guard budget | 20,000 changes or 200,000 operations per generated message, per document and direction. |
 
 The pin, staging and guard limits apply per project runtime; the client service
