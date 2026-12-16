@@ -67,10 +67,10 @@ failure details in local diagnostics. The hub stops serving as soon as it learns
 removal. Work already on disk remains there.
 
 **Proof limits (#316).** Before evaluating any of them, the initiator bounds
-the records of a `welcome` and of a refusal to 2,000 records and 8 MiB of
+the records of a `welcome` and of a refusal to 4,000 records and 16 MiB of
 canonical JSON, in both phases and over HTTP (`welcome` in the session
 confirmation, `details.records` in a `REVOKED` answer). A handshake control
-message, or an HTTP session or confirmation answer, longer than 8 MiB plus
+message, or an HTTP session or confirmation answer, longer than 16 MiB plus
 64 KiB is refused before it is parsed. Either refusal is the initiator's
 `PROOF_TOO_LARGE`, never a removal: nothing in the proof is checked or saved.
 A hub bounds a member's `membership` reply to the same limits and refuses one

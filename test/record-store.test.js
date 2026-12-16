@@ -6,10 +6,12 @@ import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { actorId } from '../lib/client-identity.js'
 import { generateMachineKey } from '../lib/machine-key.js'
+import { buildRecord, computeMembership, evaluateMembership, rememberValidRecords, verifyRecord } from '../lib/membership.js'
 import { RECORD_STORE_FILE, RecordStore } from '../lib/record-store.js'
 import { testGenesis } from '../support/genesis.js'
-import { forge, permutations, trustProject } from '../support/trust-records.js'
+import { forge, permutations, shuffled, trustProject } from '../support/trust-records.js'
 
 function fixture() {
   const p = trustProject(), member = generateMachineKey(), second = generateMachineKey()
@@ -18,6 +20,48 @@ function fixture() {
   // Signed by the member's machine, so it can be stored only once the member's admission is.
   const pair = p.pair(member, second, memberId)
   return { ...p, member, memberId, second, add, pair }
+}
+
+const CERTIFICATIONS = new Set(['member.add', 'machine.add'])
+
+/**
+ * What a project accumulates, in the order it was written: people admitted by the owner, their profiles, a second
+ * device and an agent machine each, agent names, and removals of machines and people. The newest record is an admission.
+ */
+function mixedHistory(people) {
+  const p = trustProject()
+  const records = [p.genesis, p.record(p.owner, 'profile', p.ownerId, { displayName: 'Owner', email: '' })]
+  for (let i = 0; i < people; i++) {
+    const key = generateMachineKey(), person = p.person(key), device = generateMachineKey(), agent = generateMachineKey()
+    records.push(p.admit(p.owner, key, { role: i % 4 === 0 ? 'admin' : 'member' }), p.record(key, 'profile', person, { displayName: `Person ${i}`, email: '' }),
+      p.pair(key, device, person), p.pair(key, agent, person, { agentsOnly: true }),
+      buildRecord(agent, { projectId: p.projectId, kind: 'agent.name', subject: actorId(person, 'codex'), machineId: agent.machineId,
+        displayName: `Agent ${i}`, harness: 'codex' }))
+    if (i % 4 === 1) records.push(p.removeMachine(p.owner, device))
+    if (i % 4 === 3) records.push(p.remove(p.owner, person))
+  }
+  records.push(p.admit(p.owner, generateMachineKey()))
+  return { ...p, records }
+}
+
+/** Runs `take` and returns how many Ed25519 signatures it checked. */
+function countVerifications(t, take) {
+  const verify = t.mock.method(crypto, 'verify')
+  syncBuiltinESMExports()
+  try {
+    take()
+    return verify.mock.callCount()
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+}
+
+/** A welcome taken as the sync socket takes it: check the offered records with the saved ones, save them, check the saved set. */
+function takeWelcome(store, records) {
+  const offered = store.membershipWith(records)
+  const { refused } = store.admit(records)
+  return { offered, refused, saved: store.membership() }
 }
 
 test('the record store saves a batch whose records authorize each other, in any order, and keeps it across reopen', async () => {
@@ -186,4 +230,93 @@ test('a batch whose chain needs many passes checks each record’s signature onc
     syncBuiltinESMExports()
     store.close()
   }
+})
+
+test('a joining machine checks each signature in a welcome once (#316)', t => {
+  const h = mixedHistory(20)
+  // Each record's signature, and the consent each admission and pairing carries.
+  const signatures = h.records.length + h.records.filter(record => CERTIFICATIONS.has(record.kind)).length
+  const store = new RecordStore(':memory:', h.projectId)
+  try {
+    let welcome
+    const checks = countVerifications(t, () => { welcome = takeWelcome(store, h.records) })
+    assert.deepEqual(welcome.refused, [])
+    assert.equal(store.size, h.records.length)
+    assert.deepEqual(welcome.saved, welcome.offered)
+    assert.ok(checks <= signatures, `${checks} signature checks for ${signatures} signatures`)
+  } finally { store.close() }
+})
+
+test('a member lacking one record checks the signatures of that record alone when it takes a welcome (#316)', t => {
+  const h = mixedHistory(20)
+  const newest = h.records.at(-1)
+  const store = new RecordStore(':memory:', h.projectId)
+  try {
+    assert.deepEqual(store.admit(h.records.slice(0, -1)).refused, [])
+    store.membership()
+    let welcome
+    const checks = countVerifications(t, () => { welcome = takeWelcome(store, h.records) })
+    assert.deepEqual(welcome.refused, [])
+    assert.equal(store.get(newest.recordId).recordId, newest.recordId)
+    assert.ok(welcome.saved.people.some(person => person.id === newest.subject))
+    // The newest record is an admission: its signature and its machine's consent.
+    assert.ok(checks <= 2, `${checks} signature checks for a welcome of ${h.records.length} records, one of them new`)
+  } finally { store.close() }
+})
+
+test('remembering checked records changes nothing a store accepts or refuses, nor any membership (#316)', t => {
+  const h = mixedHistory(8), elsewhere = mixedHistory(2), valid = h.records, owner = h.owner.machineId
+  const profiles = valid.filter(record => record.kind === 'profile' && record.signer !== owner)
+  const device = valid.find(record => record.kind === 'machine.add' && record.agentsOnly !== true).subject
+  const hostile = [
+    // Changed after signing: each keeps a valid record's ID and fails its signature.
+    ...valid.filter((_, index) => index % 5 === 2).map(record => ({ ...record, note: 'changed' })),
+    // A person's profile offered under another signer: claiming a certified machine of someone else, and validly
+    // signed by the owner, who may not write it.
+    ...profiles.map(record => ({ ...record, signer: device })), ...profiles.map(record => forge(h.owner, record)),
+    ...elsewhere.records.slice(0, 6),
+  ]
+  const scope = { projectId: h.projectId }
+  /** Everything a membership, a store and a record check report, the old way (`remember` off, three evaluations a welcome) or the new. */
+  function run(remember) {
+    const results = []
+    for (const seed of [1, 2, 3]) {
+      const evaluation = evaluateMembership(shuffled([...valid, ...hostile, ...valid.slice(0, 9)], seed), scope)
+      results.push(evaluation.membership, evaluation.membership.removedMachines.map(id => evaluation.removalRecords(id, owner)))
+    }
+    results.push(computeMembership([...hostile, ...elsewhere.records]))
+    for (const record of [...valid, ...hostile]) {
+      for (const [projectId, signer] of [[h.projectId, record.signer], [h.projectId, owner], [h.projectId, device], [elsewhere.projectId, record.signer], [h.projectId, undefined]]) {
+        results.push(verifyRecord(record, projectId, signer))
+      }
+    }
+    const welcome = (store, records) => {
+      const offered = remember ? store.membershipWith(records) : computeMembership([...store.all(), ...records], scope)
+      const admitted = store.admit(records)
+      const saved = remember ? store.membership() : evaluateMembership(store.all(), scope).membership
+      results.push(offered, admitted, saved, store.all(), saved.removedMachines.map(id => store.removalRecords(id, owner)))
+    }
+    const half = Math.floor(valid.length / 2)
+    const stores = [
+      [shuffled([...valid, ...valid.slice(0, 9)], 4)],
+      [valid.slice(0, -1), valid],
+      [shuffled([...valid.slice(0, half), ...hostile], 5), shuffled([...valid, ...hostile], 6), [...valid].reverse(), valid],
+    ]
+    for (const welcomes of stores) {
+      const store = new RecordStore(':memory:', h.projectId)
+      try { for (const records of welcomes) welcome(store, records) } finally { store.close() }
+    }
+    return results
+  }
+  try {
+    let old, cold, warm
+    rememberValidRecords(false)
+    const oldChecks = countVerifications(t, () => { old = run(false) })
+    rememberValidRecords(true)
+    cold = run(true)
+    const warmChecks = countVerifications(t, () => { warm = run(true) })
+    assert.deepEqual(cold, old)
+    assert.deepEqual(warm, old)
+    assert.ok(warmChecks < oldChecks / 2, `${warmChecks} signature checks remembering, ${oldChecks} without`)
+  } finally { rememberValidRecords(true) }
 })
