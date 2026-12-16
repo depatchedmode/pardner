@@ -65,7 +65,7 @@ function useFullWidthPanel() {
   }, [])
   return modal
 }
-function TaskPanel({ label, modal, onClose, children }) {
+function TaskPanel({ label, modal, onClose, notice = null, children }) {
   const panel = useRef(null)
   const revealFocus = event => {
     const pane = event.currentTarget
@@ -108,6 +108,7 @@ function TaskPanel({ label, modal, onClose, children }) {
       onFocusCapture={event => { setEscapeKept(false); revealFocus(event) }}
       onKeyDown={event => { if (event.key !== 'Escape') setEscapeKept(false) }}>
       {children}
+      {notice}
       <p className="muted escape-note" role="status">{escapeKept && 'Escape doesn’t close the panel while this field has text.'}</p>
     </DialogContent>
   </Dialog>
@@ -405,10 +406,24 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const readDraft = useCallback(name => drafts.current.has(name)
     ? drafts.current.get(name)
     : client.draft(name), [client])
+  // Names of drafts whose latest text is only in memory because this tab's storage refused it.
+  const [unkeptDrafts, setUnkeptDrafts] = useState(() => new Set())
   const saveDraft = useCallback((name, draft) => {
     drafts.current.set(name, draft)
-    try { client.saveDraft(name, draft) } catch { /* the in-memory draft remains */ }
+    let kept = true
+    try { client.saveDraft(name, draft) } catch { kept = false }
+    setUnkeptDrafts(current => {
+      if (current.has(name) !== kept) return current
+      const next = new Set(current)
+      if (kept) next.delete(name)
+      else next.add(name)
+      return next
+    })
   }, [client])
+  const unkeptNotice = unkeptDrafts.size > 0 && <div className="notice warning draft-storage-notice" role="status">
+    <p>Your latest draft couldn’t be kept on this device. It stays while this page is open, but reloading or switching
+      projects loses it.</p>
+  </div>
   const [commentDrafts, setCommentDrafts] = useState(() => new Map(Object.entries(readDraft(COMMENT_DRAFTS) ?? {})))
   useEffect(() => { saveDraft(COMMENT_DRAFTS, commentDrafts.size ? Object.fromEntries(commentDrafts) : null) }, [saveDraft, commentDrafts])
   const updateCommentDraft = (taskId, text) => setCommentDrafts(current => {
@@ -938,6 +953,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
       {session.notice}
       {errorSlot === 'page' && errorNotice}
       {!pendingTodoId && pendingNotice}
+      {!panelOpen && unkeptNotice}
       {connectionError && <div className="notice" role="status"><p>{connectionError.message}</p>
         <button onClick={retryConnection}>Retry connection</button>
       </div>}
@@ -1145,7 +1161,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     <Tabs className="app" data-client value={view} onValueChange={setView} style={{ '--client-header-height': `${headerHeight}px` }}>
       {boardContent}
       {creating && (
-        <TaskPanel label="New task" modal={fullWidth} onClose={closeCreate}>
+        <TaskPanel label="New task" modal={fullWidth} onClose={closeCreate} notice={unkeptNotice}>
           <TaskForm
             actors={actors}
             actor={actor}
@@ -1164,7 +1180,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
       {canControl && session.agentSetupOrigin && <AgentSetupDialog request={request} actors={actors} tasks={doc.tasks} actor={actor}
         returnFocus={session.agentSetupOrigin} onClose={session.closeAgentSetup} />}
       {selected && (
-        <TaskPanel key={`${selected}:${actor}`} label="Task details" modal={fullWidth} onClose={closeDetails}>
+        <TaskPanel key={`${selected}:${actor}`} label="Task details" modal={fullWidth} onClose={closeDetails} notice={unkeptNotice}>
           <TaskDetail
             taskId={selected}
             message={commentDrafts.get(selected) ?? ''}
