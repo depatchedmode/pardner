@@ -127,6 +127,16 @@ after verification under the session responder and the existing head and
 local persistence checks. A session-unknown response triggers a fresh
 session only when that response verifies for that exact request.
 
+A member waits for a hub reply for as long as it keeps arriving. It abandons
+a request with `HUB_UNAVAILABLE` only when nothing arrives for 10 s: neither
+the response headers nor any body bytes. Enrollment answers and the client's
+record, agent and approval writes allow 15 s. The people list, the machines
+list and the presence snapshot allow 3 s: each is read-only, and a silent hub
+leaves it showing the saved member list, the hub as unreachable or presence as
+unavailable. There is no limit on the total
+time, so a large welcome over a slow link completes. Stopping the local service
+abandons a request at once.
+
 An enrollment answer includes the hub's genesis proof and binds a fresh
 32-byte request challenge. The joiner verifies the signature and project
 before using a request ID, nonce, status or approval. The request binding uses
@@ -305,5 +315,9 @@ withhold data. Its signed answer identifies the signer and request; a replica
 needs independent evidence to detect a lie. A stale replica may still accept
 an authorized removal from an admin it has yet to learn was removed
 ([#255](https://github.com/depatchedmode/pardner/issues/255)). The shipped hub's
-WebSocket ping proves reachability only to the relay path. A review of the
+WebSocket ping proves reachability only to the relay path. A hub, or anything
+on the path, that sends a byte at least every 10 s can hold a request open.
+A replica's persistence acknowledgement and its attribution lookups each keep
+one request in flight, so such a hub delays their next attempt. Local work
+continues to save. A review of the
 implementation and separate human cryptographic review remain gates.

@@ -1148,3 +1148,20 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `Respond`, `StoreCloseBegin`, `StoreCloseComplete`,
 `ReplicaReceive` and `ReplicaAckCommit`: no guard, effect, atomicity note,
 anchor, invariant, witness or mutation text changed.
+
+## Hub request stall limit mapping review
+
+The mapping records source revision `bf7724cb84c99565bce86eed68cc06ab62dc342d`
+over `main` (`7ee0e32f`). In `lib/workspace-runtime.js`, the hub session's
+`send` passes the stop signal alone to `fetchMachineResponse`; the 2 s total
+limit (`requestSignal`) is gone. A request to the hub is now abandoned only when
+nothing arrives for 10 s, and `close()` still aborts one in flight at once.
+
+Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
+`BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
+and `ReplicaAckCommit`. `ReplicaSendAck` is unfair, and its request may already
+arrive late or never; a longer wait for the reply adds no ordering. A stalled or
+aborted reply still only sets `acknowledgementError` (`ReplicaReceive`), and
+`acknowledgedHeads` still moves only through the requested snapshot
+(`ReplicaAckCommit`). The other actions' mapped code is unchanged. No anchor,
+guard, effect, atomicity note, invariant, witness or mutation text changed.
