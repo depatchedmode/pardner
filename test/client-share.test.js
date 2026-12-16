@@ -107,6 +107,27 @@ test('a hosted project is shared by a switch, joined through the route, and reac
   const hidden = await alice.call(`/projects/${other.id}/invites`, { purpose: 'agent', operationId: 'agent' })
   const offerId = invitationData(hidden.invitation).offer.offerId
   assert.equal(await probe(`${CLIENT_API}/enroll`, { method: 'POST', body: JSON.stringify({ action: 'status', offerId, requestId: 'x', recipientProof: 'y' }) }), 401)
+  // A caller that proves nothing gets one unsigned reply per action on either listener, whether the offer it names is
+  // shared, not shared, or was never issued (docs/PARDNER-CHANNEL-SPEC.md, "Enrollment replies by stage").
+  const enrollReply = async (origin, body) => {
+    const response = await fetch(`${origin}${CLIENT_API}/enroll`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    return { status: response.status, body: await response.json(), signed: response.headers.has('x-pardner-responder') }
+  }
+  const unproved = [
+    id => ({ action: 'request', request: { offerId: id }, mac: 'm'.repeat(43), records: [], recipientProof: 'p'.repeat(48) }),
+    id => ({ action: 'agent', offerId: id, harnessId: 'openai-codex', mac: 'm'.repeat(43) }),
+    id => ({ action: 'status', offerId: id, requestId: 'join-x', recipientProof: 'p'.repeat(48) }),
+    id => ({ action: 'list', offerId: id }),
+  ]
+  for (const body of unproved) {
+    const replies = []
+    for (const origin of [`http://127.0.0.1:${advertisedPort}`, alice.client.url]) {
+      for (const id of [data.offer.offerId, offerId, 'never-issued-offer']) replies.push(await enrollReply(origin, body(id)))
+    }
+    assert.equal(replies[0].signed, false, JSON.stringify(replies[0]))
+    assert.deepEqual(Object.keys(replies[0].body).sort(), ['code', 'error'])
+    for (const reply of replies) assert.deepEqual(reply, replies[0], `${body('ID').action}: ${JSON.stringify(replies)}`)
+  }
 
   // Off: the joined machine keeps saving locally and syncs once sharing is back on.
   assert.deepEqual((await alice.call(`/projects/${project.id}/share`, { on: false })).share, { role: 'hub', via: 'tailcat', on: false, state: 'off' })
