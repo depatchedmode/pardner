@@ -2302,6 +2302,113 @@ for (const engine of [chromium, webkit]) it(`explains an oversized description i
   })
 })
 
+/** Opens task `title`'s panel and returns its comment controls and a reader of the comments the service stored. */
+async function commentOn(page, task, taskId, title) {
+  await page.getByRole('button', { name: new RegExp(title) }).click()
+  const panel = page.getByRole('dialog', { name: 'Task details' })
+  return { panel, comment: panel.getByLabel('Comment', { exact: true }), add: panel.getByRole('button', { name: 'Add comment', exact: true }),
+    stored: async () => (await task(taskId)).comments.map(entry => entry.content) }
+}
+
+for (const engine of [chromium, webkit]) it(`clears a saved request refused with FORBIDDEN and keeps the draft in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, operate, open, task }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Rotate API keys' })
+    await open()
+    const { panel, comment, add, stored } = await commentOn(page, task, taskId, 'Rotate API keys')
+    await page.route('**/automerge/operations', route => route.fulfill({ status: 403, contentType: 'application/json',
+      body: JSON.stringify({ code: 'FORBIDDEN', error: 'Only the author can do that.' }) }))
+    await comment.fill('Sent after a refusal')
+    await add.click()
+    await panel.getByRole('alert').getByText('Only the author can do that.', { exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Retry saved request', exact: true }).count(), 0, 'FORBIDDEN leaves nothing to retry')
+    assert.equal(await comment.inputValue(), 'Sent after a refusal')
+    await page.unroute('**/automerge/operations')
+    await add.click()
+    await eventually(async () => (await stored()).includes('Sent after a refusal'), 'the change after FORBIDDEN was never saved')
+  })
+})
+
+for (const engine of [chromium, webkit]) for (const [code, status, reason] of [
+  ['OPERATION_INTEGRITY_CONFLICT', 409, 'This retry key has multiple acknowledged requests; inspect every variant before continuing'],
+  ['REVOKED', 403, 'This machine was removed from the project; nothing is served to it. Its local data is preserved.'],
+]) it(`shows a saved request refused with ${code} and lets the person discard it in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, operate, open, task }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Rotate API keys' })
+    await open()
+    const { panel, comment, add, stored } = await commentOn(page, task, taskId, 'Rotate API keys')
+    const retry = page.getByRole('button', { name: 'Retry saved request', exact: true })
+    const newTask = page.getByRole('button', { name: 'New task', exact: true })
+    const sent = []
+    await page.route('**/automerge/operations', route => {
+      sent.push(route.request().postDataJSON())
+      return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code, error: reason }) })
+    })
+    await comment.fill(`Refused with ${code}`)
+    await add.click()
+    const refusal = panel.getByRole('alert').filter({ hasText: reason })
+    await refusal.waitFor()
+    assert.equal(await retry.count(), 0, `${code} refuses every retry, so none is offered`)
+    await refusal.getByRole('button', { name: 'Discard saved request', exact: true }).waitFor()
+
+    // After a reload the board still names the refused change and the reason, and holds other changes.
+    await page.reload()
+    const notice = page.locator('.notice').filter({ hasText: 'A saved request was refused:' })
+    await notice.getByText('Comment on “Rotate API keys”', { exact: false }).waitFor()
+    await notice.getByText(reason, { exact: true }).waitFor()
+    await notice.getByText(`Retry key ${sent[0].operationId}`, { exact: false }).waitFor()
+    assert.equal(await retry.count(), 0)
+    assert.equal(await newTask.isDisabled(), true, 'other changes wait until the person discards the refused request')
+    await comment.fill('Typed before discarding')
+    await add.click()
+    const held = panel.getByRole('alert').filter({ hasText: 'Resolve the saved request before starting another change.' })
+    await held.waitFor()
+
+    // Discarding sends nothing, keeps the draft, and lets the next change through with its own operation ID.
+    await page.unroute('**/automerge/operations')
+    await held.getByRole('button', { name: 'Discard saved request', exact: true }).click()
+    await held.waitFor({ state: 'detached' })
+    assert.equal(await notice.count(), 0)
+    assert.equal(await comment.inputValue(), 'Typed before discarding', 'discarding keeps the draft')
+    assert.equal(await newTask.isEnabled(), true)
+    await add.click()
+    await eventually(async () => (await stored()).includes('Typed before discarding'), 'the change after discarding was never saved')
+    assert.equal(sent.length, 1, 'the refused request was sent once and never replayed')
+    assert.equal((await stored()).includes(`Refused with ${code}`), false)
+  })
+})
+
+for (const engine of [chromium, webkit]) for (const kind of ['comment', 'handoff']) it(`shows the text of a refused ${kind} wherever it can be discarded in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, { actors: [{ id: 'builder', handle: 'builder', kind: 'agent', displayName: 'Builder' }] }, async ({ page, operate, open, task }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Rotate API keys' })
+    await open()
+    const { panel, comment, add } = await commentOn(page, task, taskId, 'Rotate API keys')
+    await page.route('**/automerge/operations', route => route.fulfill({ status: 409, contentType: 'application/json',
+      body: JSON.stringify({ code: 'OPERATION_INTEGRITY_CONFLICT', error: 'This retry key has multiple acknowledged requests' }) }))
+    const text = `The ${kind} the service refused\n\nwith a second paragraph`
+    const label = kind === 'comment' ? 'Comment you sent' : 'Handoff message you sent'
+    if (kind === 'comment') {
+      await comment.fill(text)
+      await add.click()
+    } else {
+      await showTaskActions(panel)
+      await panel.getByRole('button', { name: 'Hand off work', exact: true }).click()
+      await panel.getByLabel('Recipient', { exact: true }).selectOption('builder')
+      await panel.getByLabel('Handoff message', { exact: true }).fill(text)
+      await panel.getByRole('button', { name: 'Hand off', exact: true }).click()
+    }
+    const refusal = panel.getByRole('alert').filter({ hasText: 'This retry key has multiple acknowledged requests' })
+    await refusal.getByRole('button', { name: 'Discard saved request', exact: true }).waitFor()
+    assert.equal(await refusal.getByLabel(label, { exact: true }).inputValue(), text, 'the alert offering Discard shows what was sent')
+
+    await page.reload()
+    const notice = page.locator('.notice').filter({ hasText: 'A saved request was refused:' })
+    await notice.getByRole('button', { name: 'Discard saved request', exact: true }).waitFor()
+    const shown = notice.getByLabel(label, { exact: true })
+    assert.equal(await shown.inputValue(), text, 'after a reload the notice still shows what was sent')
+    assert.equal(await shown.isEditable(), false, 'the sent text is shown read-only, for copying')
+  })
+})
+
 for (const engine of [chromium, webkit]) it(`keeps typing live while a submit receipt is delayed in ${engine.name()}`, { timeout: 120000 }, async () => {
   await withClientWorkspace(engine, {}, async ({ page, open, operate, task }) => {
     const { result: { taskId } } = await operate('task.create', { title: 'Type while saving' })
