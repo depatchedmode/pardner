@@ -4,12 +4,13 @@ import { spawnSync } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 // #229 (open): a member can author a change that writes the key `__proto__` into a board map. These tests pin what
 // the pinned Automerge does with one today, so an upgrade that changes it fails here and says what changed. Each
 // attempt runs in its own process (support/proto-key-process.js).
 
-const script = new URL('../support/proto-key-process.js', import.meta.url).pathname
+const script = fileURLToPath(new URL('../support/proto-key-process.js', import.meta.url))
 const { version } = JSON.parse(await readFile(new URL('../node_modules/@automerge/automerge/package.json', import.meta.url), 'utf8'))
 const stillWorks = { otherDocument: true, board: true }
 
@@ -17,6 +18,7 @@ function attempt(...args) {
   const child = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', timeout: 30000 })
   const line = child.stdout.trim().split('\n').at(-1)
   assert.ok(line?.startsWith('{'), `Automerge ${version}, ${args.join(' ')}: no outcome (exit ${child.status}, signal ${child.signal})\n${child.stderr}`)
+  assert.equal(child.status, 0, `Automerge ${version}, ${args.join(' ')}: exit ${child.status}, signal ${child.signal}\n${child.stderr}`)
   return { outcome: JSON.parse(line), says: `Automerge ${version}, ${args.join(' ')}: ${line}` }
 }
 
