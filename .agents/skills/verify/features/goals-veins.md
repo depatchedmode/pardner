@@ -38,8 +38,10 @@ removes an observed membership, marks work dead-end, and separately achieves
 the goal. Expected: the right memberships and states, a vein ready for verdict
 only when appropriate, and the goal still open until explicitly changed. The same
 file checks that a title already held by an open goal still creates a goal and
-warns with the open goal's ID, and that a goal-ID-shaped `--goal` naming no goal
-is refused without creating anything.
+warns with every open goal of that title, that following the warning's
+`vein update --goal` advice moves the new vein without adding another, that a
+goal ID with surrounding whitespace joins that goal, and that a goal-ID-shaped
+`--goal` naming no goal is refused without creating anything.
 
 The domain fixture checks concurrent moves between goals: both destinations
 retain the disputed vein until explicit resolution, including history at both
