@@ -1855,6 +1855,16 @@ li .invite-state[data-state='issued'] { color: var(--accent); }
 .welcome .back { margin-top: 26px; }
 .draft-notice { margin-top: 14px; }
 .draft-notice p { margin: 0 0 8px; }
+.draft-restored { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 14px; margin-block: 0 12px; }
+.draft-restored p { margin: 0; }
+form > .draft-restored { margin: 0; }
+/* Empty until Escape is refused in a field with text, so it takes no room while silent. */
+.escape-note { margin: 0; }
+.escape-note:not(:empty) { margin-top: 12px; }
+.side-panel:has(> .task-panel-body) > .escape-note:not(:empty) { margin: 0; padding: 0 var(--panel-padding) 0.75rem; }
+.draft-storage-notice { margin-top: 12px; }
+.draft-storage-notice p { margin: 0; }
+.side-panel:has(> .task-panel-body) > .draft-storage-notice { margin: 0 var(--panel-padding) 0.75rem; }
 
 @media (max-width: 760px) {
   .client-header { padding: 10px 16px; }

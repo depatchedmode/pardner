@@ -753,6 +753,15 @@ from explicit reports. Profiles show Git details, the human relationship,
 devices, harness and reported per-session models. A saved edit synchronizes;
 unsaved typing stays local to its draft.
 
+New task, task edit, comment, handoff and to-do drafts stay in this browser tab,
+per project and task, until they are sent or discarded. They survive closing the
+panel, opening another task, switching projects and reloading, and a form that
+reopens on one says **Restored your unsaved draft**. Escape in a field that holds
+text keeps the panel open and says so. If the tab's storage refuses a draft, for
+example because it is full, a warning says the latest draft couldn't be kept on
+this device: it stays while the page is open, but a reload or project switch
+loses it.
+
 Pardner supplies the coordination surface. Starting, choosing or waking an AI
 agent remains the responsibility of its external app or harness.
 
