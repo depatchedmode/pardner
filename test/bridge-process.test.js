@@ -1,8 +1,10 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { spawn } from 'node:child_process'
-import { mkdtemp, rm, writeFile, realpath } from 'node:fs/promises'
+import { spawn, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { mkdir, mkdtemp, rm, writeFile, realpath } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -10,10 +12,16 @@ import { WebSocketServer } from 'ws'
 import { BridgeInbox } from '../lib/bridge-inbox.js'
 import { withWorkspaceServer } from '../support/workspace-test.js'
 
-it('SIGKILL during a real CLI dispatch preserves intake and reconciles without another turn/start', { timeout: 15000 }, () => withWorkspaceServer(async ({ directory, server, create, context, operation }) => {
+const execFileAsync = promisify(execFile)
+
+it('SIGKILL during a real CLI dispatch reports a stale bridge, even while a maintenance command holds the inbox, preserves intake and reconciles without another turn/start', { timeout: 15000 }, () => withWorkspaceServer(async ({ directory, server, create, context, operation }) => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-bridge-process-'))
   const harness = new WebSocketServer({ host: '127.0.0.1', port: 0 })
   await once(harness, 'listening')
+  // A service that never answers keeps a maintenance command inside source verification.
+  const stalled = createServer(() => {})
+  stalled.listen(0, '127.0.0.1')
+  await once(stalled, 'listening')
   const children = []
   let inbox
   const turns = []
@@ -59,9 +67,43 @@ it('SIGKILL during a real CLI dispatch preserves intake and reconciles without a
       children.push(child); child.stdout.resume(); child.stderr.resume()
       return child
     }
+    const status = async () => {
+      const { stdout } = await execFileAsync(process.execPath, ['bin/pardner.js', 'bridge', 'status', '--config', configPath])
+      const { states, deliveries } = JSON.parse(stdout)
+      return { ...Object.fromEntries(states.map(({ scope, state }) => [scope, state])), deliveries }
+    }
     const first = launch()
     await eventually(() => dispatchCount === 1)
+    const live = await status()
+    assert.equal(live.bridge, 'running')
+    assert.equal(live.source, 'connected')
     await stop(first, 'SIGKILL')
+    const killed = await status()
+    assert.match(killed.bridge, /^stale: .*bridge run/)
+    assert.match(killed.source, /^unknown: /)
+    assert.match(killed['delivery:builder'], /^unknown: /)
+    // Process death says nothing about whether the harness accepted the in-flight dispatch.
+    assert.deepEqual(killed.deliveries.map(({ state, turnId, dispatchedAt }) => ({ state, turnId, dispatchedAt })),
+      [{ state: 'dispatching', turnId: null, dispatchedAt: null }])
+    const stalledData = join(root, 'stalled-service')
+    await mkdir(stalledData)
+    await writeFile(join(stalledData, 'connection.json'), JSON.stringify({ httpUrl: `http://127.0.0.1:${stalled.address().port}`, token: 'test-token' }), { mode: 0o600 })
+    const maintenanceConfig = join(root, 'maintenance.json')
+    await writeFile(maintenanceConfig, JSON.stringify({ ...config, dataDirectory: stalledData }))
+    const verifying = once(stalled, 'request')
+    const maintenance = spawn(process.execPath, ['bin/pardner.js', 'bridge', 'approve-cleanup', '--config', maintenanceConfig], { stdio: ['ignore', 'pipe', 'pipe'] })
+    children.push(maintenance); maintenance.stdout.resume(); maintenance.stderr.resume()
+    await verifying
+    // Freeze it while it holds the inbox, so its request timeout cannot release the inbox before status reads it.
+    maintenance.kill('SIGSTOP')
+    const maintaining = await status()
+    assert.match(maintaining.bridge, /^uncertain: /)
+    assert.match(maintaining.source, /^unknown: /)
+    assert.match(maintaining['delivery:builder'], /^unknown: /)
+    await stop(maintenance, 'SIGKILL')
+    const afterMaintenance = await status()
+    assert.match(afterMaintenance.bridge, /^stale: .*bridge run/)
+    assert.match(afterMaintenance.source, /^unknown: /)
     inbox = new BridgeInbox(join(config.inboxDirectory, 'inbox.sqlite'), { workspaceId: config.workspaceId, replicaId: config.replicaId })
     assert.equal(inbox.rows()[0].state, 'dispatching')
     assert.equal((await server.store.pendingDeliveries('builder')).mentions.length, 0)
@@ -71,11 +113,16 @@ it('SIGKILL during a real CLI dispatch preserves intake and reconciles without a
     assert.equal(dispatchCount, 1)
     await stop(second, 'SIGTERM')
     assert.equal(second.exitCode, 0)
+    const stopped = await status()
+    assert.equal(stopped.bridge, 'stopped')
+    assert.match(stopped.source, /^unknown: /)
   } finally {
     for (const child of children) await stop(child, 'SIGKILL')
     inbox?.close()
     for (const client of harness.clients) client.terminate()
     await new Promise(resolve => harness.close(resolve))
+    stalled.closeAllConnections()
+    await new Promise(resolve => stalled.close(resolve))
     await rm(root, { recursive: true, force: true })
   }
 }))
