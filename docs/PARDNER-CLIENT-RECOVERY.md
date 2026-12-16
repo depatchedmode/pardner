@@ -225,6 +225,14 @@ Either way the hub saves that it resumed before it serves anyone, and its next
 start number exceeds every one it reached or was shown before, so its new
 checkpoints are ahead of the lost run's.
 
+**Joins waiting for approval.** A backup taken after an invitation was issued
+but before a machine sent its join request holds the invitation, not the
+request. That machine sends its saved request again on its next poll and keeps
+its request ID; until the hub resumes it is told the hub is unreachable. The
+approver then sees and approves the request as before. If the invitation was
+revoked, has expired or has no request slot left, the joining machine is told
+which, and what to ask for.
+
 **Removed machines may still vouch.** A machine that synced after the backup
 and was later removed while offline may hold a checkpoint ahead of the backup.
 Sync in the same run without record growth does not put it ahead. If the machine

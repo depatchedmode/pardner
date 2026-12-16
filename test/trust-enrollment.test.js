@@ -216,6 +216,99 @@ test('invitations expire and are used once, and one offer holds at most five pen
   assert.equal((await membership(alice, project)).people.length, 2)
 })
 
+// A hub restored from a backup taken after an invitation but before a join request holds the invitation, not the request (#420).
+/** The hub's enrollment state for `invite` as a backup holds it, and a restore of that backup. */
+function backupInvite(hub, invite) {
+  const copy = structuredClone(hub.client.registry.read().invites[invite.id])
+  return () => hub.client.registry.update(state => { state.invites[invite.id] = structuredClone(copy) })
+}
+const savedRequest = (joiner, requestId) => Object.values(joiner.client.registry.read().attempts).find(entry => entry.requestId === requestId).recipient
+
+test('a joiner whose request a restored hub lost sends it again, keeps its request ID and is approved', { timeout: 60000 }, async t => {
+  const alice = await participant(t, 'Alice'), bob = await participant(t, 'Bob')
+  const { project } = await alice.call('/projects', { name: 'Restored', operationId: 'create' })
+  const { invitation, invite: issued } = await invite(alice, project, 'human')
+  const restore = backupInvite(alice, issued)
+  const body = { invitation, operationId: 'join' }
+  const { join } = await bob.call('/join', body)
+  assert.equal(join.state, 'waiting')
+  restore()
+  // The hub cannot check the recipient proof of a request it no longer holds, so Bob's own poll stays unsigned (#410).
+  const { recipientProof } = savedRequest(bob, join.requestId)
+  const poll = await fetch(`${alice.client.url}${CLIENT_API}/enroll`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'status', offerId: issued.id, requestId: join.requestId, recipientProof, challenge: 'c'.repeat(43) }) })
+  assert.deepEqual({ status: poll.status, body: await poll.json(), signer: poll.headers.get('x-pardner-responder') },
+    { status: 401, body: { code: 'AUTH_REQUIRED', error: 'Join request not found' }, signer: null })
+
+  const resumed = await bob.call('/join', body)
+  assert.deepEqual([resumed.join.state, resumed.join.requestId], ['waiting', join.requestId])
+  assert.deepEqual(Object.keys(alice.client.registry.read().invites[issued.id].requests), [join.requestId])
+  await approve(bob, alice, invitation)
+  assert.equal((await membership(alice, project)).people.length, 2)
+  assert.equal(alice.client.registry.read().invites[issued.id].state, 'redeemed')
+  assert.equal(Object.keys(alice.client.registry.read().invites).length, 1, 'no new invitation was needed')
+})
+
+test('a lost request sent again takes a slot under the invitation’s limits, and a held one never does', { timeout: 90000 }, async t => {
+  const alice = await participant(t, 'Alice'), bob = await participant(t, 'Bob')
+  const { project } = await alice.call('/projects', { name: 'Restored limits', operationId: 'create' })
+  const { invitation, invite: issued } = await invite(alice, project, 'human')
+  const stranger = async name => {
+    const { status, result } = await enroll(alice, strangerRequest(invitation, name).body)
+    assert.equal(status, 200, JSON.stringify(result))
+    return result.requestId
+  }
+  const reject = requestId => alice.call(`/projects/${project.id}/join-requests/${requestId}/reject`, {})
+  // 15 closed requests and 4 waiting: one slot short of both limits (20 kept, 5 waiting).
+  for (let index = 0; index < 15; index++) await reject(await stranger(`Closed${index}`))
+  for (let index = 0; index < 4; index++) await stranger(`Waiting${index}`)
+  const restore = backupInvite(alice, issued)
+  const body = { invitation, operationId: 'join' }
+  const { join } = await bob.call('/join', body)
+  const requests = () => Object.keys(alice.client.registry.read().invites[issued.id].requests)
+  assert.equal(requests().length, 20)
+
+  // Both limits are reached, and Bob's held request is still answered: sent again, it takes no slot.
+  assert.equal((await enroll(alice, strangerRequest(invitation, 'Late').body)).result.code, 'TOO_MANY_REQUESTS')
+  const resent = await enroll(alice, { action: 'request', ...savedRequest(bob, join.requestId) })
+  assert.deepEqual([resent.status, resent.result.requestId, resent.result.state], [200, join.requestId, 'pending'])
+  assert.equal((await bob.call('/join', body)).join.requestId, join.requestId)
+  assert.equal(requests().length, 20)
+
+  // Lost in a restore, it needs a slot again, and each limit refuses it while full.
+  restore()
+  const fifth = await stranger('Waiting4')
+  const waiting = await bob.fail('/join', body)
+  assert.deepEqual([waiting.status, waiting.code], [429, 'TOO_MANY_REQUESTS'])
+  assert.match(waiting.error, /^This invitation already has 5 requests waiting for approval/)
+  await reject(fifth)
+  assert.deepEqual(await bob.fail('/join', body), { status: 429, code: 'TOO_MANY_REQUESTS',
+    error: 'This invitation has had too many requests. Ask for a new one.', details: undefined })
+  assert.equal(requests().includes(join.requestId), false)
+})
+
+test('a lost request sent again to a revoked or expired invitation is refused with its cause and asks for a new invitation', { timeout: 60000 }, async t => {
+  const alice = await participant(t, 'Alice'), bob = await participant(t, 'Bob')
+  const { project } = await alice.call('/projects', { name: 'Restored refusals', operationId: 'create' })
+  const lost = async operationId => {
+    const { invitation, invite: issued } = await invite(alice, project, 'human')
+    const restore = backupInvite(alice, issued)
+    assert.equal((await bob.call('/join', { invitation, operationId })).join.state, 'waiting')
+    restore()
+    return { issued, join: () => bob.fail('/join', { invitation, operationId }) }
+  }
+  const revoked = await lost('revoked')
+  await alice.call(`/projects/${project.id}/invites/${revoked.issued.id}/revoke`, {})
+  assert.deepEqual(await revoked.join(), { status: 403, code: 'REVOKED', error: 'This invitation was revoked. Ask for a new one.', details: undefined })
+
+  const expired = await lost('expired')
+  const real = alice.client.now
+  alice.client.now = () => real() + OFFER_TTL_MS + 1000
+  try {
+    assert.deepEqual(await expired.join(), { status: 410, code: 'INVITE_EXPIRED', error: 'This invitation expired. Ask for a new one.', details: undefined })
+  } finally { alice.client.now = real }
+})
+
 test('pairing: a person’s own machine or an admin approves, and nobody else can link a machine into that identity', { timeout: 90000 }, async t => {
   const alice = await participant(t, 'Alice'), bob = await participant(t, 'Bob'), carol = await participant(t, 'Carol')
   const { project } = await alice.call('/projects', { name: 'Pairing', operationId: 'create' })

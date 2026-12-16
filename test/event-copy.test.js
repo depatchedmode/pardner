@@ -248,6 +248,12 @@ describe('comments and reads', () => {
     assert.equal(say(ev('read.mark', { result: { receipts: 1 } })), 'Alice Moreno read 1 comment on Fix login')
     assert.equal(say(ev('read.mark', { result: { receipts: 0 } })), 'Alice Moreno marked Fix login as read')
   })
+  it('read.mark counts each comment once, however many of its revisions it marked', () => {
+    const comments = [{ commentId: 'c1', revisionId: 'r1' }, { commentId: 'c1', revisionId: 'r2' }, { commentId: 'c2', revisionId: 'r3' }]
+    assert.equal(say(ev('read.mark', { payload: { taskId: 't1', comments }, result: { receipts: 3 } })), 'Alice Moreno read 2 comments on Fix login')
+    assert.equal(say(ev('read.mark', { payload: { taskId: 't1', comments: comments.slice(0, 2) }, result: { receipts: 2 } })), 'Alice Moreno read 1 comment on Fix login')
+    assert.equal(say(ev('read.mark', { payload: { taskId: 't1', comments: [] }, result: { receipts: 0 } })), 'Alice Moreno marked Fix login as read')
+  })
 })
 
 describe('goals and veins', () => {

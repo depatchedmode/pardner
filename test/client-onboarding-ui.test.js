@@ -615,6 +615,57 @@ for (const engine of [chromium, webkit]) it(`explains recovery on a joined compu
     await route.getByText(/Connected through Tailcat/).waitFor({ timeout: 45000 })
   })
 
+// A hub restored from a backup taken after the invitation but before Bob's request no longer holds that request (#420).
+for (const engine of [chromium, webkit]) it(`keeps waiting when a restored hub lost the join request, and names the refusal when it can't be sent again in ${engine.name()}`,
+  { timeout: 120000 }, async t => {
+    const { startClient } = await import(serviceModule)
+    const alice = await person(t, startClient, 'Alice'), bob = await person(t, startClient, 'Bob')
+    await alice.call('/identity', { name: 'Alice', email: 'alice@example.test', operationId: 'identity' })
+    const { project } = await alice.call('/projects', { name: 'Restored board', operationId: 'create' })
+    const { invitation, invite } = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+    const backup = structuredClone(alice.client.registry.read().invites[invite.id])
+    const restore = () => alice.client.registry.update(state => { state.invites[invite.id] = structuredClone(backup) })
+    const browser = await engine.launch({ headless: true })
+    t.after(() => browser.close())
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
+    const errors = []
+    collectPageErrors(page, errors)
+    await page.goto(await bob.open())
+    await page.getByRole('button', { name: 'Continue as Bob' }).click()
+    await page.getByRole('button', { name: 'Join a project' }).click()
+    await page.getByLabel('Invitation').fill(invitation)
+    await page.getByRole('button', { name: 'Join project' }).click()
+    const waiting = page.getByRole('region', { name: 'Waiting for approval' })
+    await waiting.getByText('Ask your inviter or an admin to open People to reveal your code.').waitFor({ timeout: 30000 })
+    const [requestId] = Object.keys(alice.client.registry.read().invites[invite.id].requests)
+    // Holds Bob's next poll until the hub's state is set, so no poll lands halfway.
+    const holdNextPoll = async () => {
+      let arrived, release
+      const reached = new Promise(resolve => { arrived = resolve }), gate = new Promise(resolve => { release = resolve })
+      await page.route(`**${CLIENT_API}/join`, async route => { arrived(); await gate; await route.continue() }, { times: 1 })
+      await reached
+      return release
+    }
+
+    let release = await holdNextPoll()
+    restore()
+    const answered = page.waitForResponse(response => response.url().endsWith(`${CLIENT_API}/join`))
+    release()
+    assert.equal((await answered).status(), 200, 'the poll sends the lost request again instead of reporting an outage')
+    assert.equal(alice.client.registry.read().invites[invite.id].requests[requestId]?.state, 'pending')
+    await waiting.getByText('Ask your inviter or an admin to open People to reveal your code.').waitFor()
+    assert.equal(await waiting.getByText(/unreachable/).count(), 0)
+
+    release = await holdNextPoll()
+    restore()
+    await alice.call(`/projects/${project.id}/invites/${invite.id}/revoke`, {})
+    release()
+    const refusal = page.getByRole('alert')
+    await refusal.getByText('This invitation was revoked. Ask for a new one.', { exact: true }).waitFor({ timeout: 30000 })
+    assert.equal(await waiting.count(), 0, 'a refusal ends the wait')
+    assert.deepEqual(errors, [])
+  })
+
 for (const engine of [chromium, webkit]) it(`recovers a loopback-only invitation and keeps the Invite dialog usable through a hub outage in ${engine.name()}`,
   { timeout: 150000 }, async t => {
     const { startClient } = await import(serviceModule)
