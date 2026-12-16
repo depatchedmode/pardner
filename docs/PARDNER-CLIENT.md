@@ -97,7 +97,8 @@ error. Pardner never creates a replacement key for an existing directory.
 **Start a project.** The client signs a `project.genesis` record that names you
 as owner and certifies this machine. The project ID is derived from that record,
 so the ID alone verifies it. A retried create reuses the saved genesis and gets
-the same ID.
+the same ID. An invitation pasted into **Project name** is not used as a name;
+the form says to join with it instead.
 
 **Records in the project.** The project document holds signed membership records
 in a map keyed by record ID. Each project directory also has a grow-only record

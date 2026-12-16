@@ -332,6 +332,7 @@ function Welcome({ api, session, current, onBack, onReady }) {
   const [name, setName] = useState(pendingCreate?.name ?? '')
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState(null)
+  const [pastedInvitation, setPastedInvitation] = useState(null)
   const agent = session.setupAgent
   const start = async event => {
     event.preventDefault()
@@ -358,8 +359,17 @@ function Welcome({ api, session, current, onBack, onReady }) {
       <button type="button" aria-pressed={mode === 'join'} onClick={() => { setMode('join'); setFailure(null) }}>Join a project</button>
     </div>
     {mode === 'start' ? <form onSubmit={start} aria-label="Start a project">
-      <label>Project name<input required autoFocus maxLength={120} value={name} onChange={event => setName(event.target.value)} /></label>
-      {pendingCreate && <p className="muted small">An earlier attempt to start “{pendingCreate.name}” didn’t confirm. Starting it again resumes that attempt.</p>}
+      <label>Project name<input required autoFocus maxLength={120} value={name}
+        onChange={event => { setName(event.target.value); setPastedInvitation(null) }}
+        onPaste={event => {
+          // A pasted invitation would otherwise become the project's name, cut to its first 120 characters.
+          const invitation = invitationPreview(event.clipboardData.getData('text'))
+          if (invitation) { event.preventDefault(); setPastedInvitation(invitation) }
+        }} /></label>
+      {pastedInvitation && <p className="small" role="status">
+        That’s an invitation{pastedInvitation.projectName ? ` to “${pastedInvitation.projectName}”` : ''}. To use it, choose Join a project.</p>}
+      {/* One text node, so WebKit can break an unbroken name inside its quotes. */}
+      {pendingCreate && <p className="muted small">{`An earlier attempt to start “${pendingCreate.name}” didn’t confirm. Starting it again resumes that attempt.`}</p>}
       <p className="muted small">
         You join as {session.identity.name}.{agent?.name ? ` Your ${harnessLabel(agent.harnessId) ? `${harnessLabel(agent.harnessId)} ` : ''}agent is registered as ${agent.name}. It shows as offline until it connects, and as active only while it reports work.` : ''}
       </p>
