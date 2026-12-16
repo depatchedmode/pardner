@@ -157,7 +157,7 @@ function SavedRequestWords({ request }) {
   return words.length > 0 && <div className="saved-request-words">
     {words.map(({ label, text }) => <label key={label}>
       {label}
-      <textarea readOnly value={text} />
+      <textarea aria-label={label} readOnly value={text} />
     </label>)}
   </div>
 }
