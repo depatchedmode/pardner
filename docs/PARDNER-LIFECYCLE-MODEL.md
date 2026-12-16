@@ -1289,3 +1289,12 @@ mapped files differ from `main` by exactly the #317 change lines reviewed
 above; in `send`, the `REMOVAL_DECLINED` guard now precedes #417's
 stop-signal-only request. No anchor, guard, effect, atomicity note, invariant,
 witness or mutation text changed.
+
+## Membership proof limits merged with later main
+
+The mapping records the merge of #317's branch, now carrying `main` at
+`dea6e71f`, into the membership proof limits (#316). The merged mapped files
+differ from that branch by exactly the #316 change lines reviewed above; in
+`send`, the `hubHold` guard precedes #417's stop-signal-only request. No
+anchor, guard, effect, atomicity note, invariant, witness or mutation text
+changed.
