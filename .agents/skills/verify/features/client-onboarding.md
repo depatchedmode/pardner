@@ -113,7 +113,12 @@ headings, then stops a real hub: the joined computer's Invite dialog shows no al
 before any action, a failed list with **Retry** instead of endless "Loading…", and
 recovers once the hub restarts. A fourth journey restores the hub's invitation
 from before a waiting join: the browser keeps waiting with no outage warning,
-then names the refusal once the invitation is revoked. Chromium additionally checks the
+then names the refusal once the invitation is revoked. A fifth measures a 120-character project
+name, spaced and unbroken, at 1440 and 1024 px wherever the client draws it
+(header, switcher, Start or join, Join preview, People profile editor, Invite
+dialog): it stays inside its boxes, covers no control, and leaves control widths
+as they are with a short name. Chromium additionally checks that an invitation
+pasted into Project name is refused with advice to join, and checks the
 clipboard; WebKit exercises explicit reveal and hide without unsupported clipboard
 permissions. Both engines must run; a missing backend or browser is a failure.
 
