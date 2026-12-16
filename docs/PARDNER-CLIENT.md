@@ -742,7 +742,9 @@ replica admission. Coordination commands use it with `pardner --token-file FILE
 task create …` (or `mentions pending`, `show`, …): the token stays out of
 arguments, `--server` defaults to the file's `apiBase`, and the agent is the
 author without `--actor`. A file holding only the token works with an explicit
-`--server PROJECT_API_BASE`. The [API contract](PARDNER-ONBOARDING-CONTRACT.md#browserserver-contract)
+`--server PROJECT_API_BASE`. If the client is not running at that URL, the
+command says so and to open it with `pardner up`; if the client refuses the
+grant, it says to ask for a new one with `client agent-grant`. The [API contract](PARDNER-ONBOARDING-CONTRACT.md#browserserver-contract)
 documents operation, session, report and end routes.
 
 The same file reports the agent's presence:

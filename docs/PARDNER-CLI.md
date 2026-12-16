@@ -127,11 +127,27 @@ file creates a separate workspace. When the file is present and nothing answers 
 its URL, the error is `LOCAL_SERVICE_UNAVAILABLE`: it names that URL, the
 directory, and `pardner serve --data` for that same directory. A service that
 answers and rejects the credential stays `AUTH_REQUIRED` and still names the
-directory. Client commands use `client-connection.json` the same way: a missing
+directory. When the URL is a desktop client's project API (the `apiBase` of a
+`client agent-grant` file), the same two codes name the client instead: a client
+that does not answer says it is not running at that URL and to open it with
+`pardner up`, and a refused grant says to ask for a new one with `pardner client
+agent-grant --project ID --output-file FILE`. Client commands use `client-connection.json` the same way: a missing
 file is `NO_CONNECTION`, a client that does not answer is `CLIENT_NOT_RUNNING`,
 and a process that answers but is not this client (it rejects the token, or it
 does not send both Pardner version headers) is `PORT_IN_USE`. `pardner up
 --http-port` then starts this client on the named port.
+
+A few operating-system and SQLite failures are reported in Pardner's terms, with
+the original text in `error.details.cause`. A `--data` path that is a file is
+`NOT_A_DIRECTORY`; a path below a valid data directory that runs through a file,
+such as a `--token-file` path, is also `NOT_A_DIRECTORY`, naming that path. A damaged database file, or a file that is not SQLite, is
+`STORAGE_DAMAGED`: the message names the data directory and says to restore it
+from a backup or start with a fresh one, and Pardner does not repair or replace
+the file. `pardner serve` on a port another process holds is `PORT_IN_USE`, with
+the port and `--http-port` / `--ws-port`; when the HTTP and WebSocket ports are the
+same port, the message says so and asks for different ports or `0`. Any other failure keeps its own code and
+message. `pardner up` refuses a directory that holds files Pardner did not write
+(`INCOMPATIBLE_SCHEMA`) and adds nothing to it.
 
 The standalone service is **not** the client. It keeps its own data, so its tasks do
 not appear in `pardner up`, and the client's projects do not appear here. It serves
