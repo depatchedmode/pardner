@@ -104,7 +104,9 @@ invitations pasted there are refused before reaching the hub. A third journey
 shows the loopback-only refusal and an unreachable-invitation join under human
 headings, then stops a real hub: the joined computer's Invite dialog shows no alert
 before any action, a failed list with **Retry** instead of endless "Loading…", and
-recovers once the hub restarts. Chromium additionally checks the
+recovers once the hub restarts. A fourth journey restores the hub's invitation
+from before a waiting join: the browser keeps waiting with no outage warning,
+then names the refusal once the invitation is revoked. Chromium additionally checks the
 clipboard; WebKit exercises explicit reveal and hide without unsupported clipboard
 permissions. Both engines must run; a missing backend or browser is a failure.
 

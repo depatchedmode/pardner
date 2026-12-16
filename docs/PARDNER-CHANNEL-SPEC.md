@@ -196,10 +196,16 @@ A caller that has proved the invitation learns the owner's display name and
 machine ID from the genesis, even when its request is refused. A caller that
 has proved nothing learns neither, nor whether the offer it named exists. The
 hub cannot check the recipient proof of a request it no longer holds, for
-example after a restore from a copy older than the request. That joiner gets
-an unauthenticated refusal and reports `HUB_UNAVAILABLE`, as it does when the
-hub no longer holds the invitation: the browser keeps waiting and says the hub
-is unreachable, and `client join` fails with that code on every retry.
+example after a restore from a copy older than the request, so it refuses that
+joiner's status poll unsigned with a 401. On that reply the joiner sends its
+saved join request again, once per poll. Its MAC proves the invitation, so the
+hub stores it again under the same request ID, where it takes a slot under the
+invitation's limits like any new request, or refuses it signed, for example
+`INVITE_EXPIRED`, `REVOKED` or `TOO_MANY_REQUESTS`. A request the hub still
+holds is answered with its status and takes no slot. A hub that no longer holds
+the invitation either refuses the resent request unsigned too, so the joiner
+reports `HUB_UNAVAILABLE`: the browser keeps waiting and says the hub is
+unreachable, and `client join` fails with that code on every retry.
 
 ## Contract for first download
 

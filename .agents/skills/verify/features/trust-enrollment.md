@@ -45,6 +45,12 @@ enrolls the acceptance topology through approvals.
   joins. Two requests forced onto one code are both rejected.
 - **Bounds.** Expiry at request and at approval (an injected hub clock), single
   use, and five pending requests per offer.
+- **Lost request.** A hub restored from a backup taken after the invitation but
+  before the request: the joiner sends its saved request again on the unsigned
+  poll refusal and keeps its request ID, and the owner approves it. The resent
+  request takes a slot under both limits (5 pending, 20 kept) only when the hub
+  lost it, and a revoked or expired invitation refuses it by name.
+  `test/client-onboarding-ui.test.js` shows the same in the browser.
 - **Pairing.** By the person's own machine, by the owner for someone who lost
   every machine, and refusals for a member pairing into another person's
   identity, through the hub's routes and at its gate. A paired computer can't
