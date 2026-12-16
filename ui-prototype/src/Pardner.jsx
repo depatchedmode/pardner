@@ -5,7 +5,7 @@ import { Dialog, DialogContent } from '@ui-sdk/react/dialog'
 import ActorMarkdown from './ActorMarkdown.jsx'
 import Chevron from './Chevron.jsx'
 import './pardner.css'
-import { createOperationId } from './operation-id.js'
+import { boardIds, createOperationId } from './operation-id.js'
 import { createConnection, loadConfiguration, websocketUrl } from './connection.js'
 import { AgentSetupDialog, TaskAgentRuns } from './ControlPane.jsx'
 import ClientApp from './ClientApp.jsx'
@@ -153,6 +153,14 @@ function outcomeSelectTarget({ type, payload } = {}) {
   const kind = /^(task|vein|goal)\.update$/.exec(type ?? '')?.[1]
   const fields = Object.keys(payload?.updates ?? {})
   return kind && fields.length === 1 && fields[0] === 'outcome' ? { kind, id: payload[`${kind}Id`] } : null
+}
+
+// Whether the board holds what a saved create or task edit wrote: the task its stored operation created, or a task
+// field that operation still writes. Other requests are confirmed only by their reply.
+function landedOnBoard({ type, payload }, stored, tasks) {
+  if (type === 'task.create') return Boolean(tasks[stored.taskId])
+  const revisions = type === 'task.update' ? tasks[payload.taskId]?.revisions : null
+  return Object.keys(payload.updates ?? {}).some(field => revisions?.[field]?.includes(stored.operationId))
 }
 
 // The record an Outcome select was refused on, reread whenever the board moves, with the Activity entries of the
@@ -662,31 +670,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     if (!replay) setError(null)
     try {
       const receipt = await request('/automerge/operations', operation)
-      let editDraft
-      if (operation.type === 'task.update') {
-        const { taskId } = operation.payload
-        const current = readEditDraft(taskId)
-        if (current && (current.pendingEdit === operation.operationId || (replay && matchesLegacyEdit(current, operation.payload)))) {
-          editDraft = rebaseConfirmedEdit(current, operation.payload, receipt.operationId)
-          saveEditDraft(taskId, editDraft)
-        }
-      }
-      setConfirmedOperation({ ...operation, editDraft })
-      if (operation.type === 'comment.add') {
-        const { taskId, text } = operation.payload
-        setCommentDrafts(current => {
-          if (current.get(taskId) !== text) return current
-          const next = new Map(current)
-          next.delete(taskId)
-          return next
-        })
-      }
-      if (operation.type === 'task.create') openPanel({ taskId: receipt.result.taskId }, () => {
-        setCreating(false)
-        setNewTaskDraft(null)
-        setSelected(receipt.result.taskId)
-      })
-      client.savePending(null)
+      applyConfirmed(operation, { operationId: receipt.operationId, taskId: receipt.result?.taskId }, Boolean(replay))
       // Keep the retry disabled until the view can reflect the confirmed write.
       try { await refresh() } finally { setPending(null) }
       setError(null)
@@ -722,6 +706,49 @@ export function Workspace({ config, reloadConfiguration, session }) {
       setBusy(false)
     }
   }
+  // What a confirmed request does to the view. `stored` holds the IDs the board gives it: the stored operation ID and
+  // a created task's ID. `restored` also recognises an edit draft saved before drafts named their pending request.
+  function applyConfirmed(operation, stored, restored) {
+    let editDraft
+    if (operation.type === 'task.update') {
+      const { taskId } = operation.payload
+      const current = readEditDraft(taskId)
+      if (current && (current.pendingEdit === operation.operationId || (restored && matchesLegacyEdit(current, operation.payload)))) {
+        editDraft = rebaseConfirmedEdit(current, operation.payload, stored.operationId)
+        saveEditDraft(taskId, editDraft)
+      }
+    }
+    setConfirmedOperation({ ...operation, editDraft })
+    if (operation.type === 'comment.add') {
+      const { taskId, text } = operation.payload
+      setCommentDrafts(current => {
+        if (current.get(taskId) !== text) return current
+        const next = new Map(current)
+        next.delete(taskId)
+        return next
+      })
+    }
+    if (operation.type === 'task.create') openPanel({ taskId: stored.taskId }, () => {
+      setCreating(false)
+      setNewTaskDraft(null)
+      setSelected(stored.taskId)
+    })
+    client.savePending(null)
+  }
+  // A create or task edit whose reply was lost can already show on the live board. Its own stored operation ID there
+  // confirms it as the reply would have; that ID covers the payload, so a matching value from anyone else does not.
+  useEffect(() => {
+    if (!doc || !pending || pending.refusal || busy) return undefined
+    let stale = false
+    // Without a hash in this browser the saved request keeps Retry, as without the evidence.
+    boardIds(pending).then(stored => {
+      if (stale || inflight.current || !stored || !landedOnBoard(pending, stored, doc.tasks)) return
+      try { applyConfirmed(pending, stored, true) } catch (failure) { setError(failure); return }
+      setPending(null)
+      setError(null)
+    }, () => {})
+    return () => { stale = true }
+  }, [doc, pending, busy])
   // Each board preset sets every filter, so a stale one never hides its tasks.
   const showBoard = ({ assignee = '', state = '', vein = '', todoFor = '' }) => {
     setFilter(assignee); setStateFilter(state); setVeinFilter(vein); setTodoFilter(todoFor); setView('board')

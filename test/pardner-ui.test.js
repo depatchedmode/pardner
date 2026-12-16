@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { chromium, webkit } from 'playwright'
 import { collectPageErrors, eventually, showTaskActions, withClientReplicas, withClientWorkspace } from '../support/client-workspace.js'
 import { startCliService } from '../support/cli-resources.js'
+import { storedOperationIdFromRequest, taskIdForRequest } from '../lib/operation-identity.js'
 
 for (const engine of [chromium, webkit]) it(`switches board views by keyboard in ${engine.name()}`,
   { timeout: 30000 }, async () => {
@@ -1970,11 +1971,11 @@ for (const engine of [chromium, webkit]) it(`reconciles a retried edit and keeps
     const attempts = []
     let release
     const held = new Promise(resolve => { release = resolve })
+    // The first attempt never reaches the service: a write that lands is confirmed from the board without Retry.
     await page.route(operations, async route => {
       const operation = route.request().postDataJSON()
       attempts.push(operation)
       if (attempts.length === 1) {
-        assert.equal((await route.fetch()).status(), 200)
         await route.abort('failed')
       } else {
         await held
@@ -2061,7 +2062,7 @@ for (const engine of [chromium, webkit]) it(`recovers the inline Outcome select 
     await alert.getByRole('button', { name: 'Dismiss', exact: true }).click()
     await page.unroute('**/automerge/operations')
 
-    // Lost response: Retry replays the same operation exactly once.
+    // Lost request: Retry replays the same operation exactly once. A lost reply is confirmed from the board instead.
     const attempts = []
     let lost = false
     await page.route('**/automerge/operations', async route => {
@@ -2069,7 +2070,6 @@ for (const engine of [chromium, webkit]) it(`recovers the inline Outcome select 
       if (operation.type === 'task.update') attempts.push(operation)
       if (operation.type === 'task.update' && !lost) {
         lost = true
-        assert.equal((await route.fetch()).status(), 200)
         await route.abort('failed')
       } else await route.continue()
     })
@@ -2105,6 +2105,183 @@ for (const engine of [chromium, webkit]) it(`recovers the inline Outcome select 
     await refused.getByText('Outcome now shows Dead end', { exact: true }).waitFor()
     assert.doesNotMatch(await refused.innerText(), /draft|refresh its context|Builder/)
     assert.equal((await task(taskId)).task.outcome, 'dead-end')
+  })
+})
+
+/** Live board updates for `page`, held back while `hold()` is in force and delivered in order by `release()`. */
+async function heldLiveUpdates(page) {
+  let holding = false
+  const held = []
+  await page.routeWebSocket(/\/projects\/[^/]+\/ws\?/, socket => {
+    const server = socket.connectToServer()
+    server.onMessage(message => (holding ? held.push([socket, message]) : socket.send(message)))
+  })
+  return {
+    hold() { holding = true },
+    release() {
+      holding = false
+      for (const [socket, message] of held.splice(0)) socket.send(message)
+    },
+  }
+}
+
+/** Routes each `type` request on `page`: the service applies it and the browser never gets the reply. */
+async function loseReplies(page, type, { reachService = true } = {}) {
+  const attempts = []
+  let lose = true
+  await page.route('**/automerge/operations', async route => {
+    const operation = route.request().postDataJSON()
+    if (operation.type !== type) return route.continue()
+    attempts.push(operation)
+    if (!lose) return route.continue()
+    if (reachService) assert.equal((await route.fetch()).status(), 200)
+    await route.abort('failed')
+  })
+  return { attempts, deliver() { lose = false } }
+}
+
+const nextFrames = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+
+/** Waits for `retry` to go away by itself; a failure says what the page still shows. */
+const clearsAlone = (page, retry, what) => retry.waitFor({ state: 'hidden', timeout: 10000 })
+  .catch(async () => assert.fail(`${what}, but the page still shows: ${(await page.getByRole('alert').allInnerTexts()).join(' | ')}`))
+
+for (const engine of [chromium, webkit]) it(`settles a task edit whose reply was lost once the board shows its own write in ${engine.name()}`, { timeout: 180000 }, async () => {
+  await withClientWorkspace(engine, { actors: [{ id: 'builder', kind: 'agent', displayName: 'Builder' }] }, async ({ page, task, operate, open }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Check the release notes' })
+    const live = await heldLiveUpdates(page)
+    await open()
+    const panel = page.getByRole('dialog', { name: 'Task details' })
+    const select = panel.getByLabel('Outcome', { exact: true })
+    const retry = page.getByRole('button', { name: 'Retry saved request', exact: true })
+    await page.getByRole('button', { name: /Check the release notes/ }).click()
+    await showTaskActions(panel)
+
+    // The Outcome select's write lands, its reply is lost, then the board shows it: no Retry is needed and edits go on.
+    let lost = await loseReplies(page, 'task.update')
+    live.hold()
+    await select.selectOption('completed')
+    await retry.waitFor()
+    live.release()
+    await clearsAlone(page, retry, 'the saved edit should clear once the board shows its own write')
+    assert.equal(await page.getByRole('alert').count(), 0)
+    assert.equal(lost.attempts.length, 1, 'nothing is sent again')
+    assert.deepEqual((await task(taskId)).revisions.outcome, [storedOperationIdFromRequest(lost.attempts[0])])
+    await page.unroute('**/automerge/operations')
+    await select.selectOption('abandoned')
+    await eventually(async () => (await task(taskId)).task.outcome === 'abandoned', 'a later edit is saved')
+
+    // The edit form's write lands and its reply is lost: the form closes on the confirmed title, as after a reply.
+    lost = await loseReplies(page, 'task.update')
+    await showTaskActions(panel)
+    await panel.getByRole('button', { name: 'Edit task', exact: true }).click()
+    await panel.getByLabel('Title', { exact: true }).fill('Release notes checked')
+    await panel.getByRole('button', { name: 'Save changes', exact: true }).click()
+    await clearsAlone(page, retry, 'the saved title edit should clear once the board shows its own write')
+    await panel.getByLabel('Title', { exact: true }).waitFor({ state: 'detached' })
+    await panel.getByRole('heading', { name: 'Release notes checked', exact: true }).waitFor()
+    assert.equal(lost.attempts.length, 1)
+    assert.deepEqual((await task(taskId)).revisions.title, [storedOperationIdFromRequest(lost.attempts[0])])
+    await page.unroute('**/automerge/operations')
+
+    // With live updates held, Retry is still the way to confirm it: the same request, written once.
+    lost = await loseReplies(page, 'task.update')
+    live.hold()
+    await showTaskActions(panel)
+    await select.selectOption('dead-end')
+    await retry.waitFor()
+    lost.deliver()
+    await retry.click()
+    await retry.waitFor({ state: 'hidden' })
+    live.release()
+    assert.equal(lost.attempts.length, 2)
+    assert.deepEqual(lost.attempts[0], lost.attempts[1])
+    assert.deepEqual((await task(taskId)).revisions.outcome, [storedOperationIdFromRequest(lost.attempts[0])])
+    await page.unroute('**/automerge/operations')
+
+    // Builder sets the same outcome while Alice's request never reached the service: that is not her write, so the
+    // saved request and its Retry stay.
+    lost = await loseReplies(page, 'task.update', { reachService: false })
+    await select.selectOption('completed')
+    await retry.waitFor()
+    const { revisions } = await task(taskId)
+    await operate('task.update', { taskId, updates: { outcome: 'completed' }, expectedRevisions: { outcome: revisions.outcome } }, 'builder')
+    await page.waitForFunction(() => document.querySelector('.side-panel select')?.value === 'completed')
+    await nextFrames(page)
+    assert.equal(await retry.count(), 1, 'a matching value from another Actor keeps the saved request')
+    lost.deliver()
+    await retry.click()
+    await retry.waitFor({ state: 'hidden' })
+    assert.equal(lost.attempts.length, 2)
+    assert.deepEqual(lost.attempts[0], lost.attempts[1])
+    assert.equal((await task(taskId)).task.outcome, 'completed')
+  })
+})
+
+for (const engine of [chromium, webkit]) it(`never creates a task twice when the Create task reply is lost in ${engine.name()}`, { timeout: 180000 }, async () => {
+  await withClientWorkspace(engine, { actors: [{ id: 'builder', kind: 'agent', displayName: 'Builder' }] }, async ({ page, doc, operate, open, actorId }) => {
+    const live = await heldLiveUpdates(page)
+    await open()
+    const form = page.getByRole('dialog', { name: 'New task' })
+    const details = page.getByRole('dialog', { name: 'Task details' })
+    const create = form.getByRole('button', { name: 'Create task', exact: true })
+    const retry = page.getByRole('button', { name: 'Retry saved request', exact: true })
+    const titled = async title => Object.values((await doc()).tasks).filter(task => task.title === title)
+    const startTask = async title => {
+      await page.getByRole('button', { name: 'New task', exact: true }).click()
+      await form.getByLabel('Title', { exact: true }).fill(title)
+      await create.click()
+      await retry.waitFor()
+    }
+
+    // The create lands and its reply is lost. Create task again is refused; once the board shows the new task, the
+    // saved request clears and its details open, as after a reply.
+    let lost = await loseReplies(page, 'task.create')
+    live.hold()
+    await startTask('Draft the launch checklist')
+    await create.click()
+    await form.getByRole('alert').getByText('Resolve the saved request before starting another change.', { exact: true }).waitFor()
+    live.release()
+    await clearsAlone(page, retry, 'the saved create should clear once the board shows its own task')
+    await details.getByRole('heading', { name: 'Draft the launch checklist', exact: true }).waitFor()
+    assert.equal(await form.count(), 0)
+    assert.equal(lost.attempts.length, 1, 'nothing is sent again')
+    assert.deepEqual((await titled('Draft the launch checklist')).map(task => task.id), [taskIdForRequest(lost.attempts[0])])
+    await details.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.unroute('**/automerge/operations')
+
+    // With live updates held, Retry confirms it with the same request and still one task.
+    lost = await loseReplies(page, 'task.create')
+    live.hold()
+    await startTask('Book the venue')
+    lost.deliver()
+    await retry.click()
+    await details.getByRole('heading', { name: 'Book the venue', exact: true }).waitFor()
+    live.release()
+    assert.equal(lost.attempts.length, 2)
+    assert.deepEqual(lost.attempts[0], lost.attempts[1])
+    assert.deepEqual((await titled('Book the venue')).map(task => task.id), [taskIdForRequest(lost.attempts[0])])
+    await details.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.unroute('**/automerge/operations')
+
+    // Alice's create never reached the service and Builder creates a task with the same title: that is not her task, so
+    // the saved request stays until Retry, which creates hers once.
+    lost = await loseReplies(page, 'task.create', { reachService: false })
+    await startTask('Order the banners')
+    await operate('task.create', { title: 'Order the banners' }, 'builder')
+    await page.getByRole('button', { name: /Order the banners/ }).waitFor()
+    await nextFrames(page)
+    assert.equal(await retry.count(), 1, 'a task with the same title from another Actor keeps the saved request')
+    await create.click()
+    await form.getByRole('alert').getByText('Resolve the saved request before starting another change.', { exact: true }).waitFor()
+    lost.deliver()
+    await retry.click()
+    await details.getByRole('heading', { name: 'Order the banners', exact: true }).waitFor()
+    assert.equal(lost.attempts.length, 2)
+    assert.deepEqual(lost.attempts[0], lost.attempts[1])
+    const banners = await titled('Order the banners')
+    assert.deepEqual(banners.map(task => task.created_by).sort(), [actorId, 'builder'].sort())
+    assert.equal(banners.find(task => task.created_by === actorId).id, taskIdForRequest(lost.attempts[0]))
   })
 })
 
