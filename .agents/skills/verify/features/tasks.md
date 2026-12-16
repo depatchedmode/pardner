@@ -119,6 +119,13 @@ a row, and Tab reaches the composer before wrapping. The case posts once,
 checks that the unread stripe
 mirrors in RTL, and confirms that marking read preserves the comment text edge
 and width.
+**Mark all read** sends receipts only for revisions that are new to the reader:
+unread and written by another Actor. The Mark-all-read case checks the
+operation payload after mixed authors, earlier reads, a lost response retried
+and a revision that arrives while the receipts save, which stays new. Activity
+says how many comments each read covered, once per comment, and a retry adds no
+entry. `ui-conflicts.test.js` marks both competing edits of one comment and
+expects Activity to count that comment once.
 Typing while a comment is saving keeps the newer draft when the receipt arrives.
 `test/ui-drafts.test.js` types a New task, task edit, comment and handoff draft in
 Chromium and WebKit, then leaves each by Escape in the text field, Escape on a select
