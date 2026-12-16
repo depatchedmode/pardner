@@ -15,21 +15,27 @@ export class NetworkGate {
     this.sockets = new Set()
     this.drops = []
     this.slow = []
+    this.holds = []
     this.events = []
     this.http = createServer((incoming, outgoing) => {
       if (!this.connected) { incoming.socket.destroy(); return }
-      const candidates = this.drops.filter(drop => drop.remaining && incoming.url.split('?')[0].endsWith(drop.path))
+      const path = incoming.url.split('?')[0]
+      const candidates = this.drops.filter(drop => drop.remaining && path.endsWith(drop.path))
+      const holds = this.holds.filter(hold => path.endsWith(hold.path))
+      const matches = (rule, parsed) => !rule.body || rule.body(parsed)
       // A body matcher needs the request body before forwarding; other requests stream through unchanged.
-      if (candidates.some(drop => drop.body)) {
+      if ([...candidates, ...holds].some(rule => rule.body)) {
         const chunks = []
         incoming.on('data', chunk => chunks.push(chunk))
         incoming.on('end', () => {
           const body = Buffer.concat(chunks)
           let parsed = null
           try { parsed = JSON.parse(body.toString()) } catch { /* not JSON */ }
-          this.forward(incoming, outgoing, candidates.find(drop => !drop.body || drop.body(parsed)), body)
+          if (holds.some(hold => matches(hold, parsed))) this.hold(incoming)
+          else this.forward(incoming, outgoing, candidates.find(drop => matches(drop, parsed)), body)
         })
-      } else this.forward(incoming, outgoing, candidates[0])
+      } else if (holds.length) this.hold(incoming)
+      else this.forward(incoming, outgoing, candidates[0])
     })
     this.http.on('connection', socket => this.track(socket))
     this.http.on('upgrade', (incoming, socket, head) => {
@@ -85,6 +91,11 @@ export class NetworkGate {
     else incoming.pipe(upstream)
   }
 
+  hold(incoming) {
+    incoming.resume()
+    this.events.push({ type: 'request-held', path: incoming.url, at: Date.now() })
+  }
+
   async trickle(path, response, outgoing, { chunks, gapMs }) {
     const body = Buffer.concat(await response.toArray())
     const started = Date.now()
@@ -135,6 +146,14 @@ export class NetworkGate {
    */
   slowResponses(path, { chunks, gapMs }) {
     this.slow.push({ path, chunks, gapMs })
+  }
+
+  /**
+   * A hub gone silent: each request whose path ends with `path` (and whose JSON body satisfies `body`, when given)
+   * is accepted and never answered, until the gate closes.
+   */
+  holdResponses(path, body) {
+    this.holds.push({ path, body })
   }
 
   retarget({ httpUrl, wsUrl }) {

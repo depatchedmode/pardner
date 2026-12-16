@@ -12,6 +12,9 @@ import AutomergeSyncServer from '../automerge-sync-server.js'
 import { fetchMachineResponse } from '../lib/machine-response.js'
 import { admitMembers, advertiseRoutes, hubRuntime, replicaRuntime } from '../support/machines.js'
 import { NetworkGate } from '../support/acceptance/network-gate.js'
+import { startClient } from '../lib/client-service.js'
+import { CLIENT_API } from '../lib/client-identity.js'
+import { joinApproved } from '../support/enrollment.js'
 
 const actors = [{ id: 'alice', handle: 'alice', kind: 'human' }]
 
@@ -134,4 +137,60 @@ it('stopping abandons a reply that is still arriving at once', { timeout: 20000 
   } finally {
     await hub.close()
   }
+})
+
+/** A client service named `name`, driven over its HTTP API with the operator bearer. */
+async function person(t, name, options = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-hub-views-'))
+  const client = await startClient({ directory, port: 0, deviceName: `${name} laptop`, setupAgent: { harnessId: 'openai-codex', name: `${name} agent` }, ...options })
+  t.after(async () => { await client.stop(); await rm(directory, { recursive: true, force: true }) })
+  const call = async (path, body) => {
+    const response = await fetch(`${client.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${client.registry.read().operatorToken}` },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    const result = await response.json()
+    if (!response.ok) throw Object.assign(new Error(JSON.stringify(result)), { code: result.code })
+    return result
+  }
+  await call('/identity', { name, email: `${name.toLowerCase()}@example.test`, operationId: 'identity' })
+  return { client, call }
+}
+
+it('the people list, machines list and presence fall back well before 10 s when the hub stops answering', { timeout: 120000 }, async t => {
+  // Every request from Bob's machine to Alice's hosted project crosses the gate, which Alice advertises as her route.
+  const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
+  t.after(() => gate.close())
+  const alice = await person(t, 'Alice', { publicUrl: gate.httpUrl })
+  gate.retarget({ httpUrl: alice.client.url })
+  const bob = await person(t, 'Bob')
+  const { project } = await alice.call('/projects', { name: 'Silent hub', operationId: 'create' })
+  const { invitation } = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+  await joinApproved({ join: body => bob.call('/join', body), approver: alice.call, invitation, operationId: 'join' })
+
+  // With the hub answering, Bob's session is open and each view comes from the hub.
+  const saved = await bob.call(`/projects/${project.id}`)
+  assert.notEqual(saved.presence.available, false)
+  assert.equal((await bob.call(`/projects/${project.id}/people`)).hubReachable, true)
+
+  const bound = 7000
+  gate.holdResponses('/machines')
+  const people = await timed(() => bob.call(`/projects/${project.id}/people`))
+  assert.ifError(people.error)
+  assert.equal(people.value.hubReachable, false)
+  assert.ok(people.ms < bound, `The machines list waited ${Math.round(people.ms)} ms for a silent hub`)
+
+  gate.holdResponses('/people')
+  const view = await timed(() => bob.call(`/projects/${project.id}`))
+  assert.ifError(view.error)
+  assert.deepEqual(view.value.actors, saved.actors, 'The project view shows the last member list')
+  assert.ok(view.ms < bound, `The people list waited ${Math.round(view.ms)} ms for a silent hub`)
+
+  gate.holdResponses('/presence', body => body?.action === 'snapshot')
+  const presence = await timed(() => bob.call(`/projects/${project.id}/presence`))
+  assert.ifError(presence.error)
+  assert.equal(presence.value.available, false)
+  assert.ok(presence.ms < bound, `Presence waited ${Math.round(presence.ms)} ms for a silent hub`)
+
+  const held = gate.events.filter(event => event.type === 'request-held').map(event => event.path.split('/').at(-1))
+  assert.deepEqual([...new Set(held)].sort(), ['machines', 'people', 'presence'], 'Each view asked the hub, which never answered')
 })
