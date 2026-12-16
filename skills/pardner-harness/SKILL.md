@@ -37,6 +37,9 @@ pardner activity --task TASK_ID --json
 
 `show` includes complete descriptions, comments, history, revisions, conflicts,
 evidence, unread state, and sync status. Reads do not mark comments seen.
+`tasks --assignee` and `todos` return 100 matches a page: while `page.complete`
+is false, pass `page.cursor` to `--cursor`, or use `--all`. `BOARD_CHANGED`
+means the board changed between pages; read again from the first page.
 
 Before editing a shared working tree, agree on file scope. Assignment and delivery
 claims do not lock files or reserve exclusive execution. Preserve others' dirty

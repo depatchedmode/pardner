@@ -9,7 +9,8 @@ of completed features remains separate.
 
 - One generated human identity, with Git name/email as profile defaults. Never
   deduplicate or authenticate by email. Agent identity is human + execution
-  harness family (`openai-codex`, `anthropic-claude-code`, `cursor`). T3 is management
+  harness ID (such as `openai-codex`, `anthropic-claude-code`, `cursor` or any other
+  well-formed ID; see [the client guide](PARDNER-CLIENT.md)). T3 is management
   metadata. Multiple sessions and devices share the corresponding Actor.
 - Project ID equals workspace ID. One local client owns a private registry and
   isolated per-project runtime/storage. Existing standalone service mode remains
