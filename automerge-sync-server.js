@@ -620,7 +620,8 @@ class AutomergeSyncServer {
       this.registerSyncSession(initiator.machineId, ws)
       this.automergeWsAdapter.admit(frames, initiator.machineId)
     } catch (error) {
-      this.recordSecurityEvent('machineRefused', `Refused a machine handshake (${error.code ?? 'failed'})`)
+      // A proof past the limits is logged with them, so the hub's operator can tell which one a member passed.
+      this.recordSecurityEvent('machineRefused', `Refused a machine handshake (${error.code ?? 'failed'}${error.code === 'PROOF_TOO_LARGE' ? `: ${error.message}` : ''})`)
       if (ws.readyState === ws.OPEN) ws.close(4403)
       else ws.terminate()
     }

@@ -567,6 +567,46 @@ wait. It asks at once when its own membership records change, and resumes normal
 sync as soon as the hub serves it again. If the hub later offers records this
 computer accepts, it treats the machine as removed at once.
 
+**When the hub sends more membership records than this version accepts
+(#316).** Each time this computer connects, the hub sends the project's
+membership records with its welcome, or with a removal notice. This computer
+checks at most 2,000 records and 8 MiB of them in one session. Larger proofs
+are refused before any record is checked or saved.
+
+Taking a welcome holds up this computer's local service. On the sync socket,
+checking the records, saving them and checking the saved set run as one
+uninterrupted step. An operation that arrives meanwhile waits until the step
+ends, then is saved and acknowledged as usual, late by whatever remained of the
+step. A welcome over the HTTP session that the persistence acknowledgement
+uses is checked but not saved, so it holds the service for the first check
+alone. At 2,000 records the socket step took from about 0.8 s to about 3 s in
+measurements, depending on the history and the machine: 820 ms for a member
+lacking one record of a history mixing people, devices, agents and removals,
+and, on a slower test machine, 2,932.8 ms for a joining computer and 2,699.7 ms
+for a member lacking records of a history where each machine was paired from
+the one before. The worst measured
+case is past the 2.5 s within which Pardner aims to acknowledge a local
+operation.
+
+`pardner status` shows `proofTooLarge` with when it began (`since`), which
+limit was passed (`exceeds`, `records` or `bytes`), the limits (`limits`) and
+when this computer asks the hub again (`nextCheckAt`). This is not a removal,
+an unreachable hub or a storage failure. You can keep working on this computer:
+operations are acknowledged once saved here, the board reopens after a restart,
+and export keeps this copy's work. It does not sync, and `syncPending` stays
+true. As for a declined removal, only the sync socket asks the hub again, after
+one second, then two, four and so on, at most once every 64 seconds; the
+persistence acknowledgement and other signed requests wait. A welcome within
+the limits clears `proofTooLarge` and sync resumes. A computer joining such a
+project stops with `PROOF_TOO_LARGE`.
+
+A project's records only grow: every admission, pairing, profile, agent name
+and removal stays. When a legitimate history passes 2,000 records, this
+version of Pardner cannot join or sync that project, and nothing on this
+computer or the hub can shrink the history. Keep each copy's work with export.
+A later version could raise the limit by sending only the records a computer
+lacks or by checking them without blocking local work.
+
 A paired machine has its own machine DID and acts for the existing person DID.
 If the first machine is lost or removed, other paired machines keep that
 person's project membership and Actors. Outside Pardner, whoever has the first

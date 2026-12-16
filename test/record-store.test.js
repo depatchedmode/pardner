@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import { syncBuiltinESMExports } from 'node:module'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -156,4 +158,32 @@ test('the record store rejects excessive nesting before canonicalizing a supplie
     assert.equal(result.refused[0].reason, 'Record exceeds nesting depth limit')
     assert.equal(store.size, 1)
   } finally { store.close(); await rm(directory, { recursive: true, force: true }) }
+})
+
+test('a batch whose chain needs many passes checks each record’s signature once, beside records that never verify (#316)', t => {
+  const p = trustProject()
+  const links = [], changed = []
+  let signer = p.owner
+  for (let i = 0; i < 60; i++) {
+    const key = generateMachineKey()
+    links.push(p.pair(signer, key, p.ownerId))
+    signer = key
+    changed.push({ ...p.record(p.owner, 'profile', p.ownerId, { displayName: `Owner ${i}`, email: '' }), displayName: 'Changed' })
+  }
+  // The newest link first: each pass certifies one more signer, so the batch takes one pass per link.
+  const batch = [p.genesis, ...changed, ...links.reverse()]
+  const store = new RecordStore(':memory:', p.projectId)
+  const verify = t.mock.method(crypto, 'verify')
+  syncBuiltinESMExports()
+  try {
+    const { accepted, refused } = store.admit(batch)
+    assert.equal(accepted.length, 61)
+    assert.equal(refused.length, 60)
+    assert.ok(refused.every(({ reason }) => reason === 'Invalid signature'))
+    assert.ok(verify.mock.callCount() <= batch.length * 2, `${verify.mock.callCount()} signature checks for ${batch.length} records`)
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    store.close()
+  }
 })

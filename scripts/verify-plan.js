@@ -9,6 +9,7 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const names = text => text.trim().split(/\s+/)
 const groups = [
   { name: 'open-benchmark', scripts: [], files: ['scripts/bench-open.js', 'scripts/bench-activity.js', 'scripts/bench-work.js'] },
+  { name: 'proof-benchmark', scripts: [], files: ['scripts/measure-membership-proofs.js'] },
   {
     name: 'trust-library', scripts: ['test:runtime'],
     files: names('shared/identity.js lib/machine-key.js lib/membership.js support/trust-records.js test/machine-key.test.js test/membership.test.js test/membership-rules.test.js'),

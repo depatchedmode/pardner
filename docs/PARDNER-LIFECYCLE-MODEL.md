@@ -1176,6 +1176,61 @@ operations still acknowledge after the persistence barrier, and shutdown
 draining is unchanged. No guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
 
+## Membership proof limits mapping review (#316)
+
+The mapping records source revision `0ca921298317aa924a412895c95530a5daae83e1`.
+Only `lib/workspace-runtime.js` changed among the mapped files, and only on the
+replica's hub-facing side:
+
+- `requestHub()` notes a `PROOF_TOO_LARGE` refusal from the signed session in
+  memory and rethrows every error unchanged, so `synchronizeAcknowledgement()`
+  records the same failure and no acknowledgement is recorded without a
+  verified receipt (`ReplicaSendAck`, `ReplicaReceive`, `ReplicaAckCommit`).
+- `recordHubRefusal()` notes the same refusal from the sync socket, and a
+  welcome clears it, beside `hubRefusal` and `removalDeclined`. The proof limit
+  itself runs in `lib/machine-handshake.js` and `lib/machine-session.js`, before
+  any record is evaluated or admitted; native sync remains the unfair
+  `SyncDown`.
+- `status()` reports `proofTooLarge`, which touches neither persistence nor
+  acknowledgement.
+
+Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
+`BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
+and `ReplicaAckCommit`. Local operations still acknowledge after the
+persistence barrier, and shutdown draining is unchanged. No guard, effect,
+atomicity note, anchor, invariant, witness or mutation text changed.
+
+## Hub hold mapping review (#316 follow-up)
+
+The mapping records source revision `dc8e0fffd61979f641eb3e5581a6148760dde94d`.
+`lib/workspace-runtime.js` and `automerge-sync-server.js` changed among the
+mapped files:
+
+- #317's declined-removal hold becomes the runtime's one hold, `hubHold`, set
+  by `holdHub()` for a declined removal and for a `PROOF_TOO_LARGE` refusal.
+  The latter is noted once per refusal, from the adapter's transport state or
+  from `requestHub()`, which still rethrows every error unchanged.
+- While `hubHold` is set, `scheduleSync()` and `synchronizeAcknowledgement()`
+  return before any request and the session's `send` refuses before the
+  network, as they did for `removalDeclined`. The acknowledgement request is
+  the unfair `ReplicaSendAck`; no acknowledgement is recorded without a
+  verified receipt (`ReplicaReceive`, `ReplicaAckCommit`). The sync socket's
+  next dial waits through the adapter's `holdMs`, within the unfair `SyncDown`.
+- A welcome releases the hold and, when sync is pending, schedules the
+  acknowledgement loop again. The hold adds no timer: shutdown still clears
+  `syncTimer` and the adapter's retry timer (`StopBegin`, `StoreCloseBegin`,
+  `StoreCloseComplete`).
+- The hub's handshake refusal log names the limit for `PROOF_TOO_LARGE`. It is
+  a log line only: admission, `Handle` and `Respond` are unchanged.
+
+Re-reviewed `Arrive`, `UpgradeArrive`, `ReplicaEdit`, `SyncDown`,
+`ReplicaSendAck`, `StopBegin`, `IdleConnectionEnds`, `Handle`,
+`BackgroundEnqueue`, `Respond`, `ReclaimIdle`, `ListenerClosed`,
+`StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive` and
+`ReplicaAckCommit`. Local operations still acknowledge after the persistence
+barrier, and shutdown draining is unchanged. No guard, effect, atomicity note,
+anchor, invariant, witness or mutation text changed.
+
 ## Scoped work read mapping review (#386)
 
 The mapping records source revision `6113ecc776462b73d608087b75bdd222c1d6cc97`
@@ -1234,3 +1289,12 @@ mapped files differ from `main` by exactly the #317 change lines reviewed
 above; in `send`, the `REMOVAL_DECLINED` guard now precedes #417's
 stop-signal-only request. No anchor, guard, effect, atomicity note, invariant,
 witness or mutation text changed.
+
+## Membership proof limits merged with later main
+
+The mapping records the merge of #317's branch, now carrying `main` at
+`dea6e71f`, into the membership proof limits (#316). The merged mapped files
+differ from that branch by exactly the #316 change lines reviewed above; in
+`send`, the `hubHold` guard precedes #417's stop-signal-only request. No
+anchor, guard, effect, atomicity note, invariant, witness or mutation text
+changed.

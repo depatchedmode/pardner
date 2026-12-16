@@ -212,6 +212,10 @@ How machines authenticate:
   `reason`, `nextCheckAt`); it is `null` otherwise. Meanwhile only the sync
   socket asks the hub again, on an interval that doubles from one second to
   at most 64 seconds ([client guide](PARDNER-CLIENT.md#removal-roles-leaving-and-re-admission)).
+  A welcome or removal proof past 2,000 records or 8 MiB is refused before
+  any record is checked, and `pardner status` shows `proofTooLarge` (`since`,
+  `exceeds`, `limits`, `nextCheckAt`); it is `null` otherwise. The hub is then
+  asked again on the same interval.
 - **Inside one machine.** The client's own loopback hop to its project runtime keeps
   its local token and ticket, as do browser cookies, the operator token and agent
   grants. None of them is accepted between machines.

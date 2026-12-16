@@ -66,6 +66,17 @@ reconnects and HTTP acknowledgement polling. An opaque close code, including
 failure details in local diagnostics. The hub stops serving as soon as it learns the
 removal. Work already on disk remains there.
 
+**Proof limits (#316).** Before evaluating any of them, the initiator bounds
+the records of a `welcome` and of a refusal to 2,000 records and 8 MiB of
+canonical JSON, in both phases and over HTTP (`welcome` in the session
+confirmation, `details.records` in a `REVOKED` answer). A handshake control
+message, or an HTTP session or confirmation answer, longer than 8 MiB plus
+64 KiB is refused before it is parsed. Either refusal is the initiator's
+`PROOF_TOO_LARGE`, never a removal: nothing in the proof is checked or saved.
+A hub bounds a member's `membership` reply to the same limits and refuses one
+past them with `PROOF_TOO_LARGE`, naming the limit; a reply without a record
+list is `HANDSHAKE_INVALID`.
+
 ## Protected messages
 
 Compute X25519 with one fresh key per endpoint per connection. Reject failure
@@ -229,7 +240,7 @@ Admission is that of v2: the responder checks the initiator's membership and
 its own serving eligibility, including restored-hub waiting and shutdown,
 before its sealed `welcome`, which carries records, checkpoint and the board
 URL. The initiator bounds the welcome's records, and any refusal's removal
-records, to 10,000 records and 8 MiB of canonical JSON before evaluating them,
+records, as in v2 (proof limits above) before evaluating them,
 then saves the records it admits before acting on them. Both machines must
 remain members, and on the enrollment route the responder must be the machine
 that signed the enrollment answer. The receiver derives the signature document
