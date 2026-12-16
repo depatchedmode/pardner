@@ -273,7 +273,9 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
       say(' deleted a comment on ', task(event.taskId))
       break
     case 'read.mark': {
-      const count = Number(result.receipts) || 0
+      // Receipts are per revision; the sentence counts comments. An entry without its list counts its receipts.
+      const marked = Array.isArray(payload.comments) ? payload.comments.map(receipt => receipt?.commentId).filter(id => typeof id === 'string') : null
+      const count = marked ? new Set(marked).size : Number(result.receipts) || 0
       if (count > 0) say(` read ${count} comment${count === 1 ? '' : 's'} on `, task(event.taskId))
       else say(' marked ', task(event.taskId), ' as read')
       break

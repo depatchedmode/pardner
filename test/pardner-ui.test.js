@@ -1429,6 +1429,72 @@ for (const engine of [chromium, webkit]) it(`keeps the composer pinned during a 
   })
 })
 
+it('marks only new comments by others read and counts each comment once in Activity', { timeout: 120000 }, async () => {
+  await withClientWorkspace(chromium, { actors: [{ id: 'carol', kind: 'human', displayName: 'Carol Moreno' }] }, async ({ page, task, operate, open }) => {
+    const { taskId } = (await operate('task.create', { title: 'Catch up on the review' })).result
+    for (const text of ['Mine first', 'Mine second']) await operate('comment.add', { taskId, text })
+    for (const text of ['Carol first', 'Carol second', 'Carol third']) await operate('comment.add', { taskId, text }, 'carol')
+    const receipts = async texts => (await task(taskId)).comments.filter(comment => texts.includes(comment.content))
+      .flatMap(comment => comment.revisionIds.map(revisionId => ({ commentId: comment.id, revisionId })))
+    const sorted = list => [...list].sort((a, b) => a.revisionId.localeCompare(b.revisionId))
+    const sent = []
+    let beforeSave = null
+    await page.route('**/automerge/operations', async route => {
+      const operation = route.request().postDataJSON()
+      if (operation.type !== 'read.mark') return route.continue()
+      sent.push(operation)
+      if (sent.length === 1) {
+        // The service saves the first attempt, but its response is lost.
+        assert.equal((await route.fetch()).status(), 200)
+        return route.abort('failed')
+      }
+      const run = beforeSave
+      beforeSave = null
+      await run?.()
+      return route.continue()
+    })
+    await open()
+    await page.locator(`.task-card[data-task-id="${taskId}"]`).click()
+    const panel = page.getByRole('dialog', { name: 'Task details' })
+    const markAll = panel.getByRole('button', { name: 'Mark all read', exact: true })
+    const retry = panel.getByRole('button', { name: 'Retry saved request', exact: true })
+
+    await panel.getByText('Comments 5 · 3 new', { exact: true }).waitFor()
+    await markAll.click()
+    await retry.click()
+    await retry.waitFor({ state: 'hidden' })
+    await panel.getByText('Comments 5', { exact: true }).waitFor()
+    assert.equal(sent.length, 2)
+    assert.deepEqual(sent[1], sent[0], 'Retry replays the saved request')
+    assert.deepEqual(sorted(sent[0].payload.comments), sorted(await receipts(['Carol first', 'Carol second', 'Carol third'])),
+      'Mark all read sends receipts only for the three new revisions by Carol')
+
+    for (const text of ['Carol fourth', 'Carol fifth']) await operate('comment.add', { taskId, text }, 'carol')
+    await panel.getByText('Comments 7 · 2 new', { exact: true }).waitFor()
+    const observed = await receipts(['Carol fourth', 'Carol fifth'])
+    const [fifth] = await receipts(['Carol fifth'])
+    // Carol revises her fifth comment after Alice saw it and before Alice's receipts are saved.
+    beforeSave = () => operate('comment.edit', { commentId: fifth.commentId, text: 'Carol fifth, revised', expectedRevisions: [fifth.revisionId] }, 'carol')
+    await markAll.click()
+    await panel.getByText('Comments 7 · 1 new', { exact: true }).waitFor()
+    assert.deepEqual(sorted(sent[2].payload.comments), sorted(observed), 'earlier reads get no further receipts')
+    await panel.locator('article.comment.is-new').getByText('Carol fifth, revised', { exact: true }).waitFor()
+
+    const revised = await receipts(['Carol fifth, revised'])
+    await markAll.click()
+    await panel.getByText('Comments 7', { exact: true }).waitFor()
+    assert.equal(sent.length, 4)
+    assert.deepEqual(sent[3].payload.comments, revised, 'the revision that arrived later is read on its own')
+
+    await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+    await page.getByLabel('Show', { exact: true }).selectOption({ label: 'Read receipts' })
+    const activity = page.locator('.activity')
+    await activity.getByText(/read 3 comments on/).waitFor()
+    const reads = (await activity.locator('article').allInnerTexts()).map(text => /read \d+ comments?|marked .* as read/.exec(text)?.[0]).filter(Boolean)
+    assert.deepEqual(reads, ['read 1 comment', 'read 2 comments', 'read 3 comments'], 'one entry per Mark all read, none for its retry')
+  })
+})
+
 it('describes Activity and task History as plain sentences', { timeout: 120000 }, async () => {
   await withClientWorkspace(chromium, { contextOptions: { viewport: { width: 1440, height: 900 } }, actors: [{ id: 'carol', kind: 'human', displayName: 'Carol Moreno' }, { id: 'builder', kind: 'agent', displayName: 'Builder' }] }, async ({ page, task, operate, open }) => {
     const as = (actor, type, payload) => operate(type, payload, actor)
