@@ -13,7 +13,7 @@ import { AvatarStack } from './Avatar.jsx'
 import RecordConflicts from './RecordConflicts.jsx'
 import { disputedOutcomeText } from './record-conflicts.js'
 import { BoardStatus, PendingReplication } from './BoardStatus.jsx'
-import { isNewComment } from './comments.js'
+import { isNewComment, newReceipts } from './comments.js'
 import { mentionHint, remarkMentionChips, unmatchedHandles } from './mentions.js'
 import { describeEvent, sortEvents, table } from './events.js'
 import { boardData, dictionary } from './board-data.js'
@@ -2010,15 +2010,7 @@ function TaskDetail({
               disabled={!canWrite}
               onClick={event => {
                 if (document.activeElement === event.currentTarget) commentsHeading.current.focus({ preventScroll: true })
-                void submit('read.mark', {
-                  taskId,
-                  comments: comments.flatMap((comment) =>
-                    comment.revisionIds.map((revisionId) => ({
-                      commentId: comment.id,
-                      revisionId,
-                    })),
-                  ),
-                })
+                void submit('read.mark', { taskId, comments: newReceipts(comments, actor) })
               }}
             >
               Mark all read
