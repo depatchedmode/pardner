@@ -45,6 +45,12 @@ enrolls the acceptance topology through approvals.
   joins. Two requests forced onto one code are both rejected.
 - **Bounds.** Expiry at request and at approval (an injected hub clock), single
   use, and five pending requests per offer.
+- **Lost request.** A hub restored from a backup taken after the invitation but
+  before the request: the joiner sends its saved request again on the unsigned
+  poll refusal and keeps its request ID, and the owner approves it. The resent
+  request takes a slot under both limits (5 pending, 20 kept) only when the hub
+  lost it, and a revoked or expired invitation refuses it by name.
+  `test/client-onboarding-ui.test.js` shows the same in the browser.
 - **Pairing.** By the person's own machine, by the owner for someone who lost
   every machine, and refusals for a member pairing into another person's
   identity, through the hub's routes and at its gate. A paired computer can't
@@ -81,6 +87,18 @@ enrolls the acceptance topology through approvals.
   only from a replica that already recognizes the responder.
   `test/ticket-reconnect.test.js` checks a slow sealed welcome alongside early
   local readiness. The TLS relay rehearsal is tracked in #215.
+- **Proof limits (#316).** `test/membership-proof-limits.test.js`: a hub
+  answering on the native socket (sync and download phases) and over HTTP with
+  one record past the count limit, or past the byte budget, in its welcome,
+  after a restore's membership request, or in a removal refusal, is refused
+  with `PROOF_TOO_LARGE` before the replica's evaluator sees any record. A
+  proof at the count limit is evaluated and accepted. The replica runtime
+  reports `proofTooLarge`, never a removal, acknowledges local operations
+  meanwhile and reopens offline afterwards. Over a fixed window it then makes
+  no signed request and dials only on the declined-removal interval, a stop
+  leaves nothing asking, and a welcome within the limits clears it. A
+  restoring hub refuses an oversized membership reply as `PROOF_TOO_LARGE`
+  naming the limit, and a malformed one as `HANDSHAKE_INVALID`.
 - **Re-admission.** A removed machine key and a removed person's directory are
   refused with advice before taking a place; a fresh directory pairs as a new
   machine, or joins as a new person with a new person ID.
