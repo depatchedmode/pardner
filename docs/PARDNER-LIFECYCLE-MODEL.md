@@ -1225,3 +1225,12 @@ differ from `main` by exactly the #386 change lines reviewed above, and #417's
 `send` change is as reviewed in its own section. The two touch different
 functions. No anchor, guard, effect, atomicity note, invariant, witness or
 mutation text changed.
+
+## Declined removal proof merged with later main
+
+The mapping records the merge of `main` (`dea6e71f`: #417's stall limit and
+#386's scoped work read) into the declined removal proof (#317). The merged
+mapped files differ from `main` by exactly the #317 change lines reviewed
+above; in `send`, the `REMOVAL_DECLINED` guard now precedes #417's
+stop-signal-only request. No anchor, guard, effect, atomicity note, invariant,
+witness or mutation text changed.
