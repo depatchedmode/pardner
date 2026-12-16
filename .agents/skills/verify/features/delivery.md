@@ -61,8 +61,10 @@ blocked with a reason (`test/bridge-review-regressions.test.js`,
 `test/agent-bridge.test.js`, [bridge guide](../../../../docs/PARDNER-BRIDGE.md)).
 `bridge-process` kills a CLI bridge mid-dispatch with SIGKILL, checks that
 `bridge status` reports it stale rather than running or connected while the
-in-flight dispatch stays unaccepted, then restarts it and reconciles that
-dispatch from harness history without a second turn.
+in-flight dispatch stays unaccepted, reports it uncertain while
+`bridge approve-cleanup` holds the inbox and stale again once that command is
+killed, then restarts it and reconciles that dispatch from harness history
+without a second turn.
 Do not invoke real provider/remote rehearsal scripts merely because their paths
 appear in a diff plan. A real-agent rehearsal is a separate requested exercise.
 

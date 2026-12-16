@@ -109,17 +109,22 @@ agent can run coordination commands with `--token-file`.
 This is a minimal attach. Standalone bridges select each mapping's local Actor
 credential; client bridges continue to accept exactly one grant Actor.
 
-`status` reports the bridge's persisted observations and checks whether any
-process holds the inbox exclusively. The operating system releases that hold
-when the bridge exits, however it exits. If no process holds it, a bridge
-recorded as `running` reports `stale` (it exited without stopping, for example
-after SIGKILL or a crash) and `connected` observations report `unknown`. Restart
-with `bridge run`: it marks a dispatch the exited bridge had begun as `uncertain`
-and reconciles it against harness history before dispatching more. A bridge's
-exit never marks a delivery accepted. The check cannot tell a hung bridge from a
-working one, because a hung process still holds the inbox; use your supervisor
-for that. A status check that coincides with a bridge start can make that start
-fail with `STORAGE_IN_USE`; start it again.
+`status` reports the bridge's persisted observations and checks which process
+holds the inbox exclusively. `bridge run` holds the inbox and a second hold that
+only it takes; `reconcile`, `approve-cleanup` and `revoke-cleanup` hold the inbox
+alone. The operating system releases both holds when their holder exits, however
+it exits. While a bridge holds both, status repeats its observations. If no
+process holds the inbox, a bridge recorded as `running` reports `stale` (it
+exited without stopping, for example after SIGKILL or a crash) and `connected`
+observations report `unknown`. If another bridge command holds the inbox, no
+bridge is dispatching: a recorded `running` reports `uncertain` and `connected`
+observations report `unknown`; check again once that command finishes or exits.
+Restart with `bridge run`: it marks a dispatch the exited bridge had begun as
+`uncertain` and reconciles it against harness history before dispatching more. A
+bridge's exit never marks a delivery accepted. The check cannot tell a hung
+bridge from a working one, because a hung process still holds the inbox; use your
+supervisor for that. A status check that coincides with a bridge start can make
+that start fail with `STORAGE_IN_USE`; start it again.
 
 Stop and restart to apply configuration changes. Explicit task/sender allowlists
 can be expanded or revoked. Received work retains its original Actor, endpoint,
