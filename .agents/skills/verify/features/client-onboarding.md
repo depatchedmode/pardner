@@ -22,6 +22,13 @@ authentication, cross-replica presence, real agent activity, browser focus,
 transport reachability, or rendering. Those paths require real client API and
 browser exercises. Registration is not evidence that an agent is doing work.
 
+`test/client-cli.test.js` drives agent presence through the real client API with
+`pardner presence start|report|end --token-file` on an `agent-grant` file (and
+on a token-only file with `--server`), swapping in a `ClientPresence` with an
+injected clock: start shows idle, an active report shows focus, an idle report
+stays visible while renewed, and an unrenewed session lapses to offline and
+refuses renewal with `SESSION_EXPIRED`.
+
 ## Sharing over a managed route
 
 Run `node --test test/client-share.test.js`. It drives two real clients with a

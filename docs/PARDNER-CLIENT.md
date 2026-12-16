@@ -745,6 +745,25 @@ author without `--actor`. A file holding only the token works with an explicit
 `--server PROJECT_API_BASE`. The [API contract](PARDNER-ONBOARDING-CONTRACT.md#browserserver-contract)
 documents operation, session, report and end routes.
 
+The same file reports the agent's presence:
+
+```sh
+pardner presence start --model claude-opus-5-5 --managed-by T3 --token-file agent.json
+pardner presence report SESSION --seq 1 --state active --task TASK --token-file agent.json
+pardner presence report SESSION --seq 2 --state idle --token-file agent.json
+pardner presence end SESSION --token-file agent.json
+```
+
+`start` returns a `sessionId` and `ttlMs`; the agent shows as idle. Each report
+needs a higher `--seq` and renews the session for another `ttlMs` (45 seconds);
+`--task` takes comma-separated focus task IDs. A session that is not renewed in
+time lapses, the agent shows as offline, and reporting on it fails with
+`SESSION_EXPIRED` until `start` opens a new one. The session routes sit beside
+the credential's `apiBase`, not under it: for `apiBase`
+`…/pardner/client/v1/projects/ID/api` they are `…/pardner/client/v1/projects/ID/sessions`.
+A presence session shows only what the agent reports; it grants nothing the
+credential does not already allow.
+
 Hover over a board avatar to preview its name, kind and presence. Selecting a
 board avatar opens **People**, where each member’s expanded row links to their
 profile and their agents’ profiles.
