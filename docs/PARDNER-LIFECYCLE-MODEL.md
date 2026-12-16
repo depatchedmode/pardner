@@ -1149,6 +1149,30 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `ReplicaReceive` and `ReplicaAckCommit`: no guard, effect, atomicity note,
 anchor, invariant, witness or mutation text changed.
 
+## Scoped work read mapping review (#386)
+
+The mapping records source revision `6113ecc776462b73d608087b75bdd222c1d6cc97`
+over `main` (`6879f2c9`).
+
+- `automerge-sync-server.js`: `GET /automerge/work` is one more board read
+  behind the same first middleware (stopping refuses it with 503) and the same
+  Actor-route admission as `GET /automerge/doc`. Its handler is synchronous: it
+  reads the current board, writes nothing, awaits nothing and responds before
+  `stop()` can take another step. `BOARD_CHANGED` joins the 409 refusals.
+- `lib/workspace-runtime.js`: `readWork()` reads the in-memory board at its
+  current heads through `lib/work-read.js`. Issue links use the operation index
+  through `readOperationIndex()`, the path `pagedSnapshot()` and
+  `taskContext()` already take. It changes no board, joins no operation queue,
+  flushes nothing and acknowledges nothing.
+
+The model's requests are operations, sync acknowledgements and upgrades; a read
+is none of them. Re-reviewed `Arrive`, `UpgradeArrive`, `ReplicaEdit`,
+`SyncDown`, `ReplicaSendAck`, `StopBegin`, `IdleConnectionEnds`, `Handle`,
+`BackgroundEnqueue`, `Respond`, `ReclaimIdle`, `ListenerClosed`,
+`StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive` and
+`ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
+witness or mutation text changed.
+
 ## Hub request stall limit mapping review
 
 The mapping records source revision `bf7724cb84c99565bce86eed68cc06ab62dc342d`
@@ -1165,3 +1189,12 @@ aborted reply still only sets `acknowledgementError` (`ReplicaReceive`), and
 `acknowledgedHeads` still moves only through the requested snapshot
 (`ReplicaAckCommit`). The other actions' mapped code is unchanged. No anchor,
 guard, effect, atomicity note, invariant, witness or mutation text changed.
+
+## Scoped work read merged with the hub request stall limit
+
+The mapping records the merge of `main` (`2e191b07`, #417) into the scoped work
+read (#386). The merged `lib/workspace-runtime.js` and `automerge-sync-server.js`
+differ from `main` by exactly the #386 change lines reviewed above, and #417's
+`send` change is as reviewed in its own section. The two touch different
+functions. No anchor, guard, effect, atomicity note, invariant, witness or
+mutation text changed.

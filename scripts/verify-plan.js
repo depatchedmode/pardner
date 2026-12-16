@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const names = text => text.trim().split(/\s+/)
 const groups = [
-  { name: 'open-benchmark', scripts: [], files: ['scripts/bench-open.js', 'scripts/bench-activity.js'] },
+  { name: 'open-benchmark', scripts: [], files: ['scripts/bench-open.js', 'scripts/bench-activity.js', 'scripts/bench-work.js'] },
   {
     name: 'trust-library', scripts: ['test:runtime'],
     files: names('shared/identity.js lib/machine-key.js lib/membership.js support/trust-records.js test/machine-key.test.js test/membership.test.js test/membership-rules.test.js'),
@@ -61,7 +61,7 @@ const groups = [
   },
   {
     name: 'domain', scripts: ['test:runtime', 'test:qualification', 'test:cli'],
-    files: names('lib/workspace.js lib/workspace-commands.js lib/workspace-schema.js lib/workspace-values.js lib/operation-identity.js shared/domain-vocab.js support/plain-value-assertions.js support/workspace-test.js'),
+    files: names('lib/workspace.js lib/workspace-commands.js lib/workspace-schema.js lib/workspace-values.js lib/operation-identity.js lib/work-read.js shared/domain-vocab.js support/plain-value-assertions.js support/workspace-test.js support/work-oracle.js'),
   },
   {
     name: 'cli', scripts: ['test:cli'],

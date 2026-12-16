@@ -14,6 +14,7 @@ import { acquireStorageLease } from '../lib/storage-lease.js'
 import { joinApproved } from '../support/enrollment.js'
 import { eventually, sameComputerRoute } from '../support/client-workspace.js'
 import { unsignedWrite } from '../support/unsigned-peer.js'
+import { boardTasks, boardTodos } from '../support/work-oracle.js'
 
 const execute = promisify(execFile)
 const pardner = async (args, env = {}) => {
@@ -198,6 +199,21 @@ test('an agent Actor runs coordination commands through the client proxy with --
     const claim = await pardner(['mentions', 'claim-next', '--request-id', 'claim', '--token-file', grantFile])
     assert.equal(claim.claimed, true)
     assert.equal((await pardner(['mentions', 'ack', claim.mention.id, '--claim-token', claim.claimToken, '--token-file', grantFile])).acknowledged, true)
+    // The agent's tasks and to-dos come from the scoped read through the proxy, as filtering the full board gives them.
+    await pardner(['task', 'create', '--title', 'Assigned to the agent', '--assignee', handle, '--token-file', grantFile])
+    await api(`/projects/${project.id}/api/automerge/operations`, { type: 'todo.add', operationId: 'agent-todo', payload: { taskId, to: grant.actorId, text: 'Check the build' } })
+    const agentRead = path => fetch(`${grant.apiBase}${path}`, { headers: { Authorization: `Bearer ${grant.token}` } })
+    const { doc } = await (await agentRead('/automerge/doc')).json()
+    const tasks = await pardner(['tasks', '--assignee', handle, '--token-file', grantFile])
+    assert.deepEqual(tasks.tasks.map(task => task.title), ['Assigned to the agent'])
+    assert.deepEqual(tasks.tasks, boardTasks(doc, { assignee: grant.actorId }))
+    const todos = await pardner(['todos', '--limit', '1', '--token-file', grantFile], { PARDNER_ACTOR: undefined })
+    assert.deepEqual(todos.todos.map(todo => todo.content), ['Check the build'], 'todos defaults to the credential’s Actor')
+    assert.deepEqual(todos.todos, boardTodos(doc, grant.actorId))
+    assert.equal(todos.page.complete, true)
+    const unsupported = await agentRead(`/automerge/work?kind=tasks&assignee=${grant.actorId}&view=board`)
+    assert.equal(unsupported.status, 403)
+    assert.equal((await unsupported.json()).code, 'FORBIDDEN')
     // A file holding only the token works with an explicit --server; the Actor comes from the client session.
     const rawFile = join(directory, 'agent-token')
     await writeFile(rawFile, `${grant.token}\n`, { mode: 0o600 })
