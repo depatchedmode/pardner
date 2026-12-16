@@ -1696,9 +1696,12 @@ function TaskDetail({
   // A confirmation acts once, on the forms open when it arrives. One that came before this panel opened has already
   // settled the stored drafts (applyConfirmed), so a draft restored now is newer and must not be closed by it.
   const appliedConfirmation = useRef(confirmedOperation)
+  // The latest confirmation that arrived while this panel was open; only it may say a to-do was marked done.
+  const [arrivedConfirmation, setArrivedConfirmation] = useState(null)
   useEffect(() => {
     if (confirmedOperation === appliedConfirmation.current) return
     appliedConfirmation.current = confirmedOperation
+    setArrivedConfirmation(confirmedOperation)
     if (confirmedOperation?.payload.taskId !== taskId) return
     if (confirmedOperation.editDraft !== undefined && readDraft(taskId) === confirmedOperation.editDraft) {
       setDraftState(confirmedOperation.editDraft)
@@ -1767,7 +1770,7 @@ function TaskDetail({
   const { task, comments, conflicts, revisions } = context
   const todos = comments.filter(comment => comment.todo)
   const inlineTodoNotice = !draft && todos.some(comment => comment.id === todoNotice?.id)
-  const confirmedTodo = confirmedOperation?.type === 'todo.complete' && todos.some(comment =>
+  const confirmedTodo = confirmedOperation === arrivedConfirmation && confirmedOperation?.type === 'todo.complete' && todos.some(comment =>
     comment.id === confirmedOperation.payload.commentId && comment.todo.completion)
   // History is the task's Activity entries, each derived from the change that wrote it, newest first.
   const historyRows = sortEvents(activityRows({ activity: taskActivity.entries, attribution: lookups.attribution }))

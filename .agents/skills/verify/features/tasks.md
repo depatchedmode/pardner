@@ -61,7 +61,8 @@ underlined Actor handle to the instruction, including after a Markdown list.
 The browser exercise fails the completion request on a
 narrow viewport, checks that Retry is visible in the checklist, and verifies that
 retry sends the same saved request. The checklist announces the confirmed
-completion. The assigner sees the same checked item after sync. The runtime
+completion only in the panel open when it arrived; `test/ui-drafts.test.js`
+checks that reopening the panel does not repeat it. The assigner sees the same checked item after sync. The runtime
 partition case checks independent to-do creation and completion alongside a task
 outcome.
 
