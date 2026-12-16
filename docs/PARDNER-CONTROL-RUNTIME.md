@@ -69,7 +69,10 @@ Data must resolve to this installation's `data/`; the release must be under its
 `releases/`. Use a full independent clone, not a candidate worktree or Git
 alternates. The Node binary may live outside the installation.
 
-`agents` lists harness IDs (`openai-codex`, `anthropic-claude-code`, `cursor`).
+`agents` lists harness IDs, such as `openai-codex`, `anthropic-claude-code` or
+`cursor`. The client accepts any harness ID of lowercase letters, digits and single
+hyphens that starts with a letter and has at most 32 characters. A harness ID is
+a label for the agent Actor; it selects no provider.
 The first one is the client's setup agent when `data/` is fresh, so the first
 start enrolls it. A client has one agent Actor per enrolled harness. Other
 listed harnesses are not enrolled automatically; until one is, its wrapper

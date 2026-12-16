@@ -90,6 +90,9 @@ and accept commands. An operator can stop an older service that identifies
 itself with those headers from the newer CLI.
 Agent-grant checks preserve separate harness reporting
 defaults, and agent-only clients reject human browser launch before issuing a link.
+An agent enrolled under a harness ID outside the three Pardner names (`devin`) is
+attributed on the hub and refused exactly where a known harness's agent is;
+malformed harness IDs are refused at join and agent grant.
 
 `npm run test:ui` includes `test/client-onboarding-ui.test.js`. Its Chromium and
 WebKit journeys use two real local client services for private opening, identity,
