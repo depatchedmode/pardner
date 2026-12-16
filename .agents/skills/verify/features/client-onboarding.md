@@ -58,7 +58,10 @@ and replay. `onboarding-flow` uses browser cookies across project switching,
 authority outage, offline client restart and reconnection; it also redeems the
 short setup prompt. `client-onboarding` additionally covers admission ordering
 (a rejected attempt leaves the invitation unbound; revocation during enrollment
-wins; an unauthenticated upgrade cannot wake a runtime), outage classification
+wins; an unauthenticated upgrade cannot wake a runtime; an enrollment call that
+proves neither the invitation nor a recipient proof gets an unsigned `{code,
+error}` with no genesis, per the stage table in
+[the channel spec](../../../../docs/PARDNER-CHANNEL-SPEC.md#enrollment-replies-by-stage)), outage classification
 (an HTML 502 gateway page and a hub `SERVICE_STOPPING` 503 keep local saves
 working while an explicit `AUTH_REQUIRED` revokes), boundary normalisation of
 agent/device metadata, an aborted WebSocket handshake leaking no upstream
@@ -87,6 +90,9 @@ and accept commands. An operator can stop an older service that identifies
 itself with those headers from the newer CLI.
 Agent-grant checks preserve separate harness reporting
 defaults, and agent-only clients reject human browser launch before issuing a link.
+An agent enrolled under a harness ID outside the three Pardner names (`devin`) is
+attributed on the hub and refused exactly where a known harness's agent is;
+malformed harness IDs are refused at join and agent grant.
 
 `npm run test:ui` includes `test/client-onboarding-ui.test.js`. Its Chromium and
 WebKit journeys use two real local client services for private opening, identity,

@@ -35,7 +35,7 @@ export async function signedRequest(key, { projectId, route }, suffix, body) {
   const { SessionClient } = await import('../lib/machine-session.js')
   let last = null
   const send = async (url, request) => {
-    const answer = await fetchMachineResponse(url, { ...request, timeoutMs: 15000 })
+    const answer = await fetchMachineResponse(url, { ...request, stallMs: 15000 })
     last = { status: answer.status, result: answer.body }
     return answer
   }

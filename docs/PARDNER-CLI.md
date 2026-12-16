@@ -43,7 +43,14 @@ reply and may be running an older version of Pardner. Check the version on both
 computers before retrying. See [Invite and join](PARDNER-CLIENT.md#invite-and-join).
 
 The client also supports `show --project ID` and `export --project ID
---output-file FILE`. Use the [recovery guide](PARDNER-CLIENT-RECOVERY.md) for full
+--output-file FILE`.
+
+`--project` takes a project ID or a project's name, ignoring case; `pardner client
+list` shows both. A name several projects share fails with `AMBIGUOUS_PROJECT`, whose
+`details.candidates` lists each project's `id`, `name` and `role`; a name no project has
+fails with `NOT_FOUND`. In `client list`, `client show` and `client join`, each
+project's `actorId` is the person's own Actor and `agents` lists the agent Actors that
+person has enrolled on this computer (`id`, `handle`, `displayName`, `harnessId`). Use the [recovery guide](PARDNER-CLIENT-RECOVERY.md) for full
 cold backups, fresh-install restoration and authority replacement. A content
 export does not replace the private registry and replica backup.
 
@@ -149,7 +156,15 @@ cannot register Actors, so an agent given only its credential file cannot create
 another identity.
 
 Actor IDs remain stable across replicas. Handles are accepted where an Actor is
-selected. Mutations require `--actor` or `PARDNER_ACTOR`; the selected identity must
+selected. An agent of the client, using `--token-file`, may also pass `--assignee`
+and `--to` an Actor's name as the client shows it, ignoring case. An exact ID or
+handle wins over a name. A name several Actors share fails with `AMBIGUOUS_ACTOR`,
+whose `details.candidates` lists each Actor's `id`, `handle`, `displayName` and
+`kind`, and nothing is written. A removed person's name, and their agents' names,
+match nothing: pass the ID or handle to name one of them. A name selects only whom a task or to-do is for or
+whose work is read: `--actor` and `--agent` take an ID or handle, and the author is
+always the credential's own Actor. `UNKNOWN_ACTOR` names `pardner actors list`,
+which shows each Actor's ID, handle and name. Mutations require `--actor` or `PARDNER_ACTOR`; the selected identity must
 also have its Actor credential. The CLI-created files satisfy this automatically for
 the service data directory; an Actor registered with `--output-file` uses that file
 with `--token-file`. Anyone who can read that directory can act as any of
@@ -257,6 +272,20 @@ acknowledging the mention leaves the to-do open. Open to-dos appear in `todos`
 even when the parent task has ended. Use `todos --assignee ACTOR` to look up
 someone else’s open to-dos. The request stays as written and findings can be
 added as ordinary comments in the same discussion.
+
+`tasks --assignee ACTOR` and `todos` read only that Actor's work. The local
+service finds the Actor's tasks or open to-dos without building the full board
+read and returns them with the same fields and in the same order. A page holds
+100 matches; `--limit N` sets 1 to 1000. While `page.complete` is false, pass
+`page.cursor` to `--cursor` with the same filters to read the next page. Every
+page of one read belongs to the board version of its first page. If the board
+changes between pages, the next page fails with `BOARD_CHANGED`, whose
+`details.boardVersion` is the current version; read again from the first page.
+`--all` returns every match in one response. `page.index` is `current` when
+issue links came from the operation index, and `fallback` when they were read
+from every operation because the index was missing, out of date or could not
+be used; the result is complete either way. It is `none` when the page needed
+no issue links. `tasks` without `--assignee` still reads the full board.
 
 `comment-delete COMMENT --revisions '["REVISION"]'` removes a comment from the
 conversation. Only its author can delete it, and an assigned to-do cannot be
