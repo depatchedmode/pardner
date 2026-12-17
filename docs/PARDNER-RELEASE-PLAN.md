@@ -1,8 +1,8 @@
 # Release plan for work that survives a handoff
 
-**12 December 2026, updated 16 December** · [Backlog and PR decisions](PARDNER-BACKLOG-TRIAGE.md) · [Product direction](../PRODUCT.md) · [Current implementation](../README.md#current-implementation)
+**12 December 2026, updated 17 December** · [Backlog and PR decisions](PARDNER-BACKLOG-TRIAGE.md) · [Product direction](../PRODUCT.md) · [Current implementation](../README.md#current-implementation)
 
-**R0 is released. Next, test whether a fresh Actor can resume work using today's reads.** R0 qualified on [main at 74059aa1](https://github.com/depatchedmode/pardner/tree/74059aa14b15b63a39d805eb429c1dbe8af613dd), tagged `r0`. The R1 query shipped in [#405](https://github.com/depatchedmode/pardner/pull/405). The remaining R1 work is the handoff experiment in [#387](https://github.com/depatchedmode/pardner/issues/387).
+**R0 and R1 are released. Next, the decision inbox in R2.** R0 qualified on [main at 74059aa1](https://github.com/depatchedmode/pardner/tree/74059aa14b15b63a39d805eb429c1dbe8af613dd), tagged `r0`. R1's handoff trial passed on [main at 58fba057](https://github.com/depatchedmode/pardner/tree/58fba0578d5a48a40669d5555fbe8a2255fa44d1), tagged `r1`. R2 starts with [#389](https://github.com/depatchedmode/pardner/issues/389) and [#390](https://github.com/depatchedmode/pardner/issues/390).
 
 ## Why this sequence
 
@@ -10,20 +10,20 @@ Keep the local service, signed Automerge replicas and explicit resolution of com
 
 The [Vercel Board comparison](PARDNER-VERCEL-BOARD-LESSONS.md) shows how agents using different tools can coordinate through one shared record. The [Pyramid example](PARDNER-PYRAMID-LESSONS.md) shows several people steering one agent. Pardner can test both ideas together. When the session ends or the connection drops, can a new Actor continue from the shared record without a person repeating earlier decisions?
 
-R1 is active alongside [Pair](https://github.com/depatchedmode/pardner/milestone/2). R2 through R4 follow in order. These are planned outcomes with no calendar or version commitments. The acceptance scenarios below define what each release must demonstrate. The backlog groups supporting work separately.
+R2 is next, alongside [Pair](https://github.com/depatchedmode/pardner/milestone/2). R3 and R4 follow in order. These are planned outcomes with no calendar or version commitments. The acceptance scenarios below define what each release must demonstrate. The backlog groups supporting work separately.
 
 | Release | What can someone do after this release? | Open release issues | What can wait? |
 | --- | --- | --- | --- |
 | [R0 · Restore safely](https://github.com/depatchedmode/pardner/milestone/5) | Restore a hub and reconcile membership before resuming service | Released. [#385](https://github.com/depatchedmode/pardner/issues/385) records the verdict | Thread schema changes |
-| [R1 · Resume work](https://github.com/depatchedmode/pardner/milestone/6) | Find assigned work and resume the right task from the shared record | [#387](https://github.com/depatchedmode/pardner/issues/387). [#386](https://github.com/depatchedmode/pardner/issues/386) shipped | A dedicated brief command, full-text search, new storage |
+| [R1 · Resume work](https://github.com/depatchedmode/pardner/milestone/6) | Find assigned work and resume the right task from the shared record | Released. [#387](https://github.com/depatchedmode/pardner/issues/387) records the trial, and [#386](https://github.com/depatchedmode/pardner/issues/386) shipped | A dedicated brief command ([#429](https://github.com/depatchedmode/pardner/issues/429)), full-text search, new storage |
 | [R2 · Decide from the inbox](https://github.com/depatchedmode/pardner/milestone/7) | See outstanding requests and answer the right one | [#389](https://github.com/depatchedmode/pardner/issues/389) and [#390](https://github.com/depatchedmode/pardner/issues/390) | Holds, general notifications, job scheduling |
 | [R3 · Steer together](https://github.com/depatchedmode/pardner/milestone/8) | Give independent feedback and resume on another harness without a human recap | [#391](https://github.com/depatchedmode/pardner/issues/391) | New provider adapters |
 | [R4 · Reuse a finding](https://github.com/depatchedmode/pardner/milestone/9) | Find what failed, what worked and what later evidence changed | [#392](https://github.com/depatchedmode/pardner/issues/392) | Automated summaries, semantic search, archival |
 
 ## Where to start
 
-1. **R1.** Choose a real task with a known handoff. Give an Actor unfamiliar with it a project grant and its identity, without a task ID or recap, and observe whether it resumes correctly through the existing reads in [#387](https://github.com/depatchedmode/pardner/issues/387).
-2. **Pair.** Arrange two desktop operators on separate networks. R1 and R2 can ship while the trials are underway. Limit R3 claims to one host until both Pair rehearsals pass and the shared task succeeds across two desktops.
+1. **R2.** Build the decision inbox in [#389](https://github.com/depatchedmode/pardner/issues/389) and the single-request wait and answer in [#390](https://github.com/depatchedmode/pardner/issues/390). Give each request one closing condition: in the R1 trial, a completed to-do left its mention pending, and every Actor had to check it by hand.
+2. **Pair.** Arrange two desktop operators on separate networks. R2 can ship while the trials are underway. Limit R3 claims to one host until both Pair rehearsals pass and the shared task succeeds across two desktops.
 
 ## R0 · Restore safely
 
@@ -34,6 +34,10 @@ R1 is active alongside [Pair](https://github.com/depatchedmode/pardner/milestone
 **Recovery limits.** Inode-only state, and filesystems where creation time is missing, still miss an in-place restore that reuses the inode. A machine that synced after the backup and was later removed while offline may carry a newer checkpoint that lets the hub resume. For both, follow the [cold-backup procedure](PARDNER-CLIENT-RECOVERY.md#a-restored-hub): keep the old host isolated and restrict access until the operator reconciles newer revocations. Any later change to the candidate needs its own qualification.
 
 ## R1 · Resume work
+
+**Released.** The [R1 milestone](https://github.com/depatchedmode/pardner/milestone/6) is closed and the `r1` tag points to `58fba057`. [The trial in #387](https://github.com/depatchedmode/pardner/issues/387#issuecomment-7811400741) replayed the real #394/#385 handoff on a disposable board, with distractor tasks and no task ID. Three fresh Actors on different harnesses (Claude Sonnet 5.5, Codex GPT-6.3 Astra and Gemini 4 Neon) each found the task through its open to-do, named all six handoff facts, and posted one comment asking both editors for the joint decision without drafting. Readback found no other change. The candidate ran on macOS arm64 and Node 24.11.1. No qualification gate ran on that commit; [#405](https://github.com/depatchedmode/pardner/pull/405) passed its own 20-seed run.
+
+**Limits and follow-ups.** The trial used a replay, one machine and one run per Actor. It did not test a live board, two machines or an independent check of the cited evidence. Reads cost 114–703 KB before the first action, mostly operation history in `show` and `activity`; [#429](https://github.com/depatchedmode/pardner/issues/429) carries that research forward. Nothing marks an earlier handoff as superseded, so Actors rely on comment order; [#390](https://github.com/depatchedmode/pardner/issues/390) and [#392](https://github.com/depatchedmode/pardner/issues/392) cover explicit links. [#428](https://github.com/depatchedmode/pardner/issues/428) corrects Activity's claim that an unchecked record's signature fails.
 
 **[#386 · Find an Actor's work](https://github.com/depatchedmode/pardner/issues/386).** Shipped in [#405](https://github.com/depatchedmode/pardner/pull/405). `pardner tasks --assignee` and `pardner todos` read bounded pages through the local service without fetching the board, with `--limit`, `--cursor` and `--all`. A cursor made at an earlier board version is refused with `BOARD_CHANGED`. At 100 and 10,000 operations the scoped response stayed at 22,890 bytes while the full board grew from 441,843 to 45,806,690 bytes. In client mode, an Actor whose record has not synced yet gets `UNKNOWN_ACTOR`. The browser still loads the whole board. [#307](https://github.com/depatchedmode/pardner/issues/307) still needs its measurement reconciliation.
 
@@ -86,7 +90,7 @@ Prioritize bringing [#71](https://github.com/depatchedmode/pardner/pull/71) onto
 | GitHub milestone | Recorded decision |
 | --- | --- |
 | [1 · Deferred · Pardner controls Pardner](https://github.com/depatchedmode/pardner/milestone/1) | **Deferred.** Both [#78](https://github.com/depatchedmode/pardner/issues/78) and [#79](https://github.com/depatchedmode/pardner/issues/79) remain open. Resume live T3 and Cursor Cloud trials when the owner prioritizes the pilot and approves access and spending. The bridge foundation in [#71](https://github.com/depatchedmode/pardner/pull/71) proceeds independently. |
-| [2 · Pair two desktops](https://github.com/depatchedmode/pardner/milestone/2) | **Active alongside R1 and R2.** Complete [#215](https://github.com/depatchedmode/pardner/issues/215) and [#299](https://github.com/depatchedmode/pardner/issues/299) before claiming remote collaboration in R3. |
+| [2 · Pair two desktops](https://github.com/depatchedmode/pardner/milestone/2) | **Active alongside R2.** Complete [#215](https://github.com/depatchedmode/pardner/issues/215) and [#299](https://github.com/depatchedmode/pardner/issues/299) before claiming remote collaboration in R3. |
 | [3 · Adopt did:key identity](https://github.com/depatchedmode/pardner/milestone/3) | **Achieved.** Closed on GitHub with the [#254 completion record](https://github.com/depatchedmode/pardner/issues/254) and [#311 review and qualification evidence](https://github.com/depatchedmode/pardner/pull/311). The [merged commit](https://github.com/depatchedmode/pardner/commit/5c8c03bc41eae5bfde4a7875bbb413304f6ecef8) has the same Git tree as the documented 20-seed pass. Independent control of person identity stays in [#309](https://github.com/depatchedmode/pardner/issues/309). |
 | [4 · Derive task state](https://github.com/depatchedmode/pardner/milestone/4) | **Superseded.** Closed on GitHub. [#297](https://github.com/depatchedmode/pardner/issues/297) records the Open and Ended model shipped in [#313](https://github.com/depatchedmode/pardner/pull/313), replacing the five-state proposal in [#289](https://github.com/depatchedmode/pardner/issues/289). Removed [#286](https://github.com/depatchedmode/pardner/issues/286) and [#287](https://github.com/depatchedmode/pardner/issues/287) from the milestone. Both remain open for separate decisions. |
 
