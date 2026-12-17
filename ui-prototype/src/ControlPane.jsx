@@ -28,20 +28,33 @@ function Freshness({ now, observedAt, stale, unreachable }) {
     : <span className="fresh-label">Read {age(now, observedAt)}</span>
 }
 
+const VERDICT_KINDS = { checker: 'Independent check', human: 'Human acceptance' }
+
 function Verdicts({ execution, actors }) {
   const verdict = value => value ? `${value.verdict} by ${actorName(actors, value.actor)}` : 'Not recorded'
-  return <dl className="verdicts">
-    <dt>Execution</dt><dd>{execution.completion ?? 'Not ended'}</dd>
-    <dt>Independent check</dt><dd>{verdict(execution.checker)}</dd>
-    <dt>Human acceptance</dt><dd>{verdict(execution.human)}</dd>
-  </dl>
+  const { verdicts } = execution
+  return <>
+    <dl className="verdicts">
+      <dt>Execution</dt><dd>{execution.completion ?? 'Not ended'}</dd>
+      <dt>{VERDICT_KINDS.checker}</dt><dd>{verdict(execution.checker)}</dd>
+      <dt>{VERDICT_KINDS.human}</dt><dd>{verdict(execution.human)}</dd>
+    </dl>
+    {verdicts.length > 0 && <ol aria-label="Verdict history">
+      {verdicts.map((item, index) => <li key={index}>
+        {VERDICT_KINDS[item.kind]}: {verdict(item)} · {new Date(item.at).toLocaleString()}
+        {verdicts.some((later, at) => at > index && later.kind === item.kind) && ' · superseded by a later verdict'}
+        <div>Evidence: {item.evidence}</div>
+      </li>)}
+    </ol>}
+  </>
 }
 
 function ExecutionCard({ execution, state, actors, actor, act, busy }) {
   const [evidence, setEvidence] = useState('')
   const [verdictKind, setVerdictKind] = useState('human')
   const [artifact, setArtifact] = useState('')
-  const ended = execution.state === 'terminal' && execution.completion && execution.completion !== 'abandoned'
+  // Only a run T3 started has work to judge; work withdrawn before submission has none.
+  const reviewable = execution.state === 'terminal' && execution.runId && execution.completion && execution.completion !== 'abandoned'
   return <article className="execution" aria-label={`Execution ${execution.id}`}>
     <div className="section-heading">
       <span className={`state-label state-${execution.state}`}>{STATE_LABELS[execution.state]}{execution.outcome ? `: ${execution.outcome}` : ''}</span>
@@ -77,7 +90,7 @@ function ExecutionCard({ execution, state, actors, actor, act, busy }) {
       <button disabled={busy} value="retry">Retry with the same request</button>
       <button disabled={busy} value="abandon">Abandon this outcome</button>
     </ActionForm>}
-    {ended && <ActionForm onSubmit={async event => {
+    {reviewable && <ActionForm onSubmit={async event => {
       await act('/pardner/control/executions/verdicts', { id: execution.id, kind: verdictKind, verdict: event.nativeEvent.submitter.value, actorId: actor, evidence })
       setEvidence('')
     }}>
@@ -89,7 +102,7 @@ function ExecutionCard({ execution, state, actors, actor, act, busy }) {
       <button disabled={busy || !actor} value="accepted">Accept</button>
       <button disabled={busy || !actor} value="rejected">Reject</button>
     </ActionForm>}
-    {ended && <ActionForm onSubmit={async () => {
+    {reviewable && <ActionForm onSubmit={async () => {
       const [kind, ...rest] = artifact.trim().split(/\s+/)
       await act('/pardner/control/executions/artifacts', { id: execution.id, kind, reference: rest.join(' '), actorId: actor })
       setArtifact('')

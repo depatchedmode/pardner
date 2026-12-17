@@ -29,7 +29,9 @@ interrupts without `stop`, and unchanged identity, output and verdicts after res
 same flow in Chromium and WebKit. Selectors: **Control**, **T3 address**, **T3
 pairing code**, **Pair T3**, **Project ID**, **Map thread**, the thread region
 `T3 thread <title>`, **Follow-up for <agent>**, **Queue follow-up**, **Cancel this
-run**, **Verdict evidence**, **Release held work** and **Link GitHub issue**.
+run**, **Withdraw follow-up**, **Verdict evidence**, the **Verdict history** list,
+**Release held work** and **Link GitHub issue**. A follow-up withdrawn before
+submission must show no verdict or artifact form.
 The same suite submits rejected and unreachable T3 pairing requests, an invalid
 repository, and a thread mapping below the initial viewport. It checks inline
 errors across successful background reads, dismissal and corrected submissions.

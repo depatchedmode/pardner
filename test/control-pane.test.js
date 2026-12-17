@@ -276,6 +276,33 @@ it('cancels an active run only on a terminal fresh read and preserves its partia
   assert.deepEqual([(await execution('long')).output.text, (await execution('long')).output.settled], ['Halfway there\n\nLast words', true])
 }))
 
+it('refuses verdicts and artifacts for work withdrawn before T3 started a run, and keeps them for a run that failed', () => withControl(async ({ t3, api, ok, poll, setup, dispatch, execution }) => {
+  const taskId = await setup()
+  await dispatch(taskId, 'active')
+  await dispatch(taskId, 'withdrawn')
+  await poll()
+  assert.deepEqual([(await execution('active')).state, (await execution('withdrawn')).state], ['running', 'queued'])
+  const withdrawn = await ok('/pardner/control/executions/cancel', { id: 'withdrawn' })
+  assert.deepEqual([withdrawn.state, withdrawn.outcome, withdrawn.reason, withdrawn.runId], ['terminal', 'cancelled', 'Cancelled before submission', null])
+
+  const verdict = await api('/pardner/control/executions/verdicts', { id: 'withdrawn', kind: 'human', verdict: 'accepted', actorId: 'alice', evidence: 'Looks done' })
+  assert.deepEqual([verdict.httpStatus, verdict.code], [409, 'INVALID_EXECUTION_STATE'], JSON.stringify(verdict))
+  assert.match(verdict.error, /never started a T3 run/)
+  const artifact = await api('/pardner/control/executions/artifacts', { id: 'withdrawn', kind: 'note', reference: 'Nothing ran', actorId: 'alice' })
+  assert.deepEqual([artifact.httpStatus, artifact.code], [409, 'INVALID_EXECUTION_STATE'], JSON.stringify(artifact))
+  const untouched = await execution('withdrawn')
+  assert.deepEqual([untouched.verdicts, untouched.artifacts, untouched.human], [[], [], null], 'nothing is recorded')
+
+  // A run that started and then failed has partial work to judge.
+  t3.finish((await execution('active')).runId, 'failed')
+  await poll()
+  assert.equal((await execution('active')).outcome, 'failed')
+  await ok('/pardner/control/executions/verdicts', { id: 'active', kind: 'human', verdict: 'rejected', actorId: 'alice', evidence: 'Failed halfway' })
+  await ok('/pardner/control/executions/artifacts', { id: 'active', kind: 'note', reference: 'Failure log reviewed', actorId: 'alice' })
+  assert.deepEqual([(await execution('active')).human.verdict, (await execution('active')).artifacts.length], ['rejected', 1])
+  assert.equal(t3.sends.length, 1, 'the withdrawn intent never reached T3')
+}))
+
 it('retries an output capture that failed instead of keeping the failure', () => withControl(async ({ t3, poll, setup, dispatch, execution }) => {
   const taskId = await setup()
   await dispatch(taskId, 'flaky')
