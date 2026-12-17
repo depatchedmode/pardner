@@ -54,7 +54,9 @@ Run `node --test test/pardner-cli-workflow.test.js` for the fuller CLI workflow.
 `test/workspace-operations.test.js` (in `npm run test:runtime`) holds the
 in-process replay, stale-revision, and storage-failure cases.
 `test/ui-conflicts.test.js` exercises **My to-dos** and completion in Chromium
-and WebKit. Open an ended task with a review assigned to you, check it off
+and WebKit. My to-dos lists one entry per open request, by the to-do IDs that
+`pardner todos` gives, including on an ended task; a replayed request is one
+entry, and completing one leaves the other. Open an ended task with a review assigned to you, check it off
 below the description. Confirm the activity entry in Comments jumps to the
 checklist item and shows who finished it and when. The checklist appends the
 underlined Actor handle to the instruction, including after a Markdown list.
