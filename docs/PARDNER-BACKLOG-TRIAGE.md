@@ -4,6 +4,8 @@
 
 **124 open issues and five open PRs** at the time of this review. Use GitHub for live status. This snapshot records the decisions, their rationale and the evidence still needed.
 
+**Since this snapshot.** R0 is released at `74059aa1` and [#382](https://github.com/depatchedmode/pardner/pull/382) merged. The rows below still show their state on 12 December; GitHub and the [release plan](PARDNER-RELEASE-PLAN.md) show what is current.
+
 - **Issues.** Of the 128 open at the start, ten closed during triage and [#379](https://github.com/depatchedmode/pardner/issues/379) closed with the restore fix. Seven new issues define the releases. Each of the 135 issues appears once as a primary row.
 - **Pull requests.** Nine were open at the start. [#388](https://github.com/depatchedmode/pardner/pull/388) opened during triage. Five merged, two remain priorities and three are deferred.
 
