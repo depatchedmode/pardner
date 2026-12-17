@@ -126,15 +126,23 @@ for (const engine of [chromium, webkit]) it(`shows stale reads, approval blocks,
     assert.match(verdicts, /Independent check\s+Not recorded/)
     assert.match(verdicts, /Human acceptance\s+rejected by Alice/)
 
-    // A later verdict of the same kind supersedes the earlier one, which stays listed with its evidence.
+    // A verdict of another kind supersedes nothing; a later verdict of the same kind supersedes the earlier one,
+    // which stays listed with its evidence.
+    await first.getByLabel('Verdict type').selectOption('checker')
+    await first.getByLabel('Verdict evidence').fill('Registry tests pass on the partial output')
+    await first.getByRole('button', { name: 'Accept', exact: true }).click()
+    await first.locator('.verdicts dd').nth(1).getByText('accepted by Alice', { exact: true }).waitFor()
+    await first.getByLabel('Verdict type').selectOption('human')
     await first.getByLabel('Verdict evidence').fill('Partial registry is enough for now')
     await first.getByRole('button', { name: 'Accept', exact: true }).click()
-    await first.locator('.verdicts').getByText('accepted by Alice').waitFor()
+    await first.locator('.verdicts dd').nth(2).getByText('accepted by Alice', { exact: true }).waitFor()
     const history = first.getByRole('list', { name: 'Verdict history' }).getByRole('listitem')
-    assert.equal(await history.count(), 2)
+    assert.equal(await history.count(), 3)
     assert.match(await history.nth(0).innerText(), /^Human acceptance: rejected by Alice · .* · superseded by a later verdict\s+Evidence: Partial output reviewed; not accepted$/)
-    assert.match(await history.nth(1).innerText(), /^Human acceptance: accepted by Alice · [^\n]*\s+Evidence: Partial registry is enough for now$/)
+    assert.match(await history.nth(1).innerText(), /^Independent check: accepted by Alice · [^\n]*\s+Evidence: Registry tests pass on the partial output$/)
     assert.doesNotMatch(await history.nth(1).innerText(), /superseded/)
+    assert.match(await history.nth(2).innerText(), /^Human acceptance: accepted by Alice · [^\n]*\s+Evidence: Partial registry is enough for now$/)
+    assert.doesNotMatch(await history.nth(2).innerText(), /superseded/)
 
     await openAgentSetup(page)
     await setupThread.getByLabel('Review evidence').fill('Confirmed the interrupted run ended')
