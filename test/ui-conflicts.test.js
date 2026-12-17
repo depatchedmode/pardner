@@ -226,22 +226,39 @@ for (const engine of [chromium, webkit]) {
         assert.equal(await builderCheck.isDisabled(), true)
         assert.equal(requests.length, 2)
         assert.deepEqual(requests[0], requests[1])
+        // A second request on the same task, replayed: one more entry, not two.
+        const second = 'Compare the deployment log with the notes.'
+        const secondId = (await alice.operate('todo.add', { taskId, to: bob.actorId, text: second }, undefined, 'second-request')).result.commentId
+        assert.equal((await alice.operate('todo.add', { taskId, to: bob.actorId, text: second }, undefined, 'second-request')).replayed, true)
         const { revisions } = await alice.task(taskId)
         await alice.operate('task.update', { taskId, updates: { outcome: 'completed' }, expectedRevisions: { outcome: revisions.outcome } })
         await eventually(async () => (await bob.task(taskId)).task.state === 'ended' && await settled())
         const received = await bob.task(taskId)
         assert.equal(received.comments.filter(comment => comment.content === text).length, 1)
-        assert.equal(received.mentions.filter(mention => mention.toActorId === bob.actorId).length, 1)
+        assert.equal(received.mentions.filter(mention => mention.toActorId === bob.actorId).length, 2)
         assert.equal(received.task.assignee, alice.actorId)
 
+        // My to-dos lists one entry per open request, by the to-do ID that `pardner todos` gives (GET /automerge/work).
+        const listedIds = async () => (await bob.call(`${bob.api}/work?kind=todos&assignee=${encodeURIComponent(bob.actorId)}&limit=all`)).todos.map(todo => todo.id)
         const reviewer = await newPage()
         await bob.open(reviewer)
         await reviewer.getByRole('button', { name: 'My to-dos' }).click()
-        const ended = reviewer.getByRole('region', { name: 'Ended' })
-        await ended.getByRole('button', { name: /Verify the release evidence.*1 open to-do/ }).click()
+        const inbox = reviewer.getByRole('region', { name: 'My to-dos' })
+        const entries = inbox.getByRole('listitem')
+        await entries.nth(1).waitFor()
+        const firstId = received.comments.find(comment => comment.content === text).id
+        assert.deepEqual(await entries.evaluateAll(items => items.map(item => item.dataset.requestId)), [firstId, secondId])
+        assert.deepEqual(await listedIds(), [firstId, secondId])
+        const entry = entries.filter({ hasText: text })
+        const entryText = (await entry.innerText()).replace(/\s+/g, ' ')
+        for (const part of [`To-do ${firstId.replace(/^comment-/, '').slice(0, 8)}`, 'Verify the release evidence', 'Ended', 'Asked by Alice', 'For Bob', text, 'Closes when Bob marks it done']) {
+          assert.ok(entryText.includes(part), `${part} in: ${entryText}`)
+        }
         assert.equal(await reviewer.getByRole('button', { name: 'Unrelated work', exact: true }).count(), 0)
+        await entry.getByRole('button', { name: /Verify the release evidence/ }).click()
         const panel = reviewer.getByRole('dialog', { name: 'Task details' })
-        const item = panel.locator('article.comment').filter({ has: reviewer.getByRole('button', { name: 'To-do for Bob', exact: true }) })
+        // The first to-do's entry in Comments; the second's follows it.
+        const item = panel.locator('article.comment').filter({ has: reviewer.getByRole('button', { name: 'To-do for Bob', exact: true }) }).first()
         const checklist = panel.getByRole('region', { name: 'To-dos' })
         const checkbox = checklist.getByRole('checkbox', { name: text })
         const handle = `@${(await bob.doc()).actors[bob.actorId].handle}`
@@ -311,6 +328,14 @@ for (const engine of [chromium, webkit]) {
           [...block.children].map(element => [element.tagName, element.textContent.trim()])), [
           ['UL', 'Compare the release notes'], ['P', handle],
         ])
+
+        // Completing one request leaves the others open, in the list and in `pardner todos`.
+        await panel.getByRole('button', { name: 'Close', exact: true }).click()
+        await eventually(async () => (await entries.evaluateAll(items => items.map(item => item.dataset.requestId))).join() === (await listedIds()).join())
+        const open = await listedIds()
+        assert.equal(open.length, 2)
+        assert.equal(open[0], secondId)
+        assert.ok(!open.includes(firstId))
       })
   })
 }

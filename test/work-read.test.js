@@ -146,6 +146,25 @@ describe('scoped work read', () => {
     })
   })
 
+  it('lists one request per open to-do, with its task state and closing condition, until its assignee completes it', { timeout: 60000 }, async () => {
+    await withWorkspaces(async workspace => {
+      const { result: { taskId } } = await command(workspace, 'task.create', { title: 'Release evidence', assignee: 'builder' })
+      const ask = (text, operationId) => command(workspace, 'todo.add', { taskId, to: 'reviewer', text }, 'builder', operationId)
+      const first = (await ask('Check the logs', 'request-logs')).result.commentId
+      assert.equal((await ask('Check the logs', 'request-logs')).replayed, true)
+      const second = (await ask('Check the notes')).result.commentId
+      const requests = () => work(workspace, { kind: 'todos', assignee: 'reviewer', limit: 'all' }).todos
+      const closes = { actorId: 'reviewer', operation: 'todo.complete' }
+      assert.deepEqual(requests().map(({ id, taskState, closes }) => ({ id, taskState, closes })),
+        [{ id: first, taskState: 'open', closes }, { id: second, taskState: 'open', closes }], 'two requests on one task, the replayed one once')
+      await command(workspace, 'task.update', updates(workspace, taskId, { outcome: 'completed' }))
+      assert.deepEqual(requests().map(({ id, taskState }) => [id, taskState]), [[first, 'ended'], [second, 'ended']], 'ending the task closes neither')
+      await command(workspace, 'todo.complete', { commentId: first }, 'reviewer')
+      assert.deepEqual(requests().map(request => request.id), [second], 'completing one leaves the other open')
+      assert.deepEqual(requests(), boardTodos(wire(workspace.snapshot()), 'reviewer'))
+    })
+  })
+
   it('returns a bounded page by default and every match only when asked', { timeout: 60000 }, async () => {
     await withWorkspaces(async workspace => {
       for (let index = 0; index <= WORK_PAGE_SIZE; index++) await command(workspace, 'task.create', { title: `Task ${index}`, assignee: 'builder' })
