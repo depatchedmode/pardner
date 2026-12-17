@@ -244,7 +244,8 @@ for (const engine of [chromium, webkit]) {
         await bob.open(reviewer)
         await reviewer.getByRole('button', { name: 'My to-dos' }).click()
         const inbox = reviewer.getByRole('region', { name: 'My to-dos' })
-        const entries = inbox.getByRole('listitem')
+        // An entry's own Markdown can hold list items, so entries are found by their request ID.
+        const entries = inbox.locator('li[data-request-id]')
         await entries.nth(1).waitFor()
         const firstId = received.comments.find(comment => comment.content === text).id
         assert.deepEqual(await entries.evaluateAll(items => items.map(item => item.dataset.requestId)), [firstId, secondId])
@@ -255,6 +256,7 @@ for (const engine of [chromium, webkit]) {
           assert.ok(entryText.includes(part), `${part} in: ${entryText}`)
         }
         assert.equal(await reviewer.getByRole('button', { name: 'Unrelated work', exact: true }).count(), 0)
+        if (process.env.PARDNER_TODO_SCREENSHOTS) await reviewer.screenshot({ path: `${process.env.PARDNER_TODO_SCREENSHOTS}/requests-${engine.name()}.png` })
         await entry.getByRole('button', { name: /Verify the release evidence/ }).click()
         const panel = reviewer.getByRole('dialog', { name: 'Task details' })
         // The first to-do's entry in Comments; the second's follows it.

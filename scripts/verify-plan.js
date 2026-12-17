@@ -62,7 +62,7 @@ const groups = [
   },
   {
     name: 'domain', scripts: ['test:runtime', 'test:qualification', 'test:cli'],
-    files: names('lib/workspace.js lib/workspace-commands.js lib/workspace-schema.js lib/workspace-values.js lib/operation-identity.js lib/work-read.js shared/domain-vocab.js support/plain-value-assertions.js support/workspace-test.js support/work-oracle.js'),
+    files: names('lib/workspace.js lib/workspace-commands.js lib/workspace-schema.js lib/workspace-values.js lib/operation-identity.js lib/work-read.js shared/domain-vocab.js shared/requests.js support/plain-value-assertions.js support/workspace-test.js support/work-oracle.js'),
   },
   {
     name: 'cli', scripts: ['test:cli'],
