@@ -107,6 +107,24 @@ it('pages an Actor’s tasks and to-dos through the CLI to the same result as th
   })
 })
 
+it('lists each open request on one task by its to-do ID until its assignee completes it', { timeout: 60000 }, async () => {
+  await withService(async ({ run, create }) => {
+    const taskId = await create('Release evidence', 'builder')
+    const ask = ['todo', 'add', taskId, '--to', 'reviewer', '--message', 'Check the logs', '--operation-id', 'request-logs']
+    const first = (await run(ask, 'builder')).result.commentId
+    assert.equal((await run(ask, 'builder')).replayed, true)
+    const second = (await run(['todo', 'add', taskId, '--to', 'reviewer', '--message', 'Check the notes'], 'builder')).result.commentId
+    const { revisions } = await run(['show', taskId])
+    await run(['update', taskId, '--outcome', 'completed', '--revisions', JSON.stringify({ outcome: revisions.outcome })])
+    const closes = { actorId: 'reviewer', operation: 'todo.complete' }
+    const listed = async () => (await run(['todos'], 'reviewer')).todos.map(({ id, title, taskState, closes }) => ({ id, title, taskState, closes }))
+    assert.deepEqual(await listed(), [first, second].map(id => ({ id, title: 'Release evidence', taskState: 'ended', closes })),
+      'two requests on an ended task, the replayed one once')
+    await run(['todo', 'complete', first], 'reviewer')
+    assert.deepEqual((await listed()).map(request => request.id), [second], 'completing one leaves the other open')
+  })
+})
+
 it('tells the caller to read again when the board changes between pages, so no change is skipped', { timeout: 60000 }, async () => {
   await withService(async ({ run, fail, create }) => {
     for (let index = 0; index < 3; index++) await create(`Task ${index}`, 'builder')

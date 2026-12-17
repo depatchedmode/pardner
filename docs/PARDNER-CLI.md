@@ -290,7 +290,10 @@ can complete it. The completion records that Actor and the time. Reading or
 acknowledging the mention leaves the to-do open. Open to-dos appear in `todos`
 even when the parent task has ended. Use `todos --assignee ACTOR` to look up
 someone else’s open to-dos. The request stays as written and findings can be
-added as ordinary comments in the same discussion.
+added as ordinary comments in the same discussion. Each to-do in `todos` gives
+its task's `taskState` (`open` or `ended`) and `closes`: the `actorId` whose
+`todo.complete` closes it. **My to-dos** in the browser lists the same to-dos,
+one entry each, by the same ID and in the same order.
 
 `tasks --assignee ACTOR` and `todos` read only that Actor's work. The local
 service finds the Actor's tasks or open to-dos without building the full board

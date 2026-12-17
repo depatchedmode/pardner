@@ -17,6 +17,7 @@ import { isNewComment, newReceipts } from './comments.js'
 import { mentionHint, remarkMentionChips, unmatchedHandles } from './mentions.js'
 import { describeEvent, sortEvents, table } from './events.js'
 import { boardData, dictionary } from './board-data.js'
+import { openRequests, requestShortId } from '../../shared/requests.js'
 import { emptyFields, unreadableLines } from './unreadable.js'
 import { useActivityPages } from './activity-pages.js'
 import { activityRows, alternativeChangedBySomeoneElse, authorshipNote, changedBySomeoneElse, describeChange, describeRecord, emptyReview, newerAuthors, reviewNotice, rootAuthorshipNote, signerLine, staleOutcomeNotice } from './attribution.js'
@@ -826,11 +827,13 @@ export function Workspace({ config, reloadConfiguration, session }) {
     openTodos.set(comment.taskId, list)
   }
   const activeFilterCount = [filter, stateFilter, activeVeinFilter, todoFilter].filter(Boolean).length
-  const tasks = Object.values(doc.tasks).filter(
-    (task) => (!filter || task.assignee === filter) && (!stateFilter || task.state === stateFilter)
-      && (!activeVeinFilter || task.veinIds?.includes(activeVeinFilter))
-      && (!todoFilter || openTodos.get(task.id)?.includes(todoFilter)),
-  )
+  const taskMatches = task => (!filter || task.assignee === filter) && (!stateFilter || task.state === stateFilter)
+    && (!activeVeinFilter || task.veinIds?.includes(activeVeinFilter))
+  const tasks = Object.values(doc.tasks).filter(task => taskMatches(task) && (!todoFilter || openTodos.get(task.id)?.includes(todoFilter)))
+  // My to-dos lists one entry per open request instead of the board; the other filters narrow it by task.
+  const showRequests = Boolean(actor) && todoFilter === actor
+  const requests = showRequests ? openRequests(doc, actor).filter(request => activeFilterCount === 1
+    || (Object.hasOwn(doc.tasks, request.taskId) && taskMatches(doc.tasks[request.taskId]))) : []
   const showVein = (veinId) => showBoard({ vein: veinId })
   const shownActivityActor = actors[activityActor] ? activityActor : ''
   const visibleEvents = sortEvents(activityRows({ activity: feed.entries, attribution: doc.attribution }))
@@ -1027,7 +1030,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
       {/* Keyed by view so a view switch never inherits a stale scroll position. */}
       <main key={view}>
         <TabsPanel value="board" className="board-panel" keepMounted>
-          {view === 'board' && tasks.length === 0 && <div className="board-empty actions">
+          {view === 'board' && (showRequests ? requests : tasks).length === 0 && <div className="board-empty actions">
             <p role="status">{todoFilter ? 'No open to-dos match these filters.' : activeFilterCount ? 'No tasks match these filters.' : 'No tasks yet. Use New task to add the first one.'}</p>
             {activeFilterCount > 0 && <button type="button" onClick={() => {
               showBoard({})
@@ -1035,7 +1038,32 @@ export function Workspace({ config, reloadConfiguration, session }) {
               viewNav.current?.querySelector('[aria-selected="true"]')?.focus()
             }}>Clear filters</button>}
           </div>}
-          {view === 'board' && (
+          {view === 'board' && showRequests && requests.length > 0 && <section className="requests" aria-label="My to-dos">
+            <h2>My to-dos <span className="count">{requests.length}</span></h2>
+            <ol>
+              {requests.map(request => <li key={request.id} className="request" data-request-id={request.id}>
+                <p className="request-meta">
+                  <span className="request-id" title={request.id}>To-do {requestShortId(request.id)}</span>
+                  <span>Asked by <bdi>{actorName(actors, request.actorId)}</bdi></span>
+                  <span>For <bdi>{actorName(actors, request.todo.assignee)}</bdi></span>
+                </p>
+                <button type="button" className="request-task"
+                  aria-label={`${request.title ?? request.taskId}${request.taskState === 'ended' ? ', Ended' : ''} · To-do ${requestShortId(request.id)}`} onClick={event => {
+                  const opener = event.currentTarget
+                  openPanel(opener, () => {
+                    setSelected(request.taskId)
+                    setCreating(false)
+                  })
+                }}>
+                  <strong><bdi>{request.title ?? request.taskId}</bdi></strong>
+                  {request.taskState === 'ended' && <span className="task-meta">Ended</span>}
+                </button>
+                <MarkdownBody>{request.content}</MarkdownBody>
+                <p className="request-closes">Closes when <bdi>{actorName(actors, request.closes.actorId)}</bdi> marks it done</p>
+              </li>)}
+            </ol>
+          </section>}
+          {view === 'board' && !showRequests && (
           <div className="board" ref={boardViewport} data-filtered={Boolean(stateFilter)} style={{ '--columns': WORK_STATES.length }}
             onFocusCapture={event => {
               if (event.target.matches('.task-card:focus-visible')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' })

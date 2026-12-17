@@ -169,8 +169,9 @@ pardner --token-file alpha.json todo add TASK --to ACTOR \
 
 - `TASK` comes from `result.taskId` in the creation receipt.
 - `ACTOR` is your ID or handle from `actors list`.
-- Open **My to-dos** to find the task. Leave your findings in the same thread and
-  check off the to-do below the task description when you finish reviewing.
+- Open **My to-dos** to see each open request assigned to you, then open its task.
+  Leave your findings in the same thread and check off the to-do below the task
+  description when you finish reviewing.
 
 A to-do keeps its own assignment and completion. **Hand off work** passes
 responsibility for the task itself. Each person has one agent per harness in a project.

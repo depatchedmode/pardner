@@ -12,6 +12,7 @@ import { encodeBoardVersion } from '../lib/board-version.js'
 import { WORK_PAGE_SIZE, readWork } from '../lib/work-read.js'
 import { testGenesis } from '../support/genesis.js'
 import { boardTasks, boardTodos } from '../support/work-oracle.js'
+import { openRequests } from '../shared/requests.js'
 
 const actors = [
   { id: 'alice', handle: 'alice', kind: 'human' },
@@ -144,6 +145,36 @@ describe('scoped work read', () => {
       assert.ok(todos.some(item => item.id === othersCompletion), 'only the assignee completes a to-do')
       assert.ok(board.comments[completedTwice].todo.completion, 'the concurrent completions closed it')
     })
+  })
+
+  it('lists one request per open to-do, with its task state and closing condition, until its assignee completes it', { timeout: 60000 }, async () => {
+    await withWorkspaces(async workspace => {
+      const { result: { taskId } } = await command(workspace, 'task.create', { title: 'Release evidence', assignee: 'builder' })
+      const ask = (text, operationId) => command(workspace, 'todo.add', { taskId, to: 'reviewer', text }, 'builder', operationId)
+      const first = (await ask('Check the logs', 'request-logs')).result.commentId
+      assert.equal((await ask('Check the logs', 'request-logs')).replayed, true)
+      const second = (await ask('Check the notes')).result.commentId
+      const requests = () => work(workspace, { kind: 'todos', assignee: 'reviewer', limit: 'all' }).todos
+      const closes = { actorId: 'reviewer', operation: 'todo.complete' }
+      assert.deepEqual(requests().map(({ id, taskState, closes }) => ({ id, taskState, closes })),
+        [{ id: first, taskState: 'open', closes }, { id: second, taskState: 'open', closes }], 'two requests on one task, the replayed one once')
+      await command(workspace, 'task.update', updates(workspace, taskId, { outcome: 'completed' }))
+      assert.deepEqual(requests().map(({ id, taskState }) => [id, taskState]), [[first, 'ended'], [second, 'ended']], 'ending the task closes neither')
+      await command(workspace, 'todo.complete', { commentId: first }, 'reviewer')
+      assert.deepEqual(requests().map(request => request.id), [second], 'completing one leaves the other open')
+      assert.deepEqual(requests(), boardTodos(wire(workspace.snapshot()), 'reviewer'))
+    })
+  })
+
+  it('orders requests made at the same time by ID, in the shared rule and in the reference alike', () => {
+    const at = '2026-12-17T10:00:00.000Z'
+    const todo = (id, timestamp) => [id, { id, taskId: 'task-a', timestamp, todo: { assignee: 'reviewer', completion: null } }]
+    const doc = { actors: { reviewer: { id: 'reviewer', handle: 'reviewer', displayName: 'Reviewer', kind: 'agent' } },
+      tasks: { 'task-a': { id: 'task-a', title: 'A', state: 'open' } },
+      comments: Object.fromEntries([todo('comment-b', at), todo('comment-a', at), todo('comment-c', '2026-12-17T09:00:00.000Z')]) }
+    const order = ['comment-c', 'comment-a', 'comment-b']
+    assert.deepEqual(openRequests(doc, 'reviewer').map(request => request.id), order)
+    assert.deepEqual(boardTodos(doc, 'reviewer').map(request => request.id), order)
   })
 
   it('returns a bounded page by default and every match only when asked', { timeout: 60000 }, async () => {
