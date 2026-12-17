@@ -65,10 +65,10 @@ which requests still matter without access to the first agent's private session.
 
 ### 3. Put the question where the person will see it
 
-Today [My to-dos](../ui-prototype/src/Pardner.jsx) filters the board to tasks
-with an open to-do for the current Actor. The task row gives a count. Opening
-the task reveals the requests. A person can check off a to-do and leave their
-findings in a separate comment.
+Today [My to-dos](../ui-prototype/src/RequestEntry.jsx) lists each open to-do
+assigned to the current Actor as its own entry, with the request, its task's
+evidence and conflicts, and Mark done. A person can mark a to-do done there or in
+the task and leave their findings in a separate comment.
 
 The [Vespin lessons](PARDNER-VESPIN-LESSONS.md#4-put-the-evidence-beside-the-decision)
 argued for putting evidence beside a decision. Pyramid shows how several

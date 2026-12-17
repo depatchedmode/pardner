@@ -189,8 +189,9 @@ it('marks both competing edits of a comment read and counts the comment once', {
 
 for (const engine of [chromium, webkit]) {
   it(`finds and completes a review to-do on an ended task in ${engine.name()}`, { timeout: 90000 }, async () => {
-    await withClientReplicas(engine, { humans: ['Alice', 'Bob'], contextOptions: { viewport: { width: 1280, height: 900 } } },
-      async ({ people: [alice, bob], newPage, settled, eventually }) => {
+    // Carol hosts the project, so Alice and Bob can both write while the hub is down.
+    await withClientReplicas(engine, { humans: ['Carol', 'Alice', 'Bob'], contextOptions: { viewport: { width: 1280, height: 900 } } },
+      async ({ people: [, alice, bob], newPage, partition, settled, eventually }) => {
         const description = 'The release evidence is ready for review.'
         const details = Array(8).fill('Review the deployment notes and the latest records for the release.').join('\n\n')
         const { result: { taskId } } = await alice.operate('task.create', {
@@ -354,6 +355,121 @@ for (const engine of [chromium, webkit]) {
           await reviewer.mouse.wheel(0, 600)
           return await bottom() <= 720
         })
+
+        // The task gets competing titles, a linked commit and an issue link: each entry's evidence shows them as the
+        // task's, beside the request's own revision and what no record holds.
+        const competing = ['Verify the release evidence and notes', 'Verify the release evidence and log']
+        await partition(async () => {
+          const { revisions: before } = await alice.task(taskId)
+          for (const [person, title] of [[alice, competing[0]], [bob, competing[1]]]) {
+            await person.operate('task.update', { taskId, updates: { title }, expectedRevisions: { title: before.title } })
+          }
+        }, async () => (await alice.task(taskId)).conflicts.title?.length === 2 && (await bob.task(taskId)).conflicts.title?.length === 2)
+        const commit = { hash: 'a1b2c3d4e5f6', message: 'Record the release checks' }
+        await alice.operate('task.link-commit', { taskId, commit })
+        await alice.operate('task.link-issue', { taskId, repository: 'example/release', number: 42 })
+        await eventually(async () => {
+          const seen = await bob.task(taskId)
+          return seen.evidence.length === 1 && seen.issues.length === 1 && await settled()
+        })
+        const requestIds = () => entries.evaluateAll(items => items.map(item => item.dataset.requestId))
+        const remaining = await requestIds()
+        assert.equal(remaining[0], secondId)
+
+        // Keyboard only: from the My to-dos toggle, Tab to the first entry, open its evidence, and mark it done.
+        const tab = () => reviewer.keyboard.press(engine === webkit ? 'Alt+Tab' : 'Tab')
+        const focused = locator => locator.evaluate(element => element === document.activeElement)
+        const tabTo = async (locator, what) => {
+          for (let step = 0; step < 60 && !await focused(locator); step++) await tab()
+          assert.ok(await focused(locator), `${what} takes focus by keyboard`)
+        }
+        const heading = inbox.getByRole('heading', { name: /^My to-dos/ })
+        const entryFor = id => inbox.locator(`li[data-request-id="${id}"]`)
+        const taskButtonOf = id => entryFor(id).locator('button.request-task')
+        await reviewer.getByRole('button', { name: 'My to-dos' }).focus()
+        await tabTo(taskButtonOf(secondId), 'The first entry')
+        const first = entryFor(secondId)
+        const summary = first.locator('summary')
+        await tabTo(summary, 'The first entry’s evidence')
+        await reviewer.keyboard.press('Enter')
+        const evidence = first.locator('details')
+        await eventually(() => evidence.evaluate(details => details.open))
+        const taskLevel = evidence.getByRole('region', { name: 'From the task, not this request' })
+        await taskLevel.getByText(commit.hash).waitFor()
+        const { revisionId } = (await bob.task(taskId)).comments.find(comment => comment.id === secondId)
+        const evidenceText = (await evidence.innerText()).replace(/\s+/g, ' ')
+        for (const part of [`Request text revision ${revisionId}`, 'Recommendation No recommendation supplied', 'Revision to review No revision named',
+          'From the task, not this request', ...competing, commit.message, 'example/release#42']) {
+          assert.ok(evidenceText.includes(part), `${part} in: ${evidenceText}`)
+        }
+        assert.equal(await taskLevel.getByRole('link', { name: 'example/release#42' }).getAttribute('href'), 'https://github.com/example/release/issues/42')
+        assert.equal(await evidence.getByRole('button', { name: 'Open full task', exact: true }).count(), 1)
+        if (process.env.PARDNER_TODO_SCREENSHOTS) await reviewer.screenshot({ path: `${process.env.PARDNER_TODO_SCREENSHOTS}/evidence-${engine.name()}.png` })
+
+        // Closed and reopened while the task is read again, the evidence shows no earlier reading of it.
+        assert.ok(await focused(summary))
+        await reviewer.keyboard.press('Enter')
+        await eventually(async () => !await evidence.evaluate(details => details.open))
+        await alice.operate('task.link-issue', { taskId, repository: 'example/release', number: 43 })
+        await eventually(async () => (await bob.task(taskId)).issues.length === 2 && await settled())
+        let release
+        const held = new Promise(resolve => { release = resolve })
+        const contextRead = url => url.pathname.endsWith('/context')
+        await reviewer.route(contextRead, async route => { await held; await route.continue() })
+        await reviewer.keyboard.press('Enter')
+        await taskLevel.getByRole('status').getByText('Reading the task…').waitFor()
+        assert.equal(await taskLevel.getByText(commit.hash).count(), 0)
+        release()
+        await taskLevel.getByRole('link', { name: 'example/release#43' }).waitFor()
+        await reviewer.unroute(contextRead)
+
+        // A Mark done that fails keeps the entry and puts focus on the notice's Retry; the retry lands on the next entry.
+        await reviewer.unroute('**/automerge/operations')
+        let refused = 0
+        await reviewer.route('**/automerge/operations', async route => {
+          if (route.request().postDataJSON().type === 'todo.complete' && refused++ === 0) return route.abort('failed')
+          await route.continue()
+        })
+        await tabTo(first.getByRole('button', { name: /^Mark to-do .* done$/ }), 'Mark done')
+        await reviewer.keyboard.press('Enter')
+        const markDoneRetry = reviewer.getByRole('alert').getByRole('button', { name: 'Retry saved request' })
+        await markDoneRetry.waitFor()
+        await eventually(() => focused(markDoneRetry))
+        assert.equal(await first.count(), 1)
+        await reviewer.keyboard.press('Enter')
+        await first.waitFor({ state: 'detached' })
+        await eventually(() => focused(taskButtonOf(remaining[1])))
+        assert.equal(refused, 2)
+
+        // Open full task by keyboard. While the panel is open that entry and the one after it close, so closing the panel
+        // lands on the next entry still listed.
+        const [opened, following, ...others] = remaining.slice(1)
+        const openedEvidence = entryFor(opened).locator('details')
+        await tabTo(entryFor(opened).locator('summary'), 'The next entry’s evidence')
+        await reviewer.keyboard.press('Enter')
+        await eventually(() => openedEvidence.evaluate(details => details.open))
+        await tabTo(openedEvidence.getByRole('button', { name: 'Open full task', exact: true }), 'Open full task')
+        await reviewer.keyboard.press('Enter')
+        await panel.waitFor()
+        for (const id of [opened, following]) await bob.operate('todo.complete', { commentId: id })
+        await eventually(async () => (await requestIds()).join() === others.join())
+        await reviewer.keyboard.press('Escape')
+        await panel.waitFor({ state: 'hidden' })
+        await eventually(() => focused(taskButtonOf(others[0])))
+
+        // The last entry gives way to the one before it, and the only one left to the list heading.
+        const last = others.at(-1)
+        await tabTo(entryFor(last).getByRole('button', { name: /^Mark to-do .* done$/ }), 'The last entry’s Mark done')
+        await reviewer.keyboard.press('Enter')
+        await entryFor(last).waitFor({ state: 'detached' })
+        await eventually(() => focused(taskButtonOf(others.at(-2))))
+        for (const id of others.slice(0, -2)) await bob.operate('todo.complete', { commentId: id })
+        await eventually(async () => (await requestIds()).join() === others.at(-2))
+        await tabTo(entryFor(others.at(-2)).getByRole('button', { name: /^Mark to-do .* done$/ }), 'The only entry’s Mark done')
+        await reviewer.keyboard.press('Enter')
+        await inbox.getByRole('status').getByText('No open to-dos match these filters.').waitFor()
+        await eventually(() => focused(heading))
+        assert.deepEqual(await listedIds(), [])
       })
   })
 }
