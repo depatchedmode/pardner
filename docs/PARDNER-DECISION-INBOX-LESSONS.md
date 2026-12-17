@@ -33,9 +33,12 @@ and involve a person when their judgment matters. In Pardner, the Actor
 coordinating the work could gather the evidence and bring back one question.
 The harness still runs the agents.
 
-Today [My to-dos](../ui-prototype/src/Pardner.jsx) filters the board to tasks
-with an open to-do for the current Actor. The card counts everyone's open
-to-dos. You have to open the task to find yours.
+Today [My to-dos](../ui-prototype/src/RequestEntry.jsx) replaces the board with
+one entry per open to-do assigned to the current Actor: who asked, the task, the
+question and its closing condition. Each entry's evidence shows the request
+text's revision, says that no recommendation or revision to review was supplied,
+and lists the task's own conflicts, commits and issue links as the task's. The
+person can mark it done from the list.
 
 Try **For you** alongside Tasks, Goals and Activity. Derive it from existing
 work. Give each assigned request a row with the question, who asked, the
