@@ -17,7 +17,8 @@ import { isNewComment, newReceipts } from './comments.js'
 import { mentionHint, remarkMentionChips, unmatchedHandles } from './mentions.js'
 import { describeEvent, sortEvents, table } from './events.js'
 import { boardData, dictionary } from './board-data.js'
-import { openRequests, requestShortId } from '../../shared/requests.js'
+import { openRequests } from '../../shared/requests.js'
+import RequestEntry, { entryPlace, requestFocusTarget } from './RequestEntry.jsx'
 import { emptyFields, unreadableLines } from './unreadable.js'
 import { useActivityPages } from './activity-pages.js'
 import { activityRows, alternativeChangedBySomeoneElse, authorshipNote, changedBySomeoneElse, describeChange, describeRecord, emptyReview, newerAuthors, reviewNotice, rootAuthorshipNote, signerLine, staleOutcomeNotice } from './attribution.js'
@@ -604,13 +605,15 @@ export function Workspace({ config, reloadConfiguration, session }) {
   useEffect(() => {
     connectionAlert.current?.scrollIntoView({ block: 'nearest' })
   }, [connectionError])
-  // Once a panel unmounts, return focus to its opener, else New task, else the current view's button.
+  // Once a panel unmounts, return focus to its opener, else New task, else the current view's button. A request
+  // entry's control ({ element, requestIds }) that has gone gives way to the next entry, the previous one or the list.
   useEffect(() => {
     if (panelWasOpen.current && !panelOpen) {
       const from = opener.current
       const card = from?.taskId && document.querySelector(`.task-card[data-task-id="${CSS.escape(from.taskId)}"]`)
       const usable = element => element?.isConnected && !element.disabled
-      ;[card || from, newTaskButton.current, viewNav.current?.querySelector('[aria-selected="true"]')].find(usable)?.focus()
+      const entry = from?.requestIds && (usable(from.element) ? from.element : requestFocusTarget(from.requestIds))
+      ;[entry || card || from, newTaskButton.current, viewNav.current?.querySelector('[aria-selected="true"]')].find(usable)?.focus()
     }
     panelWasOpen.current = panelOpen
   }, [panelOpen])
@@ -645,7 +648,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
   }, [fullWidth, selected, selectedLane, view])
   useEffect(() => {
     if (busy || !retryFocus.current) return
-    const { button, panel, record, todo } = retryFocus.current
+    const { button, panel, record, todo, request } = retryFocus.current
     const frame = requestAnimationFrame(() => {
       retryFocus.current = null
       if (button.isConnected || !document.activeElement?.matches('body, .side-panel')) return
@@ -654,7 +657,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
       const recordControl = status && !status.disabled ? status
         : record?.isConnected && (record.querySelector(':scope > .vein-title') || record)
       const tab = viewNav.current?.querySelector('[aria-selected="true"]')
-      ;(todo?.isConnected ? todo : heading || recordControl || tab)?.focus()
+      ;(todo?.isConnected ? todo : (request && requestFocusTarget(request)) || heading || recordControl || tab)?.focus()
     })
     return () => cancelAnimationFrame(frame)
   })
@@ -910,6 +913,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
       panel: button.closest('.side-panel'),
       record: button.closest('[data-goal-id], [data-vein-id]'),
       todo: button.closest('.task-todo-row'),
+      request: button.closest('li[data-request-id]') && entryPlace(button),
     }
   }
   function retrySavedRequest(event) {
@@ -928,6 +932,14 @@ export function Workspace({ config, reloadConfiguration, session }) {
   // Closing a panel clears its message but never the pending request; the page notice then offers Retry.
   const closeCreate = () => { setCreating(false); setError(null) }
   const closeDetails = () => { setSelected(null); setError(null) }
+  const emptyBoard = <div className="board-empty actions">
+    <p role="status">{todoFilter ? 'No open to-dos match these filters.' : activeFilterCount ? 'No tasks match these filters.' : 'No tasks yet. Use New task to add the first one.'}</p>
+    {activeFilterCount > 0 && <button type="button" onClick={() => {
+      showBoard({})
+      setFiltersExpanded(false)
+      viewNav.current?.querySelector('[aria-selected="true"]')?.focus()
+    }}>Clear filters</button>}
+  </div>
   const boardContent = (
     <div className="board-content" inert={modalPanel}>
       <header ref={headerRef} className="client-header">
@@ -1030,38 +1042,22 @@ export function Workspace({ config, reloadConfiguration, session }) {
       {/* Keyed by view so a view switch never inherits a stale scroll position. */}
       <main key={view}>
         <TabsPanel value="board" className="board-panel" keepMounted>
-          {view === 'board' && (showRequests ? requests : tasks).length === 0 && <div className="board-empty actions">
-            <p role="status">{todoFilter ? 'No open to-dos match these filters.' : activeFilterCount ? 'No tasks match these filters.' : 'No tasks yet. Use New task to add the first one.'}</p>
-            {activeFilterCount > 0 && <button type="button" onClick={() => {
-              showBoard({})
-              setFiltersExpanded(false)
-              viewNav.current?.querySelector('[aria-selected="true"]')?.focus()
-            }}>Clear filters</button>}
-          </div>}
-          {view === 'board' && showRequests && requests.length > 0 && <section className="requests" aria-label="My to-dos">
-            <h2>My to-dos <span className="count">{requests.length}</span></h2>
-            <ol>
-              {requests.map(request => <li key={request.id} className="request" data-request-id={request.id}>
-                <p className="request-meta">
-                  <span className="request-id" title={request.id}>To-do {requestShortId(request.id)}</span>
-                  <span>Asked by <bdi>{actorName(actors, request.actorId)}</bdi></span>
-                  <span>For <bdi>{actorName(actors, request.todo.assignee)}</bdi></span>
-                </p>
-                <button type="button" className="request-task"
-                  aria-label={`${request.title ?? request.taskId}${request.taskState === 'ended' ? ', Ended' : ''} · To-do ${requestShortId(request.id)}`} onClick={event => {
-                  const opener = event.currentTarget
-                  openPanel(opener, () => {
-                    setSelected(request.taskId)
-                    setCreating(false)
-                  })
-                }}>
-                  <strong><bdi>{request.title ?? request.taskId}</bdi></strong>
-                  {request.taskState === 'ended' && <span className="task-meta">Ended</span>}
-                </button>
-                <MarkdownBody>{request.content}</MarkdownBody>
-                <p className="request-closes">Closes when <bdi>{actorName(actors, request.closes.actorId)}</bdi> marks it done</p>
-              </li>)}
-            </ol>
+          {view === 'board' && !showRequests && tasks.length === 0 && emptyBoard}
+          {/* The heading stays when the last request closes, so focus has somewhere to land. */}
+          {view === 'board' && showRequests && <section className="requests" aria-label="My to-dos">
+            <h2 tabIndex={-1}>My to-dos <span className="count">{requests.length}</span></h2>
+            {requests.length === 0 ? emptyBoard : <ol>
+              {requests.map(item => <RequestEntry key={item.id} entry={item} actorName={id => actorName(actors, id)}
+                canMarkDone={item.todo.assignee === actor} disabled={busy} heads={doc.heads.join(',')} request={request} actor={actor}
+                onOpenTask={element => openPanel({ element, requestIds: entryPlace(element) }, () => {
+                  setSelected(item.taskId)
+                  setCreating(false)
+                })}
+                onMarkDone={event => {
+                  refocusAfter(event.currentTarget)
+                  void submit('todo.complete', { commentId: item.id })
+                }} />)}
+            </ol>}
           </section>}
           {view === 'board' && !showRequests && (
           <div className="board" ref={boardViewport} data-filtered={Boolean(stateFilter)} style={{ '--columns': WORK_STATES.length }}

@@ -406,6 +406,48 @@ nav label {
 .request .markdown {
   width: 100%;
 }
+.requests .board-empty {
+  margin-inline: 0;
+}
+.request-evidence {
+  width: 100%;
+}
+.request-evidence > :not(summary) {
+  margin-block: 8px 0;
+}
+.request-facts {
+  display: grid;
+  gap: 4px;
+}
+.request-facts > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+.request-facts dt {
+  color: var(--muted);
+}
+.request-facts dd {
+  margin: 0;
+}
+.request-task-evidence {
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--line);
+}
+.request-task-evidence :is(h3, h4) {
+  margin: 8px 0 4px;
+  font-size: inherit;
+}
+.request-task-evidence h3 {
+  margin-block-start: 0;
+  color: var(--muted);
+}
+.request-task-evidence :is(p, ul) {
+  margin: 0 0 6px;
+}
+.request-task-evidence ul {
+  padding-inline-start: 1.2em;
+}
 .column {
   background: var(--column-bg);
   padding: 18px 8px;
