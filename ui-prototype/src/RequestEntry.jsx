@@ -5,10 +5,16 @@ import Chevron from './Chevron.jsx'
 import { conflictGroups } from './record-conflicts.js'
 import { requestShortId } from '../../shared/requests.js'
 
-/** The IDs of the request entry holding `element`, the entry after it and the entry before it, in that order. */
+/**
+ * The IDs of the request entry holding `element`, then every entry after it, then every entry before it, nearest first:
+ * the order in which focus looks for an entry still listed once this one has gone.
+ */
 export function entryPlace(element) {
   const entry = element.closest('li[data-request-id]')
-  return [entry, entry?.nextElementSibling, entry?.previousElementSibling].flatMap(item => item?.dataset.requestId ?? [])
+  if (!entry) return []
+  const siblings = [...entry.parentElement.children]
+  const at = siblings.indexOf(entry)
+  return [...siblings.slice(at), ...siblings.slice(0, at).reverse()].map(item => item.dataset.requestId)
 }
 
 /** In My to-dos, the task button of the first of `requestIds` still listed, else the list heading. */
@@ -63,7 +69,12 @@ export default function RequestEntry({ entry: item, actorName, canMarkDone, disa
       </button>
       <div className="markdown"><ActorMarkdown>{item.content}</ActorMarkdown></div>
       <p className="request-closes">Closes when <bdi>{actorName(item.closes.actorId)}</bdi> marks it done</p>
-      <details className="task-action-disclosure request-evidence" onToggle={event => setOpen(event.currentTarget.open)}>
+      <details className="task-action-disclosure request-evidence" onToggle={event => {
+        // Closing forgets what was read, so reopening shows the task as it is now, never an earlier reading.
+        const opened = event.currentTarget.open
+        setOpen(opened)
+        if (!opened) { setContext(null); setFailure(null) }
+      }}>
         <summary className="quiet-button" aria-label={`Evidence for to-do ${short}`}>Evidence <Chevron /></summary>
         <dl className="request-facts">
           <div><dt>Request text revision</dt><dd><code>{item.revisionId}</code></dd></div>

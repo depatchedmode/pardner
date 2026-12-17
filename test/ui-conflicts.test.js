@@ -376,7 +376,7 @@ for (const engine of [chromium, webkit]) {
         const remaining = await requestIds()
         assert.equal(remaining[0], secondId)
 
-        // Keyboard only: from the list heading, Tab to the first entry, open its evidence, and mark it done.
+        // Keyboard only: from the My to-dos toggle, Tab to the first entry, open its evidence, and mark it done.
         const tab = () => reviewer.keyboard.press(engine === webkit ? 'Alt+Tab' : 'Tab')
         const focused = locator => locator.evaluate(element => element === document.activeElement)
         const tabTo = async (locator, what) => {
@@ -386,9 +386,8 @@ for (const engine of [chromium, webkit]) {
         const heading = inbox.getByRole('heading', { name: /^My to-dos/ })
         const entryFor = id => inbox.locator(`li[data-request-id="${id}"]`)
         const taskButtonOf = id => entryFor(id).locator('button.request-task')
-        await heading.focus()
-        await tab()
-        assert.ok(await focused(taskButtonOf(secondId)), 'Tab from the heading reaches the first entry')
+        await reviewer.getByRole('button', { name: 'My to-dos' }).focus()
+        await tabTo(taskButtonOf(secondId), 'The first entry')
         const first = entryFor(secondId)
         const summary = first.locator('summary')
         await tabTo(summary, 'The first entry’s evidence')
@@ -406,20 +405,67 @@ for (const engine of [chromium, webkit]) {
         assert.equal(await taskLevel.getByRole('link', { name: 'example/release#42' }).getAttribute('href'), 'https://github.com/example/release/issues/42')
         assert.equal(await evidence.getByRole('button', { name: 'Open full task', exact: true }).count(), 1)
         if (process.env.PARDNER_TODO_SCREENSHOTS) await reviewer.screenshot({ path: `${process.env.PARDNER_TODO_SCREENSHOTS}/evidence-${engine.name()}.png` })
+
+        // Closed and reopened while the task is read again, the evidence shows no earlier reading of it.
+        assert.ok(await focused(summary))
+        await reviewer.keyboard.press('Enter')
+        await eventually(async () => !await evidence.evaluate(details => details.open))
+        await alice.operate('task.link-issue', { taskId, repository: 'example/release', number: 43 })
+        await eventually(async () => (await bob.task(taskId)).issues.length === 2 && await settled())
+        let release
+        const held = new Promise(resolve => { release = resolve })
+        const contextRead = url => url.pathname.endsWith('/context')
+        await reviewer.route(contextRead, async route => { await held; await route.continue() })
+        await reviewer.keyboard.press('Enter')
+        await taskLevel.getByRole('status').getByText('Reading the task…').waitFor()
+        assert.equal(await taskLevel.getByText(commit.hash).count(), 0)
+        release()
+        await taskLevel.getByRole('link', { name: 'example/release#43' }).waitFor()
+        await reviewer.unroute(contextRead)
+
+        // A Mark done that fails keeps the entry and puts focus on the notice's Retry; the retry lands on the next entry.
+        await reviewer.unroute('**/automerge/operations')
+        let refused = 0
+        await reviewer.route('**/automerge/operations', async route => {
+          if (route.request().postDataJSON().type === 'todo.complete' && refused++ === 0) return route.abort('failed')
+          await route.continue()
+        })
         await tabTo(first.getByRole('button', { name: /^Mark to-do .* done$/ }), 'Mark done')
+        await reviewer.keyboard.press('Enter')
+        const markDoneRetry = reviewer.getByRole('alert').getByRole('button', { name: 'Retry saved request' })
+        await markDoneRetry.waitFor()
+        await eventually(() => focused(markDoneRetry))
+        assert.equal(await first.count(), 1)
         await reviewer.keyboard.press('Enter')
         await first.waitFor({ state: 'detached' })
         await eventually(() => focused(taskButtonOf(remaining[1])))
+        assert.equal(refused, 2)
+
+        // Open full task by keyboard. While the panel is open that entry and the one after it close, so closing the panel
+        // lands on the next entry still listed.
+        const [opened, following, ...others] = remaining.slice(1)
+        const openedEvidence = entryFor(opened).locator('details')
+        await tabTo(entryFor(opened).locator('summary'), 'The next entry’s evidence')
+        await reviewer.keyboard.press('Enter')
+        await eventually(() => openedEvidence.evaluate(details => details.open))
+        await tabTo(openedEvidence.getByRole('button', { name: 'Open full task', exact: true }), 'Open full task')
+        await reviewer.keyboard.press('Enter')
+        await panel.waitFor()
+        for (const id of [opened, following]) await bob.operate('todo.complete', { commentId: id })
+        await eventually(async () => (await requestIds()).join() === others.join())
+        await reviewer.keyboard.press('Escape')
+        await panel.waitFor({ state: 'hidden' })
+        await eventually(() => focused(taskButtonOf(others[0])))
 
         // The last entry gives way to the one before it, and the only one left to the list heading.
-        const last = remaining.at(-1)
+        const last = others.at(-1)
         await tabTo(entryFor(last).getByRole('button', { name: /^Mark to-do .* done$/ }), 'The last entry’s Mark done')
         await reviewer.keyboard.press('Enter')
         await entryFor(last).waitFor({ state: 'detached' })
-        await eventually(() => focused(taskButtonOf(remaining.at(-2))))
-        for (const id of remaining.slice(1, -2)) await bob.operate('todo.complete', { commentId: id })
-        await eventually(async () => (await requestIds()).join() === remaining.at(-2))
-        await tabTo(entryFor(remaining.at(-2)).getByRole('button', { name: /^Mark to-do .* done$/ }), 'The only entry’s Mark done')
+        await eventually(() => focused(taskButtonOf(others.at(-2))))
+        for (const id of others.slice(0, -2)) await bob.operate('todo.complete', { commentId: id })
+        await eventually(async () => (await requestIds()).join() === others.at(-2))
+        await tabTo(entryFor(others.at(-2)).getByRole('button', { name: /^Mark to-do .* done$/ }), 'The only entry’s Mark done')
         await reviewer.keyboard.press('Enter')
         await inbox.getByRole('status').getByText('No open to-dos match these filters.').waitFor()
         await eventually(() => focused(heading))

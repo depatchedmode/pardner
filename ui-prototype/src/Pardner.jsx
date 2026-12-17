@@ -459,6 +459,8 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const [confirmedOperation, setConfirmedOperation] = useState(null)
   const [pending, setPending] = useState(() => client.pending())
   const retryFocus = useRef(null)
+  // Where the last Mark done in My to-dos was pressed, so a Retry from the page notice lands back in the list.
+  const markedRequest = useRef(null)
   const inflight = useRef(false)
   const docUpdates = useRef(0)
   const statusUpdates = useRef(0)
@@ -651,7 +653,14 @@ export function Workspace({ config, reloadConfiguration, session }) {
     const { button, panel, record, todo, request } = retryFocus.current
     const frame = requestAnimationFrame(() => {
       retryFocus.current = null
-      if (button.isConnected || !document.activeElement?.matches('body, .side-panel')) return
+      const lost = document.activeElement?.matches('body, .side-panel')
+      // A request entry's Mark done that failed stays listed: its notice's Retry takes focus, else the button itself.
+      // WebKit may keep focus on the button through a short disable, so focus still there counts as unmoved.
+      if (button.isConnected) {
+        if (request && (lost || document.activeElement === button)) (document.querySelector('.error[role="alert"] .actions button') ?? button).focus()
+        return
+      }
+      if (!lost) return
       const heading = panel?.isConnected && panel.querySelector('h2')
       const status = record?.isConnected && record.querySelector(':scope > .goal-heading select, :scope > .vein-meta select')
       const recordControl = status && !status.disabled ? status
@@ -907,18 +916,19 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const todoNotice = errorSlot === 'todo.complete' ? { id: errorOrigin.todoId, content: errorNotice }
     : pendingTodoId && !error && !busy ? { id: pendingTodoId, content: pendingNotice } : null
   // When the pressed button goes away, focus moves to what replaces it rather than to <body>.
-  function refocusAfter(button) {
+  function refocusAfter(button, request = button.closest('li[data-request-id]') && entryPlace(button)) {
     if (document.activeElement === button) retryFocus.current = {
       button,
       panel: button.closest('.side-panel'),
       record: button.closest('[data-goal-id], [data-vein-id]'),
       todo: button.closest('.task-todo-row'),
-      request: button.closest('li[data-request-id]') && entryPlace(button),
+      request,
     }
   }
   function retrySavedRequest(event) {
     if (inflight.current) return
-    refocusAfter(event.currentTarget)
+    const marked = markedRequest.current
+    refocusAfter(event.currentTarget, pending?.type === 'todo.complete' && marked?.[0] === pending.payload.commentId ? marked : null)
     void submit(null, null, { replay: pending })
   }
   // Only the person discards a refused request; nothing is sent, and every draft stays as typed.
@@ -1054,6 +1064,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
                   setCreating(false)
                 })}
                 onMarkDone={event => {
+                  markedRequest.current = entryPlace(event.currentTarget)
                   refocusAfter(event.currentTarget)
                   void submit('todo.complete', { commentId: item.id })
                 }} />)}
