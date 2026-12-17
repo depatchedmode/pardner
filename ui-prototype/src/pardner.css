@@ -360,7 +360,7 @@ nav label {
   gap: 0.5em;
   margin: 0 0 12px;
 }
-.requests ol {
+.requests > ol {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -1253,6 +1253,12 @@ code, pre {
     display: flex;
     flex-direction: column;
     padding-block-end: 0;
+  }
+  /* The board scrolls in its columns; the request list that replaces it scrolls on its own. */
+  .board-panel > .requests {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
   }
   .board-panel:not([hidden]) {
     display: flex;

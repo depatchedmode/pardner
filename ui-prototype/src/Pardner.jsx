@@ -1047,7 +1047,8 @@ export function Workspace({ config, reloadConfiguration, session }) {
                   <span>Asked by <bdi>{actorName(actors, request.actorId)}</bdi></span>
                   <span>For <bdi>{actorName(actors, request.todo.assignee)}</bdi></span>
                 </p>
-                <button type="button" className="request-task" onClick={event => {
+                <button type="button" className="request-task"
+                  aria-label={`${request.title ?? request.taskId}${request.taskState === 'ended' ? ', Ended' : ''} · To-do ${requestShortId(request.id)}`} onClick={event => {
                   const opener = event.currentTarget
                   openPanel(opener, () => {
                     setSelected(request.taskId)

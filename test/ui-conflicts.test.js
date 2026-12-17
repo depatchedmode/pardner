@@ -338,6 +338,22 @@ for (const engine of [chromium, webkit]) {
         assert.equal(open.length, 2)
         assert.equal(open[0], secondId)
         assert.ok(!open.includes(firstId))
+
+        // Two entries on one task are told apart by name, and on a desktop viewport the list scrolls on its own (the
+        // board it replaces scrolls in its columns), so the last request stays reachable.
+        const taskButtons = await inbox.getByRole('button', { name: /^Verify the release evidence, Ended · To-do / }).evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')))
+        assert.equal(new Set(taskButtons).size, taskButtons.length)
+        for (let index = 0; index < 8; index++) await alice.operate('todo.add', { taskId, to: bob.actorId, text: `Follow-up ${index}` })
+        await reviewer.setViewportSize({ width: 1280, height: 720 })
+        await eventually(async () => await entries.count() === open.length + 8)
+        const bottom = async () => { const box = await entries.last().boundingBox(); return box.y + box.height }
+        assert.ok(await bottom() > 720, 'the last request starts below the viewport')
+        const area = await inbox.boundingBox()
+        await reviewer.mouse.move(area.x + area.width / 2, area.y + 40)
+        await eventually(async () => {
+          await reviewer.mouse.wheel(0, 600)
+          return await bottom() <= 720
+        })
       })
   })
 }
