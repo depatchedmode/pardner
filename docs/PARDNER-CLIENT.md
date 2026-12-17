@@ -46,7 +46,14 @@ supervisor can still run the service in the foreground:
 node bin/pardner.js client serve --harness openai-codex --name Alpha --managed-by T3
 ```
 
-Supported harness IDs are `openai-codex`, `anthropic-claude-code` and `cursor`.
+`--harness` names the product the agent runs in, such as `openai-codex`,
+`anthropic-claude-code` or `cursor`. Any harness ID of lowercase letters, digits
+and single hyphens works if it starts with a letter and has at most 32 characters,
+for example `devin`. Other IDs are refused. The person and the harness ID make the
+agent's Actor ID, so a person has one agent per harness ID. The harness ID is only
+a label. It does not choose a provider, and it gives the agent no access that
+another harness's agent lacks. Default agent names use Codex, Claude and Cursor for
+the three harnesses above, and any other harness ID as written.
 Supply `--model` when the agent knows its active model. T3 is management metadata,
 not an execution harness.
 
@@ -64,7 +71,7 @@ a project with. Start a project or join one. The setup agent becomes
 an Actor with the first project. Registration alone does not show it as active.
 
 An agent is named after its owner and harness, such as “Maya’s Codex”, “Maya’s
-Claude” or “Maya’s Cursor”, unless `--name` gives it another name. The name is
+Claude”, “Maya’s Cursor” or “Maya’s devin”, unless `--name` gives it another name. The name is
 fixed when the agent first joins a project. Identities can't be renamed, so an
 agent name never has to follow its owner's; if renaming is added, agent names
 will keep the name they joined with. Each person has one agent per harness in a
@@ -90,7 +97,8 @@ error. Pardner never creates a replacement key for an existing directory.
 **Start a project.** The client signs a `project.genesis` record that names you
 as owner and certifies this machine. The project ID is derived from that record,
 so the ID alone verifies it. A retried create reuses the saved genesis and gets
-the same ID.
+the same ID. An invitation pasted into **Project name** is not used as a name;
+the form says to join with it instead.
 
 **Records in the project.** The project document holds signed membership records
 in a map keyed by record ID. Each project directory also has a grow-only record
@@ -532,6 +540,83 @@ browser shows **You were removed from “…”**, **This computer was removed f
 and the export command. It never shows the signed-out screen for a removal, and it
 offers no Retry: removal is permanent for that machine and person.
 
+**When the hub reports a removal this computer declines (#317).** The hub can
+report this machine removed with records that this computer's record store
+refuses. For example, the removal may be signed by an admin this
+computer already holds as removed, which the arrival rule refuses
+([trust design](PARDNER-TRUST-DESIGN.md), "Stale signers"). This computer then
+stays a member by its own records; the hub's word is not proof. `pardner status`
+shows `removalDeclined` with when the disagreement began (`since`), how many
+times the hub has offered such records (`offers`), why this computer's store
+refused them (`reason`) and when it asks the hub again (`nextCheckAt`). This is
+separate from a removal (`hubRefusal` with code `REVOKED` and proof
+`verified`), from an unreachable hub (`syncError`) and from a local storage
+failure (`storageError`).
+
+In this state you can keep working on this computer. Operations are
+acknowledged once they are saved here, the board reopens after a restart, and
+export keeps this copy's work. You cannot sync: the hub serves this machine
+nothing, so other members don't see your changes and `syncPending` stays true.
+Nothing on this computer can make the hub serve it. Ask the project's owner or an
+admin why the hub holds the removal; if it stands, join again from a fresh client
+directory, as after any removal.
+
+While the disagreement lasts, this computer asks the hub again only over its sync
+socket: after one second, then two, four and so on, at most once every 64
+seconds. The persistence acknowledgement and other signed requests to the hub
+wait. It asks at once when its own membership records change, and resumes normal
+sync as soon as the hub serves it again. If the hub later offers records this
+computer accepts, it treats the machine as removed at once.
+
+**When the hub sends more membership records than this version accepts
+(#316).** Each time this computer connects, the hub sends the project's
+membership records with its welcome, or with a removal notice. This computer
+checks at most 4,000 records and 16 MiB of them in one session. Larger proofs
+are refused before any record is checked or saved.
+
+Taking a welcome holds up this computer's local service. On the sync socket,
+checking the records, saving them and checking the saved set run as one
+uninterrupted step. An operation that arrives meanwhile waits until the step
+ends, then is saved and acknowledged as usual, late by whatever remained of the
+step. A welcome over the HTTP session that the persistence acknowledgement
+uses is checked but not saved, so it holds the service for the first check
+alone. While it runs, the service remembers which records it has already
+checked, so the step checks the signatures of new records only, and it
+evaluates the membership once. The first check after the service starts reads
+every saved record again, at about what a joining computer pays.
+
+Measured with `scripts/measure-membership-proofs.js` on one test machine, two
+runs each, for a history mixing people, devices, agents and removals and for
+one where each machine was paired from the one before: at 4,000 records the
+socket step took 314 to 466 ms for a member lacking one record and 997 to
+1,716 ms for a joining computer. In one run on the same machine without
+remembering checked records and evaluating once, it took 1,694 to 2,278 ms and
+2,383 to 3,649 ms. At 5,000 records a joining computer took 1,378 to 3,380 ms;
+one of four runs passed the 2.5 s within which Pardner aims to acknowledge a
+local operation. At 16 MiB, 278 records each as large as a record may be took
+329 to 383 ms for a member lacking one record and 730 to 817 ms for a joining
+computer. 16 MiB holds 9,586 pairings of 1,750 bytes, the size measured above,
+so for such a history the record count is reached first.
+
+`pardner status` shows `proofTooLarge` with when it began (`since`), which
+limit was passed (`exceeds`, `records` or `bytes`), the limits (`limits`) and
+when this computer asks the hub again (`nextCheckAt`). This is not a removal,
+an unreachable hub or a storage failure. You can keep working on this computer:
+operations are acknowledged once saved here, the board reopens after a restart,
+and export keeps this copy's work. It does not sync, and `syncPending` stays
+true. As for a declined removal, only the sync socket asks the hub again, after
+one second, then two, four and so on, at most once every 64 seconds; the
+persistence acknowledgement and other signed requests wait. A welcome within
+the limits clears `proofTooLarge` and sync resumes. A computer joining such a
+project stops with `PROOF_TOO_LARGE`.
+
+A project's records only grow: every admission, pairing, profile, agent name
+and removal stays. When a legitimate history passes 4,000 records, this
+version of Pardner cannot join or sync that project, and nothing on this
+computer or the hub can shrink the history. Keep each copy's work with export.
+A later version could raise the limit by sending only the records a computer
+lacks or by checking them without blocking local work.
+
 A paired machine has its own machine DID and acts for the existing person DID.
 If the first machine is lost or removed, other paired machines keep that
 person's project membership and Actors. Outside Pardner, whoever has the first
@@ -657,8 +742,29 @@ replica admission. Coordination commands use it with `pardner --token-file FILE
 task create …` (or `mentions pending`, `show`, …): the token stays out of
 arguments, `--server` defaults to the file's `apiBase`, and the agent is the
 author without `--actor`. A file holding only the token works with an explicit
-`--server PROJECT_API_BASE`. The [API contract](PARDNER-ONBOARDING-CONTRACT.md#browserserver-contract)
+`--server PROJECT_API_BASE`. If the client is not running at that URL, the
+command says so and to open it with `pardner up`; if the client refuses the
+grant, it says to ask for a new one with `client agent-grant`. The [API contract](PARDNER-ONBOARDING-CONTRACT.md#browserserver-contract)
 documents operation, session, report and end routes.
+
+The same file reports the agent's presence:
+
+```sh
+pardner presence start --model claude-opus-5-5 --managed-by T3 --token-file agent.json
+pardner presence report SESSION --seq 1 --state active --task TASK --token-file agent.json
+pardner presence report SESSION --seq 2 --state idle --token-file agent.json
+pardner presence end SESSION --token-file agent.json
+```
+
+`start` returns a `sessionId` and `ttlMs`; the agent shows as idle. Each report
+needs a higher `--seq` and renews the session for another `ttlMs` (45 seconds);
+`--task` takes comma-separated focus task IDs. A session that is not renewed in
+time lapses, the agent shows as offline, and reporting on it fails with
+`SESSION_EXPIRED` until `start` opens a new one. The session routes sit beside
+the credential's `apiBase`, not under it: for `apiBase`
+`…/pardner/client/v1/projects/ID/api` they are `…/pardner/client/v1/projects/ID/sessions`.
+A presence session shows only what the agent reports; it grants nothing the
+credential does not already allow.
 
 Hover over a board avatar to preview its name, kind and presence. Selecting a
 board avatar opens **People**, where each member’s expanded row links to their
@@ -668,6 +774,15 @@ current activity; offline means no live session observed. Focus markers come
 from explicit reports. Profiles show Git details, the human relationship,
 devices, harness and reported per-session models. A saved edit synchronizes;
 unsaved typing stays local to its draft.
+
+New task, task edit, comment, handoff and to-do drafts stay in this browser tab,
+per project and task, until they are sent or discarded. They survive closing the
+panel, opening another task, switching projects and reloading, and a form that
+reopens on one says **Restored your unsaved draft**. Escape in a field that holds
+text keeps the panel open and says so. If the tab's storage refuses a draft, for
+example because it is full, a warning says the latest draft couldn't be kept on
+this device: it stays while the page is open, but a reload or project switch
+loses it.
 
 Pardner supplies the coordination surface. Starting, choosing or waking an AI
 agent remains the responsibility of its external app or harness.

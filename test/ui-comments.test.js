@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { newRevisionIds, isNewComment } from '../ui-prototype/src/comments.js'
+import { newRevisionIds, isNewComment, newReceipts } from '../ui-prototype/src/comments.js'
 
 const single = (extra = {}) => ({
   actorId: 'alice', editedBy: 'alice', revisionIds: ['r1'], unreadRevisionIds: ['r1'], conflicts: [], ...extra,
@@ -46,4 +46,21 @@ test('a revision missing from conflicts falls back to editedBy', () => {
 test('no Actor or missing fields yields nothing', () => {
   assert.deepEqual(newRevisionIds(single({ actorId: 'bob', editedBy: 'bob' }), null), [])
   assert.deepEqual(newRevisionIds({ actorId: 'bob' }, 'alice'), [])
+})
+test('Mark all read names only new revisions by others, each once', () => {
+  const comments = [
+    single({ id: 'mine' }),
+    single({ id: 'read', actorId: 'bob', editedBy: 'bob', unreadRevisionIds: [] }),
+    single({ id: 'theirs', actorId: 'bob', editedBy: 'bob' }),
+    single({
+      id: 'competing', actorId: 'bob', revisionIds: ['r1', 'r2', 'r3'], unreadRevisionIds: ['r1', 'r2', 'r3'],
+      conflicts: [{ operationId: 'r1', actorId: 'bob' }, { operationId: 'r2', actorId: 'carol' }, { operationId: 'r3', actorId: 'alice' }],
+    }),
+  ]
+  assert.deepEqual(newReceipts(comments, 'alice'), [
+    { commentId: 'theirs', revisionId: 'r1' },
+    { commentId: 'competing', revisionId: 'r1' },
+    { commentId: 'competing', revisionId: 'r2' },
+  ])
+  assert.deepEqual(newReceipts(comments, null), [])
 })

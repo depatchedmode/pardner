@@ -1128,3 +1128,173 @@ Re-reviewed `Arrive`, `UpgradeArrive`, `StopBegin`, `IdleConnectionEnds`,
 `ReplicaAckCommit` and `StoreCloseComplete`. The model excludes authentication,
 so a refused request is one more early response, which `Respond` already covers.
 No anchor, guard, effect, atomicity note, invariant, witness or mutation changed.
+
+## Shared record field path mapping review (#294)
+
+The mapping records source revision `0954f3b0c144e40d96c0c537cea3bf336be3927c`
+over `main` (`318729f0`), combining the shared field path change in
+`lib/workspace.js` with the restored-hub identity check from #380 in
+`lib/workspace-runtime.js`.
+
+- `lib/workspace.js`: `snapshot()` lists task, vein and goal IDs through the
+  record table (`recordIdsOf`) and keys `COLLECTIONS` by kind. That is read-side
+  projection under the existing service lifecycle; it admits no request and
+  touches no persistence barrier, acknowledgement or shutdown step.
+- `lib/workspace-runtime.js` (#380): `openHubState()` compares the record store
+  file's inode and creation time at hub startup, before requests are admitted;
+  it leaves all mapped runtime actions and shutdown draining unchanged.
+
+Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
+`BackgroundEnqueue`, `Respond`, `StoreCloseBegin`, `StoreCloseComplete`,
+`ReplicaReceive` and `ReplicaAckCommit`: no guard, effect, atomicity note,
+anchor, invariant, witness or mutation text changed.
+
+## Declined removal proof mapping review (#317)
+
+The mapping records source revision `11c0f9b87502c46fba58a62843e51fdb7d6388c7`.
+Only `lib/workspace-runtime.js` changed among the mapped files, and only on the
+replica's hub-facing side:
+
+- `learnRemoval()` keeps a declined proof as `removalDeclined`, in memory, when
+  the record store refuses the records an authenticated hub offered. It admits
+  records exactly as before; `admitRecords()` now returns the store's result
+  instead of a count.
+- While `removalDeclined` is set, `scheduleSync()` and
+  `synchronizeAcknowledgement()` return before any request, as they already do
+  after a local removal, and the session's `send` refuses before the network.
+  The acknowledgement request is the unfair `ReplicaSendAck`, which may already
+  never happen; no acknowledgement is recorded without a verified receipt.
+- The sync socket's next dial waits for the recheck interval through the
+  adapter's `holdMs`. Native sync is the unfair `SyncDown`, which already
+  allows any delay. A welcome clears the state.
+- `status()` reports `removalDeclined`, which touches neither persistence nor
+  acknowledgement.
+
+Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `ReplicaReceive`,
+`ReplicaAckCommit`, `StoreCloseBegin` and `StoreCloseComplete`. Local
+operations still acknowledge after the persistence barrier, and shutdown
+draining is unchanged. No guard, effect, atomicity note, anchor, invariant,
+witness or mutation text changed.
+
+## Membership proof limits mapping review (#316)
+
+The mapping records source revision `0ca921298317aa924a412895c95530a5daae83e1`.
+Only `lib/workspace-runtime.js` changed among the mapped files, and only on the
+replica's hub-facing side:
+
+- `requestHub()` notes a `PROOF_TOO_LARGE` refusal from the signed session in
+  memory and rethrows every error unchanged, so `synchronizeAcknowledgement()`
+  records the same failure and no acknowledgement is recorded without a
+  verified receipt (`ReplicaSendAck`, `ReplicaReceive`, `ReplicaAckCommit`).
+- `recordHubRefusal()` notes the same refusal from the sync socket, and a
+  welcome clears it, beside `hubRefusal` and `removalDeclined`. The proof limit
+  itself runs in `lib/machine-handshake.js` and `lib/machine-session.js`, before
+  any record is evaluated or admitted; native sync remains the unfair
+  `SyncDown`.
+- `status()` reports `proofTooLarge`, which touches neither persistence nor
+  acknowledgement.
+
+Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
+`BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
+and `ReplicaAckCommit`. Local operations still acknowledge after the
+persistence barrier, and shutdown draining is unchanged. No guard, effect,
+atomicity note, anchor, invariant, witness or mutation text changed.
+
+## Hub hold mapping review (#316 follow-up)
+
+The mapping records source revision `dc8e0fffd61979f641eb3e5581a6148760dde94d`.
+`lib/workspace-runtime.js` and `automerge-sync-server.js` changed among the
+mapped files:
+
+- #317's declined-removal hold becomes the runtime's one hold, `hubHold`, set
+  by `holdHub()` for a declined removal and for a `PROOF_TOO_LARGE` refusal.
+  The latter is noted once per refusal, from the adapter's transport state or
+  from `requestHub()`, which still rethrows every error unchanged.
+- While `hubHold` is set, `scheduleSync()` and `synchronizeAcknowledgement()`
+  return before any request and the session's `send` refuses before the
+  network, as they did for `removalDeclined`. The acknowledgement request is
+  the unfair `ReplicaSendAck`; no acknowledgement is recorded without a
+  verified receipt (`ReplicaReceive`, `ReplicaAckCommit`). The sync socket's
+  next dial waits through the adapter's `holdMs`, within the unfair `SyncDown`.
+- A welcome releases the hold and, when sync is pending, schedules the
+  acknowledgement loop again. The hold adds no timer: shutdown still clears
+  `syncTimer` and the adapter's retry timer (`StopBegin`, `StoreCloseBegin`,
+  `StoreCloseComplete`).
+- The hub's handshake refusal log names the limit for `PROOF_TOO_LARGE`. It is
+  a log line only: admission, `Handle` and `Respond` are unchanged.
+
+Re-reviewed `Arrive`, `UpgradeArrive`, `ReplicaEdit`, `SyncDown`,
+`ReplicaSendAck`, `StopBegin`, `IdleConnectionEnds`, `Handle`,
+`BackgroundEnqueue`, `Respond`, `ReclaimIdle`, `ListenerClosed`,
+`StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive` and
+`ReplicaAckCommit`. Local operations still acknowledge after the persistence
+barrier, and shutdown draining is unchanged. No guard, effect, atomicity note,
+anchor, invariant, witness or mutation text changed.
+
+## Scoped work read mapping review (#386)
+
+The mapping records source revision `6113ecc776462b73d608087b75bdd222c1d6cc97`
+over `main` (`6879f2c9`).
+
+- `automerge-sync-server.js`: `GET /automerge/work` is one more board read
+  behind the same first middleware (stopping refuses it with 503) and the same
+  Actor-route admission as `GET /automerge/doc`. Its handler is synchronous: it
+  reads the current board, writes nothing, awaits nothing and responds before
+  `stop()` can take another step. `BOARD_CHANGED` joins the 409 refusals.
+- `lib/workspace-runtime.js`: `readWork()` reads the in-memory board at its
+  current heads through `lib/work-read.js`. Issue links use the operation index
+  through `readOperationIndex()`, the path `pagedSnapshot()` and
+  `taskContext()` already take. It changes no board, joins no operation queue,
+  flushes nothing and acknowledges nothing.
+
+The model's requests are operations, sync acknowledgements and upgrades; a read
+is none of them. Re-reviewed `Arrive`, `UpgradeArrive`, `ReplicaEdit`,
+`SyncDown`, `ReplicaSendAck`, `StopBegin`, `IdleConnectionEnds`, `Handle`,
+`BackgroundEnqueue`, `Respond`, `ReclaimIdle`, `ListenerClosed`,
+`StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive` and
+`ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
+witness or mutation text changed.
+
+## Hub request stall limit mapping review
+
+The mapping records source revision `bf7724cb84c99565bce86eed68cc06ab62dc342d`
+over `main` (`7ee0e32f`). In `lib/workspace-runtime.js`, the hub session's
+`send` passes the stop signal alone to `fetchMachineResponse`; the 2 s total
+limit (`requestSignal`) is gone. A request to the hub is now abandoned only when
+nothing arrives for 10 s, and `close()` still aborts one in flight at once.
+
+Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
+`BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
+and `ReplicaAckCommit`. `ReplicaSendAck` is unfair, and its request may already
+arrive late or never; a longer wait for the reply adds no ordering. A stalled or
+aborted reply still only sets `acknowledgementError` (`ReplicaReceive`), and
+`acknowledgedHeads` still moves only through the requested snapshot
+(`ReplicaAckCommit`). The other actions' mapped code is unchanged. No anchor,
+guard, effect, atomicity note, invariant, witness or mutation text changed.
+
+## Scoped work read merged with the hub request stall limit
+
+The mapping records the merge of `main` (`2e191b07`, #417) into the scoped work
+read (#386). The merged `lib/workspace-runtime.js` and `automerge-sync-server.js`
+differ from `main` by exactly the #386 change lines reviewed above, and #417's
+`send` change is as reviewed in its own section. The two touch different
+functions. No anchor, guard, effect, atomicity note, invariant, witness or
+mutation text changed.
+
+## Declined removal proof merged with later main
+
+The mapping records the merge of `main` (`dea6e71f`: #417's stall limit and
+#386's scoped work read) into the declined removal proof (#317). The merged
+mapped files differ from `main` by exactly the #317 change lines reviewed
+above; in `send`, the `REMOVAL_DECLINED` guard now precedes #417's
+stop-signal-only request. No anchor, guard, effect, atomicity note, invariant,
+witness or mutation text changed.
+
+## Membership proof limits merged with later main
+
+The mapping records the merge of #317's branch, now carrying `main` at
+`dea6e71f`, into the membership proof limits (#316). The merged mapped files
+differ from that branch by exactly the #316 change lines reviewed above; in
+`send`, the `hubHold` guard precedes #417's stop-signal-only request. No
+anchor, guard, effect, atomicity note, invariant, witness or mutation text
+changed.

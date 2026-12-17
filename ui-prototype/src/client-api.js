@@ -1,6 +1,7 @@
 // Browser helpers for local client mode (docs/PARDNER-ONBOARDING-CONTRACT.md).
 // Authentication is an HttpOnly session cookie; nothing here stores a credential.
 
+import { harnessProduct } from '../../shared/harness.js'
 import { hubNotice, syncStatusText } from './sync-status.js'
 
 export { hubNotice }
@@ -133,9 +134,8 @@ export function projectConfiguration(project) {
   }
 }
 
-const HARNESSES = { 'anthropic-claude-code': 'Claude Code', 'openai-codex': 'Codex', cursor: 'Cursor' }
 const MANAGERS = { t3: 'T3' }
-export const harnessLabel = harnessId => harnessId ? HARNESSES[harnessId] ?? harnessId : null
+export const harnessLabel = harnessId => harnessId ? harnessProduct(harnessId) : null
 export const managerLabel = managedBy => managedBy ? MANAGERS[String(managedBy).toLowerCase()] ?? managedBy : null
 
 export function syncLabel(status) {

@@ -1,7 +1,7 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, request } from 'node:http'
-import { mkdtemp, writeFile, readFile, rm, mkdir } from 'node:fs/promises'
+import { mkdtemp, realpath, writeFile, readFile, rm, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -68,6 +68,37 @@ it('reports an unavailable local service for reads and writes without opening st
     }
     const write = await cli(directory, ['comment', 'task-one', 'unsent', '--actor', 'builder', '--operation-id', 'unsent-001', '--server', server])
     assert.deepEqual(write.result.error.details, { operationId: 'unsent-001' })
+  })
+})
+async function clientGrant(directory, url) {
+  const grantFile = join(directory, 'agent-grant.json')
+  const apiBase = `${url}/pardner/client/v1/projects/project-one/api`
+  await writeFile(grantFile, JSON.stringify({ token: 'agent-token', actorId: 'agent-one', apiBase }))
+  return { grantFile, apiBase }
+}
+it('tells a desktop client grant holder to open the client when it is not running', async () => {
+  await fixture(async (directory, server, listener) => {
+    await new Promise(resolve => listener.close(resolve))
+    const { grantFile, apiBase } = await clientGrant(directory, server)
+    for (const args of [['tasks'], ['comment', 'task-one', 'unsent', '--operation-id', 'unsent-001']]) {
+      const output = await cli(directory, [...args, '--token-file', grantFile])
+      assert.equal(output.result.error.code, 'LOCAL_SERVICE_UNAVAILABLE', JSON.stringify(output.result.error))
+      const { message } = output.result.error
+      assert.ok(message.includes(`The Pardner desktop client is not running at ${apiBase}`), message)
+      assert.match(message, /pardner up/)
+      assert.doesNotMatch(message, /pardner serve|connection\.json|--data/)
+    }
+  })
+})
+it('tells a desktop client grant holder to ask for a new grant when the client refuses it', async () => {
+  await fixture(async (directory, server) => {
+    const { grantFile, apiBase } = await clientGrant(directory, server)
+    const output = await cli(directory, ['tasks', '--token-file', grantFile])
+    assert.equal(output.result.error.code, 'AUTH_REQUIRED', JSON.stringify(output.result.error))
+    const { message } = output.result.error
+    assert.ok(message.includes(`The Pardner desktop client at ${apiBase} refused the grant in ${grantFile}`), message)
+    assert.ok(message.includes(`pardner client agent-grant --project project-one --output-file ${grantFile}`), message)
+    assert.doesNotMatch(message, /pardner serve|PARDNER_DATA_DIR|--data/)
   })
 })
 it('returns the operation ID when a write reply is lost, and a retry with it applies the write once', async () => {
@@ -146,7 +177,7 @@ async function run(args, { cwd, env } = {}) {
 }
 
 it('names a missing connection.json before an unauthenticated request', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'pardner-no-connection-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pardner-no-connection-')))
   const requests = []
   const server = createServer((req, res) => {
     requests.push(req.url)

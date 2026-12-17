@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const names = text => text.trim().split(/\s+/)
 const groups = [
-  { name: 'open-benchmark', scripts: [], files: ['scripts/bench-open.js', 'scripts/bench-activity.js'] },
+  { name: 'open-benchmark', scripts: [], files: ['scripts/bench-open.js', 'scripts/bench-activity.js', 'scripts/bench-work.js'] },
+  { name: 'proof-benchmark', scripts: [], files: ['scripts/measure-membership-proofs.js'] },
   {
     name: 'trust-library', scripts: ['test:runtime'],
     files: names('shared/identity.js lib/machine-key.js lib/membership.js support/trust-records.js test/machine-key.test.js test/membership.test.js test/membership-rules.test.js'),
@@ -61,11 +62,11 @@ const groups = [
   },
   {
     name: 'domain', scripts: ['test:runtime', 'test:qualification', 'test:cli'],
-    files: names('lib/workspace.js lib/workspace-commands.js lib/workspace-schema.js lib/workspace-values.js lib/operation-identity.js shared/domain-vocab.js support/plain-value-assertions.js support/workspace-test.js'),
+    files: names('lib/workspace.js lib/workspace-commands.js lib/workspace-schema.js lib/workspace-values.js lib/operation-identity.js lib/work-read.js shared/domain-vocab.js support/plain-value-assertions.js support/workspace-test.js support/work-oracle.js'),
   },
   {
     name: 'cli', scripts: ['test:cli'],
-    files: names('bin/pardner.js lib/cli.js lib/cli-trace.js lib/agent-trace.js lib/github-remote.js lib/local-connection.js support/cli-resources.js'),
+    files: names('bin/pardner.js lib/cli.js lib/cli-errors.js lib/cli-trace.js lib/agent-trace.js lib/github-remote.js lib/local-connection.js support/cli-resources.js'),
   },
   {
     name: 'loopback', scripts: ['test:runtime'], files: ['lib/loopback.js'],
@@ -111,7 +112,7 @@ const groups = [
   {
     name: 'client-onboarding', scripts: ['test:qualification', 'test:runtime', 'test:cli', 'test:ui'],
     qualification: 'Private client persistence, authenticated admission and resumable project enrollment',
-    files: names(`lib/client-identity.js lib/client-registry.js lib/client-runtime.js lib/client-runtime-child.js
+    files: names(`shared/harness.js lib/client-identity.js lib/client-registry.js lib/client-runtime.js lib/client-runtime-child.js
       lib/client-auth.js lib/client-invites.js lib/client-people.js lib/client-projects.js lib/client-proxy.js lib/client-service.js lib/client-cli.js`),
     focused: [{ command: 'node --test test/client-registry.test.js test/client-onboarding.test.js test/client-cli.test.js test/client-recovery.test.js test/client-shutdown.test.js test/client-control.test.js test/onboarding-flow.test.js test/client-local-admission.test.js test/trust-people.test.js',
       note: 'Real client enrollment, authority boundaries, CLI privacy, cold restoration, revocation, offline restart, project isolation, the People view, leaving and the removed state' }],
@@ -139,6 +140,11 @@ const groups = [
   // Browser fixtures: the local client with one or more people's replicas behind the workspace UI.
   { name: 'ui-fixtures', scripts: ['test:ui'], files: names('support/client-workspace.js test/event-copy.test.js') },
   { name: 'control-runtime', scripts: ['test:control-runtime'], files: names('scripts/control-runtime.py test/control_runtime_test.py') },
+  // Pins what the pinned Automerge does with a change writing the key __proto__ (#229).
+  {
+    name: 'automerge-proto-key', scripts: ['test:runtime'], files: names('support/proto-key-process.js test/automerge-proto-key.test.js'),
+    focused: [{ command: 'node --test test/automerge-proto-key.test.js', note: 'A change writing __proto__ into a board map: the PanicError, its neighbours, and a replica receiving it over sync' }],
+  },
   {
     name: 'lifecycle-model', scripts: ['test:runtime'],
     files: names('formal/lifecycle/checker.js formal/lifecycle/model.js formal/lifecycle/check.js formal/lifecycle/mutations.js formal/lifecycle/mapping.json'),
