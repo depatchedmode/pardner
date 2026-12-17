@@ -57,8 +57,8 @@ export function createConnection(config, { storage = localStorage, drafts = sess
     savePreferences: value => write(storage, 'preferences', value),
     pending: () => read(drafts, 'pending'),
     savePending: value => write(drafts, 'pending', value),
-    draft: taskId => read(drafts, `draft:${taskId}`),
-    saveDraft: (taskId, value) => write(drafts, `draft:${taskId}`, value),
+    draft: name => read(drafts, `draft:${name}`),
+    saveDraft: (name, value) => write(drafts, `draft:${name}`, value),
     async request(path, body) {
       let response
       try {

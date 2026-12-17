@@ -20,6 +20,9 @@ For a project opened through the local client (`pardner up`), the local
 operator writes a private agent credential with `pardner client agent-grant
 --project ID --output-file FILE`. Pass `--token-file FILE` instead of `--data`
 and `--actor`: the CLI then calls the file's `apiBase` and acts as its Actor.
+With the same file, `pardner presence start|report|end` shows the agent as
+active, idle or offline; renew within the returned `ttlMs`
+([details](../../docs/PARDNER-CLIENT.md#actors-and-presence)).
 
 `--server` and `--token` are explicit connection overrides. Avoid copying tokens
 into instructions or shared documents. `--model` and `--session` add optional
@@ -37,6 +40,9 @@ pardner activity --task TASK_ID --json
 
 `show` includes complete descriptions, comments, history, revisions, conflicts,
 evidence, unread state, and sync status. Reads do not mark comments seen.
+`tasks --assignee` and `todos` return 100 matches a page: while `page.complete`
+is false, pass `page.cursor` to `--cursor`, or use `--all`. `BOARD_CHANGED`
+means the board changed between pages; read again from the first page.
 
 Before editing a shared working tree, agree on file scope. Assignment and delivery
 claims do not lock files or reserve exclusive execution. Preserve others' dirty

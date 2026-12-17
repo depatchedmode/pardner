@@ -43,7 +43,14 @@ reply and may be running an older version of Pardner. Check the version on both
 computers before retrying. See [Invite and join](PARDNER-CLIENT.md#invite-and-join).
 
 The client also supports `show --project ID` and `export --project ID
---output-file FILE`. Use the [recovery guide](PARDNER-CLIENT-RECOVERY.md) for full
+--output-file FILE`.
+
+`--project` takes a project ID or a project's name, ignoring case; `pardner client
+list` shows both. A name several projects share fails with `AMBIGUOUS_PROJECT`, whose
+`details.candidates` lists each project's `id`, `name` and `role`; a name no project has
+fails with `NOT_FOUND`. In `client list`, `client show` and `client join`, each
+project's `actorId` is the person's own Actor and `agents` lists the agent Actors that
+person has enrolled on this computer (`id`, `handle`, `displayName`, `harnessId`). Use the [recovery guide](PARDNER-CLIENT-RECOVERY.md) for full
 cold backups, fresh-install restoration and authority replacement. A content
 export does not replace the private registry and replica backup.
 
@@ -120,11 +127,27 @@ file creates a separate workspace. When the file is present and nothing answers 
 its URL, the error is `LOCAL_SERVICE_UNAVAILABLE`: it names that URL, the
 directory, and `pardner serve --data` for that same directory. A service that
 answers and rejects the credential stays `AUTH_REQUIRED` and still names the
-directory. Client commands use `client-connection.json` the same way: a missing
+directory. When the URL is a desktop client's project API (the `apiBase` of a
+`client agent-grant` file), the same two codes name the client instead: a client
+that does not answer says it is not running at that URL and to open it with
+`pardner up`, and a refused grant says to ask for a new one with `pardner client
+agent-grant --project ID --output-file FILE`. Client commands use `client-connection.json` the same way: a missing
 file is `NO_CONNECTION`, a client that does not answer is `CLIENT_NOT_RUNNING`,
 and a process that answers but is not this client (it rejects the token, or it
 does not send both Pardner version headers) is `PORT_IN_USE`. `pardner up
 --http-port` then starts this client on the named port.
+
+A few operating-system and SQLite failures are reported in Pardner's terms, with
+the original text in `error.details.cause`. A `--data` path that is a file is
+`NOT_A_DIRECTORY`; a path below a valid data directory that runs through a file,
+such as a `--token-file` path, is also `NOT_A_DIRECTORY`, naming that path. A damaged database file, or a file that is not SQLite, is
+`STORAGE_DAMAGED`: the message names the data directory and says to restore it
+from a backup or start with a fresh one, and Pardner does not repair or replace
+the file. `pardner serve` on a port another process holds is `PORT_IN_USE`, with
+the port and `--http-port` / `--ws-port`; when the HTTP and WebSocket ports are the
+same port, the message says so and asks for different ports or `0`. Any other failure keeps its own code and
+message. `pardner up` refuses a directory that holds files Pardner did not write
+(`INCOMPATIBLE_SCHEMA`) and adds nothing to it.
 
 The standalone service is **not** the client. It keeps its own data, so its tasks do
 not appear in `pardner up`, and the client's projects do not appear here. It serves
@@ -133,7 +156,10 @@ keep, so no machine can ever be admitted to it. Use the
 [local client](PARDNER-CLIENT.md) for a project that people open or that other
 machines join.
 
-Register the first Actor explicitly, then register the other humans and agents:
+The first Actor authors its own registration, so its `--actor` is its own ID. Any
+other `--actor` on an empty workspace is refused with `UNKNOWN_ACTOR` and a message
+that names the `--actor` to use; nothing is registered. Then register the other
+humans and agents:
 
 ```sh
 pardner actors register alice --handle alice --kind human --actor alice
@@ -149,7 +175,15 @@ cannot register Actors, so an agent given only its credential file cannot create
 another identity.
 
 Actor IDs remain stable across replicas. Handles are accepted where an Actor is
-selected. Mutations require `--actor` or `PARDNER_ACTOR`; the selected identity must
+selected. An agent of the client, using `--token-file`, may also pass `--assignee`
+and `--to` an Actor's name as the client shows it, ignoring case. An exact ID or
+handle wins over a name. A name several Actors share fails with `AMBIGUOUS_ACTOR`,
+whose `details.candidates` lists each Actor's `id`, `handle`, `displayName` and
+`kind`, and nothing is written. A removed person's name, and their agents' names,
+match nothing: pass the ID or handle to name one of them. A name selects only whom a task or to-do is for or
+whose work is read: `--actor` and `--agent` take an ID or handle, and the author is
+always the credential's own Actor. `UNKNOWN_ACTOR` names `pardner actors list`,
+which shows each Actor's ID, handle and name. Mutations require `--actor` or `PARDNER_ACTOR`; the selected identity must
 also have its Actor credential. The CLI-created files satisfy this automatically for
 the service data directory; an Actor registered with `--output-file` uses that file
 with `--token-file`. Anyone who can read that directory can act as any of
@@ -191,7 +225,16 @@ How machines authenticate:
   the socket connects. A failed request for the hub's persistence
   acknowledgement is reported in `acknowledgementError` and clears on the next
   answered request. The replica requires signed membership records before
-  treating a refusal as removal.
+  treating a refusal as removal. When the hub reports this machine removed and
+  this machine's record store declines the offered records, the replica stays a
+  member and `pardner status` shows `removalDeclined` (`since`, `offers`,
+  `reason`, `nextCheckAt`); it is `null` otherwise. Meanwhile only the sync
+  socket asks the hub again, on an interval that doubles from one second to
+  at most 64 seconds ([client guide](PARDNER-CLIENT.md#removal-roles-leaving-and-re-admission)).
+  A welcome or removal proof past 4,000 records or 16 MiB is refused before
+  any record is checked, and `pardner status` shows `proofTooLarge` (`since`,
+  `exceeds`, `limits`, `nextCheckAt`); it is `null` otherwise. The hub is then
+  asked again on the same interval.
 - **Inside one machine.** The client's own loopback hop to its project runtime keeps
   its local token and ticket, as do browser cookies, the operator token and agent
   grants. None of them is accepted between machines.
@@ -248,6 +291,20 @@ acknowledging the mention leaves the to-do open. Open to-dos appear in `todos`
 even when the parent task has ended. Use `todos --assignee ACTOR` to look up
 someone else’s open to-dos. The request stays as written and findings can be
 added as ordinary comments in the same discussion.
+
+`tasks --assignee ACTOR` and `todos` read only that Actor's work. The local
+service finds the Actor's tasks or open to-dos without building the full board
+read and returns them with the same fields and in the same order. A page holds
+100 matches; `--limit N` sets 1 to 1000. While `page.complete` is false, pass
+`page.cursor` to `--cursor` with the same filters to read the next page. Every
+page of one read belongs to the board version of its first page. If the board
+changes between pages, the next page fails with `BOARD_CHANGED`, whose
+`details.boardVersion` is the current version; read again from the first page.
+`--all` returns every match in one response. `page.index` is `current` when
+issue links came from the operation index, and `fallback` when they were read
+from every operation because the index was missing, out of date or could not
+be used; the result is complete either way. It is `none` when the page needed
+no issue links. `tasks` without `--assignee` still reads the full board.
 
 `comment-delete COMMENT --revisions '["REVISION"]'` removes a comment from the
 conversation. Only its author can delete it, and an assigned to-do cannot be
@@ -312,8 +369,18 @@ needs the revisions it observed, so a link another replica added concurrently st
 
 A vein is a line of work toward a goal. Every vein pursues exactly one goal.
 `--goal` takes an existing goal ID, or the title of a new goal to create in the
-same operation. A mistyped generated goal ID is rejected rather than becoming a
-title.
+same operation. A value shaped like a goal ID (`goal-` followed by hex digits,
+ignoring surrounding whitespace) must name an existing goal; otherwise the
+command fails with `NOT_FOUND` and creates nothing. To give a goal such a title,
+use `goal create`. A title always creates a new goal. When an open goal already
+has that title, ignoring case, the command still creates the goal and adds a
+`GOAL_TITLE_EXISTS` entry to `warnings`, with the existing goal IDs in
+`details.goalIds`, and prints the warning on stderr. The warning tells how to move
+the new vein onto an existing goal with `vein show` and `vein update --goal`;
+running `vein create` again would add a second vein. The title check reads the
+board after the vein is saved. If that read fails, the vein and goal stand and
+the warning is `GOAL_TITLE_UNCHECKED`. To pursue an existing goal from the start,
+pass its ID.
 
 ```sh
 pardner vein create --title 'Edge caching' --goal 'p95 under 200ms' --actor alice
@@ -323,6 +390,7 @@ pardner vein add VEIN TASK --actor builder
 pardner tasks --vein VEIN --json
 pardner veins --goal GOAL --json
 pardner vein show VEIN --json
+pardner vein update VEIN --goal GOAL --revisions '{"goalId":["OBSERVED_REVISION"]}' --actor alice
 ```
 
 One task can contribute to several veins. Links are recorded individually, so

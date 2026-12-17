@@ -187,7 +187,8 @@ it('configuration and CLI status require explicit authority, and reconciliation 
     assert.ok(Number.isFinite(combined.deliveries[0].contextPersistedAt))
     inbox.revokeCleanupApproval()
     assert.equal((await runBridgeCommand('status', { config: path })).cleanupApproval, null)
-    await assert.rejects(runBridgeCommand('reconcile', { config: path }), { code: 'STORAGE_IN_USE' })
+    await assert.rejects(runBridgeCommand('reconcile', { config: path }),
+      { code: 'STORAGE_IN_USE', message: /running bridge or bridge command holds the inbox .*; stop it before bridge reconcile$/ })
     for (const modify of [
       c => { c.mappings[0].sessionOwner = 'desktop' },
       c => { c.mappings[0].enabled = undefined },

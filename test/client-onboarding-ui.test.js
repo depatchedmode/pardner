@@ -9,11 +9,12 @@ import { promisify } from 'node:util'
 import { chromium, webkit } from 'playwright'
 import { bootstrapPath, createClientApi, projectConfiguration, takeBootstrapGrant } from '../ui-prototype/src/client-api.js'
 import { createConnection } from '../ui-prototype/src/connection.js'
-import { collectPageErrors, sameComputerRoute, showTaskActions } from '../support/client-workspace.js'
+import { collectPageErrors, sameComputerRoute, showTaskActions, withClientWorkspace } from '../support/client-workspace.js'
 import { fakeTunnel } from '../support/fake-tunnel.js'
 import { joinApproved } from '../support/enrollment.js'
 import { buildOffer, encodeInvitation } from '../lib/enrollment.js'
 import { generateMachineKey } from '../lib/machine-key.js'
+import { invitationPrompt } from '../lib/onboarding-invitation.js'
 import { createPresenceReporter, focusByTask, presenceIndex, sortParticipants } from '../ui-prototype/src/presence.js'
 
 const run = promisify(execFile)
@@ -615,6 +616,57 @@ for (const engine of [chromium, webkit]) it(`explains recovery on a joined compu
     await route.getByText(/Connected through Tailcat/).waitFor({ timeout: 45000 })
   })
 
+// A hub restored from a backup taken after the invitation but before Bob's request no longer holds that request (#420).
+for (const engine of [chromium, webkit]) it(`keeps waiting when a restored hub lost the join request, and names the refusal when it can't be sent again in ${engine.name()}`,
+  { timeout: 120000 }, async t => {
+    const { startClient } = await import(serviceModule)
+    const alice = await person(t, startClient, 'Alice'), bob = await person(t, startClient, 'Bob')
+    await alice.call('/identity', { name: 'Alice', email: 'alice@example.test', operationId: 'identity' })
+    const { project } = await alice.call('/projects', { name: 'Restored board', operationId: 'create' })
+    const { invitation, invite } = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+    const backup = structuredClone(alice.client.registry.read().invites[invite.id])
+    const restore = () => alice.client.registry.update(state => { state.invites[invite.id] = structuredClone(backup) })
+    const browser = await engine.launch({ headless: true })
+    t.after(() => browser.close())
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
+    const errors = []
+    collectPageErrors(page, errors)
+    await page.goto(await bob.open())
+    await page.getByRole('button', { name: 'Continue as Bob' }).click()
+    await page.getByRole('button', { name: 'Join a project' }).click()
+    await page.getByLabel('Invitation').fill(invitation)
+    await page.getByRole('button', { name: 'Join project' }).click()
+    const waiting = page.getByRole('region', { name: 'Waiting for approval' })
+    await waiting.getByText('Ask your inviter or an admin to open People to reveal your code.').waitFor({ timeout: 30000 })
+    const [requestId] = Object.keys(alice.client.registry.read().invites[invite.id].requests)
+    // Holds Bob's next poll until the hub's state is set, so no poll lands halfway.
+    const holdNextPoll = async () => {
+      let arrived, release
+      const reached = new Promise(resolve => { arrived = resolve }), gate = new Promise(resolve => { release = resolve })
+      await page.route(`**${CLIENT_API}/join`, async route => { arrived(); await gate; await route.continue() }, { times: 1 })
+      await reached
+      return release
+    }
+
+    let release = await holdNextPoll()
+    restore()
+    const answered = page.waitForResponse(response => response.url().endsWith(`${CLIENT_API}/join`))
+    release()
+    assert.equal((await answered).status(), 200, 'the poll sends the lost request again instead of reporting an outage')
+    assert.equal(alice.client.registry.read().invites[invite.id].requests[requestId]?.state, 'pending')
+    await waiting.getByText('Ask your inviter or an admin to open People to reveal your code.').waitFor()
+    assert.equal(await waiting.getByText(/unreachable/).count(), 0)
+
+    release = await holdNextPoll()
+    restore()
+    await alice.call(`/projects/${project.id}/invites/${invite.id}/revoke`, {})
+    release()
+    const refusal = page.getByRole('alert')
+    await refusal.getByText('This invitation was revoked. Ask for a new one.', { exact: true }).waitFor({ timeout: 30000 })
+    assert.equal(await waiting.count(), 0, 'a refusal ends the wait')
+    assert.deepEqual(errors, [])
+  })
+
 for (const engine of [chromium, webkit]) it(`recovers a loopback-only invitation and keeps the Invite dialog usable through a hub outage in ${engine.name()}`,
   { timeout: 150000 }, async t => {
     const { startClient } = await import(serviceModule)
@@ -967,4 +1019,183 @@ it('names a project whose runtime fails to start and keeps the other projects in
   await page.getByRole('button', { name: 'New task' }).waitFor({ timeout: 30000 })
   assert.equal(await page.getByRole('heading', { name: 'Broken board didn’t open.' }).count(), 0)
   assert.deepEqual(errors, [])
+})
+
+// #166: a 120-character project name, with spaces or as one unbroken word, against a short-name baseline.
+const LONG_PROJECT_NAMES = {
+  spaced: 'Payments ledger migration for the northern region '.repeat(3).slice(0, 120),
+  unbroken: 'Paymentsledgermigration'.repeat(6).slice(0, 120),
+}
+const EDGE = 0.5
+const inside = (inner, outer) => inner.left >= outer.left - EDGE && inner.right <= outer.right + EDGE
+  && inner.top >= outer.top - EDGE && inner.bottom <= outer.bottom + EDGE
+const overlaps = (a, b) => a.left < b.right - EDGE && b.left < a.right - EDGE && a.top < b.bottom - EDGE && b.top < a.bottom - EDGE
+const past = (inner, outer) => Math.max(0, outer.left - inner.left, inner.right - outer.right, outer.top - inner.top, inner.bottom - outer.bottom)
+const span = box => `${Math.round(box.left)}..${Math.round(box.right)}`
+
+// Where one place paints the name, the boxes that should hold it, and the controls beside it. Text that clips is
+// measured by its own box, other text by its glyphs, so a name drawn past its box counts as outside it.
+function measureName(page, { name, owner = null, within, controls = [] }) {
+  return page.evaluate(({ name, owner, within, controls }) => {
+    const find = selector => {
+      const found = document.querySelector(selector)
+      if (!found) throw new Error(`Nothing matches ${selector}`)
+      return found
+    }
+    const box = target => { const { left, right, top, bottom } = target.getBoundingClientRect(); return { left, right, top, bottom } }
+    // A control below the fold of a scrolling panel is reached by scrolling, as a person would.
+    for (const selector of controls) find(selector).scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const text = find(name)
+    let ink = box(text)
+    if (getComputedStyle(text).overflowX === 'visible') {
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      ink = box(range)
+    }
+    return {
+      ink, clipped: text.scrollWidth > text.clientWidth, owner: owner && box(find(owner)),
+      within: within.map(selector => ({ selector, box: box(find(selector)) })),
+      controls: controls.map(selector => {
+        const control = find(selector)
+        const rect = box(control)
+        const hit = document.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2)
+        return { selector, box: rect, width: rect.right - rect.left, clickable: control.contains(hit) }
+      }),
+      pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    }
+  }, { name, owner, within, controls })
+}
+
+function nameProblems(where, measured, baseline) {
+  const problems = []
+  for (const { selector, box } of measured.within) {
+    if (!inside(measured.ink, box)) problems.push(`${where}: name ${span(measured.ink)} leaves ${selector} ${span(box)} by ${Math.round(past(measured.ink, box))} px`)
+  }
+  for (const [index, control] of measured.controls.entries()) {
+    for (const [label, box] of [['name', measured.ink], ['its control', measured.owner]]) {
+      if (box && overlaps(box, control.box)) problems.push(`${where}: ${label} ${span(box)} meets ${control.selector} ${span(control.box)}`)
+    }
+    if (!control.clickable) problems.push(`${where}: ${control.selector} is covered at its centre`)
+    const before = baseline.controls[index].width
+    if (Math.abs(control.width - before) > EDGE) problems.push(`${where}: ${control.selector} is ${Math.round(control.width)} px wide, ${Math.round(before)} px with a short name`)
+  }
+  if (measured.pageOverflow > baseline.pageOverflow) problems.push(`${where}: the page scrolls sideways by ${measured.pageOverflow} px`)
+  return problems
+}
+
+const describeName = (where, measured) => `geometry ${where}: name ${span(measured.ink)}${measured.clipped ? ' (clipped)' : ''}, `
+  + `past its boxes by ${Math.round(Math.max(...measured.within.map(({ box }) => past(measured.ink, box))))} px`
+  + `${measured.controls.length ? `; controls ${measured.controls.map(control => `${Math.round(control.width)} px${control.clickable ? '' : ' covered'}`).join(', ')}` : ''}`
+  + `; page overflow ${measured.pageOverflow} px`
+
+// Every place the open client draws the current project's name: the board header, the switcher menu,
+// the Start or join screen and its Join preview, the People profile editor and the Invite dialog.
+async function measureNamePlaces(page, project, deviceInvitation) {
+  const places = {}
+  const switcher = page.getByRole('button', { name: `Project: ${project.name}. Switch project`, exact: true })
+  await switcher.waitFor({ timeout: 30000 })
+  // The status button is narrower while it is still checking; compare it once it shows the peer count.
+  await page.locator('.client-header .board-status .peer-count').waitFor({ timeout: 30000 })
+  places.header = await measureName(page, { name: '.client-header .switcher > span', owner: '.client-header .switcher',
+    within: ['.client-header .switcher', '.client-header .client-identity', '.client-header'],
+    controls: ['.client-header .board-status', '.client-header .avatar-stack', '.client-header .people-button'] })
+
+  await switcher.click()
+  const menu = page.locator('.project-menu')
+  await menu.waitFor()
+  places.switcher = await measureName(page, { name: '.project-menu [aria-checked="true"] .menu-label',
+    within: ['.project-menu [aria-checked="true"]', '.project-menu'] })
+  // An unconfirmed earlier start names its project on the Start form.
+  await page.evaluate(name => sessionStorage.setItem('pardner:client:pending-create', JSON.stringify({ name, operationId: 'unconfirmed' })), project.name)
+  await menu.getByRole('menuitem', { name: 'Start or join a project…' }).click()
+  const back = page.getByRole('button', { name: `Back to ${project.name}`, exact: true })
+  await back.waitFor()
+  places.start = await measureName(page, { name: '.welcome > .back', within: ['.welcome > .back', '.welcome'],
+    controls: ['.welcome form button.primary'] })
+  places.unconfirmed = await measureName(page, { name: '.welcome form p.muted:first-of-type', within: ['.welcome form', '.welcome'],
+    controls: ['.welcome form button.primary'] })
+  await page.evaluate(() => sessionStorage.removeItem('pardner:client:pending-create'))
+  await page.getByRole('button', { name: 'Join a project' }).click()
+  await page.getByRole('textbox', { name: 'Invitation' }).fill(deviceInvitation)
+  await page.locator('.welcome form p[role="status"]', { hasText: project.name }).waitFor()
+  places.join = await measureName(page, { name: '.welcome form p[role="status"]', within: ['.welcome form', '.welcome'],
+    controls: ['.welcome form button.primary'] })
+  await back.click()
+
+  await switcher.waitFor({ timeout: 30000 })
+  const people = await openPeople(page)
+  const self = await openPerson(people, 'Alice')
+  await self.getByRole('button', { name: 'Edit name and email' }).click()
+  await people.locator('.profile-editor p.muted', { hasText: project.name }).waitFor()
+  places.profile = await measureName(page, { name: '.people-panel .profile-editor p.muted', within: ['.people-panel .profile-editor', '.people-panel'],
+    controls: ['.people-panel .profile-editor button.primary'] })
+  await self.getByRole('button', { name: 'Cancel' }).click()
+  await people.getByRole('button', { name: 'Invite', exact: true }).click()
+  await page.getByRole('menu', { name: 'Invite', exact: true }).getByRole('menuitem', { name: /^Human/ }).click()
+  const invite = page.getByRole('dialog', { name: 'Invite a person' })
+  await invite.waitFor()
+  places.invite = await measureName(page, { name: '.invite-dialog .profile-heading p.muted', within: ['.invite-dialog .profile-heading', '.invite-dialog'],
+    controls: ['.invite-dialog .profile-heading .close'] })
+  await invite.getByRole('button', { name: 'Close', exact: true }).click()
+  await people.getByRole('button', { name: 'Close', exact: true }).click()
+  return places
+}
+
+for (const engine of [chromium, webkit]) it(`keeps a long project name inside each place it is drawn, beside full-size controls, in ${engine.name()}`,
+  { timeout: 360000 }, async t => {
+    await withClientWorkspace(engine, { projectName: 'Q3' }, async ({ page, open, call, project: short }) => {
+      const projects = [{ ...short, kind: 'short' }]
+      for (const [kind, name] of Object.entries(LONG_PROJECT_NAMES)) {
+        const { project } = await call('/projects', { name, operationId: `create-${kind}` })
+        assert.equal(project.name, name)
+        projects.push({ ...project, kind })
+      }
+      const invitations = new Map()
+      for (const project of projects) {
+        invitations.set(project.id, (await call(`/projects/${project.id}/invites`, { purpose: 'device', operationId: `device-${project.kind}` })).invitation)
+      }
+      await open()
+      const problems = []
+      for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768 }]) {
+        await page.setViewportSize(viewport)
+        let baseline = null
+        for (const project of projects) {
+          await page.evaluate(id => localStorage.setItem('pardner:client:last-project', id), project.id)
+          await page.reload()
+          const places = await measureNamePlaces(page, project, invitations.get(project.id))
+          baseline ??= places
+          for (const [place, measured] of Object.entries(places)) {
+            const where = `${engine.name()} ${viewport.width} px ${project.kind} ${place}`
+            t.diagnostic(describeName(where, measured))
+            problems.push(...nameProblems(where, measured, baseline[place]))
+          }
+        }
+      }
+      assert.equal(problems.join('\n'), '', 'a long project name must stay inside its boxes and leave the controls beside it alone')
+    })
+  })
+
+it('tells a person who pastes an invitation into the project name field to join with it instead in chromium', { timeout: 120000 }, async () => {
+  await withClientWorkspace(chromium, { projectName: 'Payments ledger migration' }, async ({ page, open, call, project, url }) => {
+    const { invitation } = await call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+    const prompt = invitationPrompt({ projectName: project.name, purpose: 'human', invitation })
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url })
+    await open()
+    await page.getByRole('button', { name: `Project: ${project.name}. Switch project` }).click()
+    await page.getByRole('menuitem', { name: 'Start or join a project…' }).click()
+    const field = page.getByRole('textbox', { name: 'Project name' })
+    const paste = async text => {
+      await page.evaluate(value => navigator.clipboard.writeText(value), text)
+      await field.focus()
+      await page.keyboard.press('ControlOrMeta+V')
+    }
+    await paste(prompt)
+    assert.equal(await field.inputValue(), '', 'a pasted invitation is not taken as a project name')
+    const advice = page.getByRole('status').filter({ hasText: 'That’s an invitation to “Payments ledger migration”. To use it, choose Join a project.' })
+    await advice.waitFor({ timeout: 5000 })
+    // An ordinary name still pastes, and the advice goes once the field changes.
+    await paste('Q4 roadmap')
+    assert.equal(await field.inputValue(), 'Q4 roadmap')
+    await advice.waitFor({ state: 'detached' })
+  })
 })

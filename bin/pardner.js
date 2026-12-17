@@ -19,7 +19,10 @@ try {
     const { listing, ...data } = result
     process.stdout.write(`${JSON.stringify({ success: true, ...data })}\n`)
   }
-} catch (error) {
+  for (const warning of result.warnings ?? []) process.stderr.write(`Warning: ${warning.message}\n`)
+} catch (caught) {
+  const { explainFailure } = await import('../lib/cli-errors.js')
+  const error = explainFailure(caught, process.argv.slice(2))
   const result = { success: false, error: { code: error.code ?? 'INTERNAL_ERROR', message: error.message, details: error.details ?? null } }
   process.stdout.write(`${JSON.stringify(result)}\n`)
   process.stderr.write(`${result.error.code}: ${result.error.message}\n`)

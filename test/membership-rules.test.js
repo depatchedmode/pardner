@@ -307,6 +307,10 @@ test('an agents-only machine’s records of every kind except its own agents’ 
   assert.deepEqual(labelled.agentNames.map(agent => [agent.machineId, agent.id]), [[p.memberBox.machineId, actorId(p.memberId, 'cursor')]])
   assert.equal(maySign(current, own), true)
   assert.equal(maySign(current, stolen), false)
+  // A removed machine's label is no longer current, but stays known so that its past changes keep their agent.
+  const removed = computeMembership([...p.base, own, p.removeMachine(p.member, p.memberBox)])
+  assert.deepEqual(removed.agentNames, [])
+  assert.deepEqual(removed.formerAgentNames.map(agent => [agent.machineId, agent.id]), [[p.memberBox.machineId, actorId(p.memberId, 'cursor')]])
 })
 
 test('an agents-only machine’s records grant nothing in any order, mixed with records that do count', () => {
