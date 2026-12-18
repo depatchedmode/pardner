@@ -220,8 +220,10 @@ unusual data, which the runtime and property tests cover instead.
 
 The task board derives **Open** or **Ended** from the task outcome. The builder
 adds a review to-do on the task and the reviewer finds it through the CLI.
-All replicas retain the builder's assignment until handoff. The reviewer
-completes the to-do and the worker’s findings stay in the task discussion.
+All replicas retain the builder's assignment until handoff. After the reviewer
+leaves findings in the discussion, the reviewer marks the to-do done on odd
+seeds and Alice marks it done on even seeds. Each replica must still show
+the builder as requester, the reviewer as recipient and the actual completer.
 Alice receives the handoff and records `completed`. A task, vein or goal can
 also end `dead-end` or `abandoned`. Clearing an outcome reopens it. Competing
 outcomes require an explicit choice. A vein prompts for a verdict when every

@@ -354,14 +354,27 @@ async function runSeed(seed) {
       const { task, comments } = await show(side, taskIds[0])
       assert.equal(task.state, 'open')
       assert.equal(task.assignee, actors.builder)
-      assert.deepEqual(comments.find(comment => comment.id === reviewCommentId).todo, { assignee: actors.reviewer, completion: null })
+      assert.deepEqual(comments.find(comment => comment.id === reviewCommentId).todo, { assignee: actors.reviewer, completion: null, completions: [] })
     }
     const reviewerPause = seed % 2 ? 'effect-saved' : 'received'
     assert.equal((await agents[1].run(reviewerPause)).result.paused, true)
     await agents[1].stop('SIGKILL'); await agents[1].start()
     assert.equal((await agents[1].run()).result.complete, true)
-    await execute(2, 'todo.complete', { commentId: reviewCommentId }, 'reviewer')
-    assert.equal((await show(2, taskIds[0])).task.state, 'open')
+    // The reviewer leaves findings on every run. Either the reviewer or Alice can close the request.
+    const [side, completer] = seed % 2 ? [2, 'reviewer'] : [0, 'alice']
+    const done = await execute(side, 'todo.complete', { commentId: reviewCommentId }, completer)
+    await converge()
+    for (const replica of [0, 1, 2]) {
+      const { task, comments } = await show(replica, taskIds[0])
+      assert.equal(task.state, 'open')
+      assert.equal(task.assignee, actors.builder)
+      const request = comments.find(comment => comment.id === reviewCommentId)
+      assert.equal(request.actorId, actors.builder)
+      assert.equal(request.todo.assignee, actors.reviewer)
+      assert.equal(request.todo.completion.actorId, actors[completer])
+      assert.equal(request.todo.completion.operationId, done.operationId)
+      assert.deepEqual(request.todo.completions, [request.todo.completion])
+    }
     const taskContext = await show(2, taskIds[0])
     await execute(2, 'task.handoff', { taskId: taskIds[0], to: actors.alice, message: 'Reviewer finished; Alice can confirm completion.',
       expectedRevisions: { assignee: taskContext.revisions.assignee } }, 'reviewer')
