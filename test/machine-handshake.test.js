@@ -276,6 +276,28 @@ test('a gateway failure discards the session and a delayed signed answer cannot 
   assert.equal(requests.length, 3, 'a gateway error never replays the failed operation')
 })
 
+test('reset during a handshake ignores the late hello and keeps the replacement session', { timeout: 10000 }, async () => {
+  const { client, requests, server } = sessions(testProject())
+  const send = client.send, received = Promise.withResolvers(), release = Promise.withResolvers()
+  client.send = async (url, request) => {
+    const answer = await send(url, request)
+    received.resolve()
+    await release.promise
+    return answer
+  }
+  const pending = client.request('/people')
+  await received.promise
+  client.reset()
+  client.send = send
+  await client.request('/people')
+  release.resolve()
+  await assert.rejects(pending, { code: 'HUB_UNAVAILABLE' })
+  await client.request('/people')
+  assert.equal(server.active.size, 1)
+  assert.equal(requests.length, 2)
+  assert.equal(requests[0].session, requests[1].session)
+})
+
 test('a refusal before HTTP confirmation must match the pinned signer and the fresh request', async () => {
   const project = testProject({ members: 2 })
   const [key, other] = project.keys

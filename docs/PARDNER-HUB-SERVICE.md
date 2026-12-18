@@ -409,9 +409,9 @@ directory. Both are [#256](https://github.com/depatchedmode/pardner/issues/256).
 
    On macOS, use `sudo launchctl bootout system/app.pardner.hub` and move the
    plist out of `/Library/LaunchDaemons`. The gateway can stay up. Current
-   members close the HTTP connection after each save check. If the old
-   gateway answers 502, the edit stays saved locally and pending. The next
-   attempt can reach the new gateway as soon as the member's resolver returns
+   members drop the session's HTTP connections if the gateway answers 502.
+   The edit stays saved locally and pending. The next attempt can reach
+   the new gateway as soon as the member's resolver returns
    the new address. Older clients may keep trying the old connection. For those
    clients, close the old gateway's connections when switching addresses.
 4. **Copy the whole directory.** Copy it to an empty path, keep its file modes
