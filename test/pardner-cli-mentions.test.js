@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startClient } from '../lib/client-service.js'
-import { cli } from '../support/cli-resources.js'
+import { annotateRequests } from '../lib/cli.js'
+import { cli, startCliService } from '../support/cli-resources.js'
 import { joinApproved } from '../support/enrollment.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
 
@@ -119,4 +120,69 @@ it('claims, releases, and acknowledges hub deliveries through a joined machine�
     await alice?.client.stop()
     await rm(root, { recursive: true, force: true })
   }
+})
+
+it('says whether the request behind each pending mention is open, and leaves the mention pending once its to-do is completed', { timeout: 60000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-requests-'))
+  const service = await startCliService(directory)
+  const run = async (args, actor) => {
+    const output = await cli(directory, [...args, '--actor', actor])
+    assert.equal(output.code, 0, output.stdout + output.stderr)
+    return output.result
+  }
+  try {
+    for (const [id, kind] of [['alice', 'human'], ['builder', 'agent'], ['reviewer', 'agent']]) await run(['actors', 'register', id, '--handle', id, '--kind', kind], 'alice')
+    const { result: { taskId } } = await run(['task', 'create', '--title', 'Release evidence'], 'alice')
+    const asked = await run(['todo', 'add', taskId, '--to', 'reviewer', '--message', 'Check the logs'], 'builder')
+    const plain = await run(['comment', taskId, '@reviewer the logs are attached'], 'alice')
+    const [requestId] = (await run(['todos'], 'reviewer')).todos.map(todo => todo.id)
+    assert.equal(requestId, asked.result.commentId)
+    const pending = async () => {
+      const { mentions } = await run(['mentions', 'pending'], 'reviewer')
+      return Object.fromEntries(mentions.map(mention => [mention.commentId, mention]))
+    }
+
+    const open = await pending()
+    assert.deepEqual(Object.keys(open).sort(), [requestId, plain.result.commentId].sort())
+    assert.deepEqual(open[requestId].request, { id: requestId, open: true, assignee: 'reviewer',
+      line: `Request ${requestId.slice(8, 16)}, open until reviewer completes it` })
+    assert.equal(open[requestId].deliveryState, 'pending')
+    assert.ok(!Object.hasOwn(open[plain.result.commentId], 'request'), 'a plain mention is not a request')
+
+    await run(['todo', 'complete', requestId], 'reviewer')
+    const completion = (await run(['show', taskId], 'reviewer')).comments.find(comment => comment.id === requestId).todo.completion
+    const closed = await pending()
+    assert.equal(closed[requestId].deliveryState, 'pending', 'completing a to-do acknowledges no mention')
+    assert.deepEqual(closed[requestId].request, { id: requestId, open: false, assignee: 'reviewer', closedAt: completion.timestamp,
+      line: `Request ${requestId.slice(8, 16)}, closed by reviewer on ${completion.timestamp.slice(0, 10)}` })
+    const { request: _request, ...delivery } = closed[requestId]
+    const { request: _open, ...before } = open[requestId]
+    assert.deepEqual(delivery, before, 'the mention itself is as the ledger gives it')
+    assert.ok(!Object.hasOwn(closed[plain.result.commentId], 'request'))
+  } finally {
+    await service.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('says per mention when it cannot read the comment behind it, rather than guessing whether a request is open', async () => {
+  const mention = (id, taskId, commentId) => ({ id, taskId, commentId, toActorId: 'reviewer', deliveryState: 'pending' })
+  const reads = []
+  const readTask = async taskId => {
+    reads.push(taskId)
+    if (taskId === 'task-missing') throw Object.assign(new Error('Unknown task "task-missing"'), { code: 'NOT_FOUND' })
+    return { comments: [{ id: 'comment-plain', taskId }] }
+  }
+  const mentions = [mention('mention-a', 'task-missing', 'comment-a'), mention('mention-b', 'task-missing', 'comment-b'),
+    mention('mention-c', 'task-here', 'comment-gone'), mention('mention-d', 'task-here', 'comment-plain')]
+  const annotated = await annotateRequests(mentions, readTask)
+  assert.deepEqual(reads, ['task-missing', 'task-here'], 'each task is read once')
+  const unread = reason => ({ id: null, open: null, unreadable: reason, line: `Can’t tell whether this mention is a request: ${reason}` })
+  assert.deepEqual(annotated.map(item => item.request), [
+    unread('Task task-missing can’t be read here: Unknown task "task-missing"'),
+    unread('Task task-missing can’t be read here: Unknown task "task-missing"'),
+    unread('Comment comment-gone isn’t readable on this replica’s copy of task task-here'),
+    undefined,
+  ])
+  assert.deepEqual(annotated.map(({ request: _request, ...item }) => item), mentions)
 })
