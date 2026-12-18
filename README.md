@@ -482,8 +482,10 @@ with nobody.
 - **Only invited machines get in.** Each machine has its own Ed25519 key. People
   join by invitation, approved with a confirmation code; further machines join a
   person by pairing. Sync v2 authenticates both machine keys and seals the
-  connection. Hub HTTP answers, including save acknowledgements, are signed
-  for their requests. [Channel specification](docs/PARDNER-CHANNEL-SPEC.md)
+  connection. Each replica remembers the machine that signed its enrollment.
+  Every reconnect and signed HTTP reply, including a save acknowledgement,
+  must come from that machine while it is still a member.
+  [Channel specification](docs/PARDNER-CHANNEL-SPEC.md)
 - **Joining downloads saved files first.** A new member's machine downloads the
   hub's saved board and signature files in resumable, verified parts, installs
   both together, and only then starts syncing. Sync never builds a whole-board

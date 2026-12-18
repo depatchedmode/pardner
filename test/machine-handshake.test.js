@@ -92,6 +92,29 @@ test('the exchange over a socket admits a member and offers records only after b
   } finally { await pair.close() }
 })
 
+test('a restore cannot obtain records with a different member key or a removed pinned key', async () => {
+  const project = testProject({ members: 2 })
+  const [replica, responder] = project.keys
+  for (const [expectedResponder, known] of [
+    [project.owner.machineId, project.all],
+    [responder.machineId, [...project.all, project.remove(responder)]],
+  ]) {
+    const pair = await socketPair()
+    try {
+      const responding = respondHandshake(pair.socket, { key: responder, projectId: project.projectId, role: 'hub',
+        acceptRoute: route => route === ROUTE, admit: async ({ requestMembership }) => {
+          await requestMembership()
+          return { records: project.all }
+        } }).catch(error => error)
+      await assert.rejects(initiateHandshake(pair.client, { key: replica, projectId: project.projectId, route: ROUTE,
+        role: 'replica', expectedResponder, knownRecords: () => known, ownRecords: () => assert.fail('do not disclose records') }),
+        { code: 'RESPONDER_NOT_MEMBER' })
+      pair.client.terminate()
+      assert.equal((await responding).code, 'HANDSHAKE_CLOSED')
+    } finally { await pair.close() }
+  }
+})
+
 test('a restore request gets records only from a replica that recognizes the hub', async () => {
   const project = testProject()
   for (const [key, known, expectedResponder, offered] of [
@@ -174,12 +197,12 @@ test('native refusal frames expose protocol errors and omit internal errors', ()
   assert.deepEqual(refusalFrame(new HandshakeError('HUB_WAITING', 'Restoring')), { type: 'refused', code: 'HUB_WAITING' })
 })
 
-function sessions(project, { now = () => 0, handshakeStatus = () => 200 } = {}) {
+function sessions(project, { now = () => 0, handshakeStatus = () => 200, responder = project.owner } = {}) {
   const live = new Map(project.keys.map(key => [key.machineId, key.publicKey]))
   live.set(project.owner.machineId, project.owner.publicKey)
   const route = 'https://hub.example/pardner/client/v1/replica/p'
   const removed = new Set()
-  const server = new SessionServer({ key: project.owner, projectId: project.projectId, acceptRoute: value => value === route,
+  const server = new SessionServer({ key: responder, projectId: project.projectId, acceptRoute: value => value === route,
     member: id => live.get(id) ?? null, welcome: () => ({ records: project.all }), now,
     refusal: id => removed.has(id)
       ? Object.assign(new Error('Removed'), { code: 'REVOKED', details: { records: [...project.all, project.remove(project.keys.find(key => key.machineId === id))] } })
@@ -188,7 +211,7 @@ function sessions(project, { now = () => 0, handshakeStatus = () => 200 } = {}) 
   const send = async (url, { method, headers = {}, body }) => {
     const suffix = url.slice(route.length)
     const binding = { projectId: project.projectId, suffix, method, headers, body }
-    const answer = (status, value) => machineAnswer(project.owner, binding, status, value)
+    const answer = (status, value) => machineAnswer(responder, binding, status, value)
     try {
       if (suffix === '/session') return answer(handshakeStatus(suffix), server.open(body.hello))
       if (suffix === '/session/confirm') return answer(handshakeStatus(suffix), { welcome: await server.confirm(body.session, body.confirm) })
@@ -202,6 +225,52 @@ function sessions(project, { now = () => 0, handshakeStatus = () => 200 } = {}) 
   const client = new SessionClient({ key: project.keys[0], projectId: project.projectId, route, send, onRemoval: () => ({ removal: null }) })
   return { server, client, requests, live, route, remove: id => { live.delete(id); removed.add(id) } }
 }
+
+test('reopening a signed HTTP session checks the pin before confirming or retrying a write', async () => {
+  const project = testProject({ members: 2 })
+  const hub = sessions(project), other = sessions(project, { responder: project.keys[1] })
+  let endpoint = hub
+  const client = new SessionClient({ key: project.keys[0], projectId: project.projectId, route: hub.route,
+    expectedResponder: project.owner.machineId, knownRecords: () => project.all,
+    send: async (url, request) => {
+      const answer = await endpoint.client.send(url, request)
+      // The original hub signs SESSION_UNKNOWN, then the same address reaches another member.
+      if (answer.body.code === 'SESSION_UNKNOWN') endpoint = other
+      return answer
+    } })
+  await client.request('/people')
+  hub.server.clear()
+  await assert.rejects(client.request('/records', { method: 'POST', body: { records: [] } }), { code: 'HUB_UNAVAILABLE' })
+  assert.equal(other.server.pending.size, 1, 'the retry sent only the hello')
+  assert.equal(other.server.active.size, 0)
+  assert.equal(other.requests.length, 0)
+  assert.equal(client.current, null)
+  endpoint = hub
+  assert.equal((await client.request('/people')).caller, project.keys[0].machineId)
+})
+
+test('a refusal before HTTP confirmation must match the pinned signer and the fresh request', async () => {
+  const project = testProject({ members: 2 })
+  const [key, other] = project.keys
+  const { route } = sessions(project)
+  const refusal = { code: 'REVOKED', details: { records: [...project.all, project.remove(key)] } }
+  const sign = (signer, request) => machineAnswer(signer, { ...request, projectId: project.projectId, suffix: '/session' }, 403, refusal)
+  let removals = 0, previous
+  const client = new SessionClient({ key, projectId: project.projectId, route, expectedResponder: project.owner.machineId,
+    knownRecords: () => project.all, onRemoval: () => { removals++; return { removal: null } },
+    send: async (url, request) => {
+      assert.equal(url, route + '/session')
+      previous = sign(project.owner, request)
+      return sign(other, request)
+    } })
+  await assert.rejects(client.request('/people'), { code: 'HUB_UNAVAILABLE' })
+  client.send = async () => previous
+  await assert.rejects(client.request('/people'), { code: 'HUB_UNAVAILABLE' })
+  assert.equal(removals, 0)
+  client.send = async (url, request) => sign(project.owner, request)
+  await assert.rejects(client.request('/people'), { code: 'REVOKED' })
+  assert.equal(removals, 1)
+})
 
 test('both signed HTTP handshake steps require status 200 and recover on the next request', async () => {
   const project = testProject()

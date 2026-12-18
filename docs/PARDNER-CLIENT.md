@@ -832,7 +832,9 @@ project the invitation named. The handshake binds the project, roles, both
 machine IDs, fresh keys and the advertised route. Sync uses protected frames.
 Short HTTP sessions sign their requests and answers. Enrollment verifies signed
 HTTP answers and then the first sealed welcome before it saves the project in
-the registry. The client gives its machine key to its
+the registry. The replica keeps the enrollment signer's machine ID alongside
+the route. If another member answers there, sync stops and edits stay saved
+locally until the original hub returns. The client gives its machine key to its
 own project runtimes over their IPC channel only. The hub accepts the handshake only
 on routes it advertised: its loopback address and each `--public-url` it has given
 to an enrolled machine. Two live sync sessions for one machine (a copied directory

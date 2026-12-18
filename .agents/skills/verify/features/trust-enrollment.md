@@ -25,6 +25,13 @@ enrolls the acceptance topology through approvals.
   mismatch, a different native responder cannot publish the project, and missing
   invitation proof stops the private runtime. Retrying
   the same operation preserves its credentials and lets the client open a wait.
+- **Saved hub identity (#256).** `test/client-onboarding.test.js` reopens offline,
+  saves a pending edit and routes sync and both HTTP clients to a different
+  member. Only the original hub can confirm the edit. Earlier entries use the
+  matching saved approval without rewriting the registry. `test/first-download.test.js`
+  checks that a recovered install still needs a welcome for an unpublished
+  join and rejects a conflicting signer. `test/machine-handshake.test.js`
+  covers refused restore requests, session retries and early signed refusals.
 - **First download through the join flow.** `test/first-download-client.test.js`
   (in `test:runtime`) runs two real clients through the real `/join`. The hub
   is reached through a byte-rate-limited route. Polls return
