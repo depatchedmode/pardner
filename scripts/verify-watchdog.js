@@ -110,14 +110,14 @@ export async function runWithWatchdog({ command, args, timeout, grace = 10, log,
       try { process.kill(row.pid, name) } catch (error) { if (error.code !== 'ESRCH') signalErrors.push({ pid: row.pid, signal: name, error: error.message }) }
     }
   }
-  const fd = openSync(log, 'w', 0o600)
+  const fd = log ? openSync(log, 'w', 0o600) : null
   let timer, poll, child, interrupted, earlyFailure, failSupervision
   const onInterrupt = name => interrupted?.({ interrupted: name })
   const onTerm = () => onInterrupt('SIGTERM')
   const onInt = () => onInterrupt('SIGINT')
   const childAlive = () => child.exitCode === null && child.signalCode === null
   try {
-    child = spawn(command, args, { detached: true, stdio: ['ignore', fd, fd] })
+    child = spawn(command, args, { detached: true, stdio: ['ignore', fd ?? 'inherit', fd ?? 'inherit'] })
     result.pid = child.pid ?? null
     result.childStarted = Boolean(child.pid)
     const exited = new Promise(done => {
@@ -183,7 +183,7 @@ export async function runWithWatchdog({ command, args, timeout, grace = 10, log,
     clearInterval(poll)
     process.off('SIGTERM', onTerm)
     process.off('SIGINT', onInt)
-    closeSync(fd)
+    if (fd !== null) closeSync(fd)
     if (result.outcome === 'supervision-failed') {
       // A successful group signal establishes only the reaped leader's exit. Without ps, observed
       // descendants may have survived or changed groups; include them even if they shared its group.
