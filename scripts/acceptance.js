@@ -14,15 +14,16 @@ import { AgentProcess } from '../support/acceptance/agent-process.js'
 import { joinApproved } from '../support/enrollment.js'
 import { showTaskActions } from '../support/client-workspace.js'
 import { actorId as actorFor } from '../lib/client-identity.js'
+import { runSeeds } from '../support/acceptance/runner.js'
 
 const args = process.argv.slice(2)
 const option = (key, fallback) => { const index = args.indexOf(`--${key}`); return index < 0 ? fallback : args[index + 1] }
 const repeat = Number(option('repeat', 1)), firstSeed = Number(option('seed', 1))
-assert.ok(Number.isInteger(repeat) && repeat > 0 && Number.isInteger(firstSeed))
+assert.ok(Number.isSafeInteger(repeat) && repeat > 0 && Number.isSafeInteger(firstSeed) && Number.isSafeInteger(firstSeed + repeat))
 const output = resolve(option('output', `output/acceptance/${new Date().toISOString().replaceAll(':', '-')}`))
 await mkdir(output, { recursive: true })
 const candidate = await candidateFingerprint()
-await writeFile(join(output, 'candidate.json'), JSON.stringify(candidate, null, 2))
+
 function random(seed) {
   let state = seed >>> 0
   return () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 2 ** 32 }
@@ -476,9 +477,12 @@ async function runSeed(seed) {
     }
   }
 }
-const reports = []
-for (let i = 0; i < repeat; i++) reports.push(await runSeed(firstSeed + i))
-const finalCandidate = await candidateFingerprint()
-assert.equal(finalCandidate.sha256, candidate.sha256, 'Source or built UI changed during acceptance; this is not a single-candidate run')
-await writeFile(join(output, 'summary.json'), JSON.stringify({ scenarioPassed: true, candidateSha256: candidate.sha256, repeat, reports }, null, 2))
-console.log(`Acceptance scenario reports: ${output}`)
+
+if (!args.includes('--seed-worker')) {
+  await runSeeds({ output, firstSeed, repeat, worker: process.argv[1], candidate })
+  console.log(`Acceptance scenario reports: ${output}`)
+} else {
+  assert.equal(candidate.sha256, option('candidate'), 'Candidate changed before seed startup')
+  const result = await runSeed(firstSeed)
+  await writeFile(join(output, `seed-${firstSeed}`, 'result.json'), JSON.stringify({ ...result, workerPeakRssKiB: process.resourceUsage().maxRSS }), { flag: 'wx' })
+}

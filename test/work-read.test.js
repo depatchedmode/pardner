@@ -230,7 +230,7 @@ describe('scoped work read', () => {
     const snapshot = source => new Workspace({ handle: { doc: () => source }, replicaId: 'replica-test', workspaceId: plain(source.workspaceId) }).snapshot()
     assert.deepEqual(verdictsDue(snapshot(doc).veins, snapshot(doc).goals), [], 'one linked task has no outcome yet')
     // One of the two linked task records becomes unreadable: the existing rule leaves it out, and the reason says so.
-    const unreadable = snapshot(change(clone(doc), draft => { draft.tasks[lost] = null }))
+    const unreadable = snapshot(change(clone(doc), draft => { draft.threads[lost] = null }))
     assert.ok(unreadable.unreadable.some(item => item.id === lost))
     assert.deepEqual(verdictsDue(unreadable.veins, unreadable.goals).map(vein => [vein.id, vein.reason]), [
       [veinId, 'Its one readable linked task has an outcome, and no competing edit clears it. The vein has no outcome yet.'],

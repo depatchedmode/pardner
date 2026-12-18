@@ -43,7 +43,7 @@ it('a machine signs only the changes its own write path made; a received change 
     const writer = await replica(0)
     const { result: before } = await execute(writer, 'Written by the writer')
     const forger = await bare(1)
-    await eventually(() => forger.board.doc().tasks?.[before.taskId], 'the forger never synced')
+    await eventually(() => forger.board.doc().threads?.[before.taskId], 'the forger never synced')
     for (const [target, label] of [[writer, 'a member machine'], [server.store, 'the hub']]) {
       // Another member continues the target's own current actor and sequence number, as it could after reading them
       // from synced changes. The change reaches the target by sync, carrying the target's actor ID.

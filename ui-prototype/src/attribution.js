@@ -241,8 +241,8 @@ export function reviewNotice(attribution) {
 export const changedBySomeoneElse = (attribution, commentId) => Boolean(own(attribution?.comments, commentId)?.changedBy?.length)
 
 /**
- * Likewise for one alternative of a field or comment with concurrent values (`map` is taskFields, goalFields,
- * veinFields or commentBodies; `key` the field or comment key): whether the change that wrote it, or wrote into it,
+ * Likewise for one alternative of a field or comment with concurrent values (`map` is threadFields or
+ * commentBodies; `key` the field or comment key): whether the change that wrote it, or wrote into it,
  * is anything but the operation it records by the Actor it names.
  */
 export const alternativeChangedBySomeoneElse = (attribution, map, key, operationId) =>
@@ -271,9 +271,9 @@ export function rootAuthorshipNote(attribution, { authorshipStatus, writers }) {
  * operation's Actor, confirmed only when that operation's own entry is signed and unflagged and no other change
  * wrote it or into it (`registers`, from the service), and nothing is still being read. Otherwise it is unconfirmed,
  * credited to the Actor of the change that did write it where that change names one, else to no one.
- * `register` is the register family (`taskFields`, `veinFields`, `goalFields`).
+ * `register` is the register family (`threadFields`).
  */
-export function newerAuthors({ fields, id: recordId, revisions = {}, activity = [], attribution = null, register = 'taskFields' }) {
+export function newerAuthors({ fields, id: recordId, revisions = {}, activity = [], attribution = null, register = 'threadFields' }) {
   const reading = Boolean(attribution) && (attribution.summary?.activityRefreshing || (attribution.summary?.notDerived ?? 0) > 0 || (attribution.summary?.checking ?? 0) > 0)
   const groups = []
   const credit = (by, unconfirmed, field) => {

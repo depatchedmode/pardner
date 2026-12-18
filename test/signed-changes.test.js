@@ -443,7 +443,7 @@ it('a kill between the board’s save and the signature’s save loses nothing, 
     const inspect = new DurableRepo({ storage: new NodeFSStorageAdapter(copy) })
     const board = await inspect.find(message.url)
     const hash = A.getHeads(board.doc()).find(head => A.getChangesMetaSince(board.doc(), []).some(meta => meta.hash === head))
-    assert.ok(board.doc().tasks[message.receipt.taskId], 'the acknowledged change survived')
+    assert.ok(board.doc().threads[message.receipt.taskId], 'the acknowledged change survived')
     const signatures = await inspect.find(signaturesDocumentUrl(project.projectId))
     assert.deepEqual(storedSignatures(signatures.doc(), hash), [], 'killed before the signature document was saved')
     await inspect.shutdown()

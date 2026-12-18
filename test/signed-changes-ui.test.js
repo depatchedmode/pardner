@@ -139,19 +139,18 @@ for (const engine of [chromium, webkit]) it(`a board part a member's change rewr
       const page = await newPage()
       await alice.open(page)
       await page.locator('.task-card').filter({ hasText: 'Still on the board' }).waitFor({ timeout: 30000 })
-      // A modified client on Bob's machine replaces the board's goals with text, and signs its change.
+      // A modified client on Bob's machine replaces the board's threads with text, and signs its change.
       const nativeUrl = `${alice.client.url.replace(/^http/, 'ws')}/pardner/client/v1/replica/${project.id}/native`
       const { url: boardUrl } = await alice.call(`/projects/${project.id}/api/automerge/url`)
-      const rewrite = await signedWrite({ key: bob.client.registry.machineKey, projectId: project.id, nativeUrl, boardUrl, write: doc => { doc.goals = new A.ImmutableString('no goals here') } })
+      const rewrite = await signedWrite({ key: bob.client.registry.machineKey, projectId: project.id, nativeUrl, boardUrl, write: doc => { doc.threads = new A.ImmutableString('no threads here') } })
       try {
-        await page.getByText('Part of this board can’t be read, so what it holds isn’t shown: goals.', { exact: false }).waitFor({ timeout: 30000 })
-        await page.locator('.task-card').filter({ hasText: 'Still on the board' }).waitFor()
+        await page.getByText('Part of this board can’t be read, so what it holds isn’t shown: threads.', { exact: false }).waitFor({ timeout: 30000 })
         // The change is listed for review under its own signer.
         await page.getByRole('tab', { name: 'Activity', exact: true }).click()
         await page.getByRole('combobox', { name: 'Show' }).selectOption('review')
         await page.locator('article.event .event-signer').getByText('Signed by Bob · Bob’s laptop').first().waitFor({ timeout: 30000 })
         const doc = await alice.doc()
-        assert.ok(doc.unreadable.some(item => item.kind === 'root' && item.id === 'goals' && item.writers.some(writer => writer.change === rewrite.hash)))
+        assert.ok(doc.unreadable.some(item => item.kind === 'root' && item.id === 'threads' && item.writers.some(writer => writer.change === rewrite.hash)))
       } finally { await rewrite.repo.shutdown() }
     })
   })
@@ -172,7 +171,7 @@ for (const engine of [chromium, webkit]) it(`a board holding an Actor that is no
       const nativeUrl = `${alice.client.url.replace(/^http/, 'ws')}/pardner/client/v1/replica/${project.id}/native`
       const { url: boardUrl } = await alice.call(`/projects/${project.id}/api/automerge/url`)
       const rewrite = await signedWrite({ key: bob.client.registry.machineKey, projectId: project.id, nativeUrl, boardUrl,
-        write: doc => { doc.actors.bad = null; doc.taskFields[`${result.taskId}:tags`].value = 7 } })
+        write: doc => { doc.actors.bad = null; doc.threadFields[`${result.taskId}:tags`].value = 7 } })
       try {
         const notice = page.locator('.unreadable-notice')
         await notice.getByText('Not shown: Actor bad.', { exact: false }).waitFor({ timeout: 30000 })

@@ -99,7 +99,7 @@ for (const [name, actorIds] of [['UC2: one Actor on two replicas', ['alice', 'al
   it(`${name} merge offline changes with distinct replica provenance`, { timeout: 30000 }, async () => {
     await withReplicas(async ({ create, context, gates, replicas, converge }) => {
       const taskId = await create()
-      await eventually(() => replicas.every(replica => replica.workspace.handle.doc().tasks[taskId]))
+      await eventually(() => replicas.every(replica => replica.workspace.handle.doc().threads[taskId]))
       gates.forEach(gate => gate.partition())
       const receipts = await Promise.all([
         edit(replicas[0], taskId, { description: 'From first replica' }, actorIds[0]),
@@ -125,7 +125,7 @@ for (const [name, actorIds] of [['UC2: one Actor on two replicas', ['alice', 'al
 it('UC4: a persisted replica reopens offline and merges with work completed at the hub', { timeout: 30000 }, async () => {
   await withReplicas(async ({ create, update, context, gates, replicas, reopen, converge }) => {
     const taskId = await create()
-    await eventually(() => replicas.every(replica => replica.workspace.handle.doc().tasks[taskId]))
+    await eventually(() => replicas.every(replica => replica.workspace.handle.doc().threads[taskId]))
     gates[0].partition()
     const receipt = await edit(replicas[0], taskId, { description: 'Durable offline edit' }, 'builder')
     assert.equal(receipt.savedLocally, true)

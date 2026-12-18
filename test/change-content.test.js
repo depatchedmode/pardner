@@ -19,7 +19,7 @@ const ids = ['operationId', 'requestId', 'type', 'actorId', 'timestamp', 'finger
 
 /** A task.update of `field` prepared on `doc` by Alice, not yet written. */
 function prepared(doc, field, value) {
-  const taskId = Object.keys(doc.tasks)[0]
+  const taskId = Object.keys(doc.threads).find(id => id.startsWith('task-'))
   const request = { operationId: `update-${field}`, actorId: 'alice', type: 'task.update', payload: { taskId, updates: { [field]: value }, expectedRevisions: { [field]: taskState(doc, taskId).revisions[field] } } }
   return { taskId, ...prepareOperation(doc, request, { replicaId: 'replica-alice', timestamp: '2026-11-02T10:00:00.000Z' }) }
 }
@@ -27,8 +27,8 @@ function prepared(doc, field, value) {
 /** Writes, in `enc`, the side effects the real write path makes for a one-field task.update. */
 function fieldWrites(enc, doc, { taskId, event }, field) {
   const key = `${taskId}:${field}`
-  const current = A.getBackend(doc).getAll(enc.root('taskFields'), key).map(value => value[1])
-  enc.value({ obj: enc.root('taskFields'), key }, { value: event.changes[0].new, operationId: event.operationId, actorId: event.actorId, replicaId: event.replicaId, timestamp: event.timestamp }, current)
+  const current = A.getBackend(doc).getAll(enc.root('threadFields'), key).map(value => value[1])
+  enc.value({ obj: enc.root('threadFields'), key }, { value: event.changes[0].new, operationId: event.operationId, actorId: event.actorId, replicaId: event.replicaId, timestamp: event.timestamp }, current)
   for (const revision of event.payload.expectedRevisions[field]) enc.value({ obj: enc.root('supersededRevisions'), key: `${key}:${revision}` }, true)
   enc.value({ obj: enc.root('operationRequests'), key: event.requestId }, event.operationId)
 }
@@ -105,7 +105,7 @@ test('an entry at every limit of the derivation reads the same after storage, an
   const cases = {
     'more unreadable values than are described': (enc) => {
       // A counter is not plain data.
-      for (let i = 0; i < many; i++) enc.op({ action: 'set', obj: enc.root('taskFields'), key: `${taskId}:odd${i}`, value: 1, datatype: 'counter' })
+      for (let i = 0; i < many; i++) enc.op({ action: 'set', obj: enc.root('threadFields'), key: `${taskId}:odd${i}`, value: 1, datatype: 'counter' })
       return { wrote: 'unreadable' }
     },
     'more events in one change than are described': (enc) => {
@@ -142,11 +142,11 @@ test('an entry at every limit of the derivation reads the same after storage, an
     'a value nested deeper than is read': (enc) => {
       let value = 'deep'
       for (let i = 0; i < 40; i++) value = { inside: value }
-      enc.value({ obj: enc.root('taskFields'), key: `${taskId}:deep` }, value)
+      enc.value({ obj: enc.root('threadFields'), key: `${taskId}:deep` }, value)
       return {}
     },
     'more values holding objects of their own than are indexed': (enc) => {
-      for (let i = 0; i < 1005; i++) enc.value({ obj: enc.root('taskFields'), key: `${taskId}:nested${i}` }, register([`tag-${i}`]))
+      for (let i = 0; i < 1005; i++) enc.value({ obj: enc.root('threadFields'), key: `${taskId}:nested${i}` }, register([`tag-${i}`]))
       return { nested: true }
     },
   }

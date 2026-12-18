@@ -38,6 +38,21 @@ nonzero and writes failure evidence rather than silently proceeding to the next
 seed. The real-agent rehearsal in [PARDNER-REHEARSAL.md](PARDNER-REHEARSAL.md) is a
 separate human signoff exercise.
 
+The coordinator starts a fresh Node process for each seed and waits for it to
+exit before starting the next. Use a new output directory for each run. Each
+worker checks the candidate fingerprint before setup. The coordinator checks
+it again before writing the final summary. A failed worker, an observed orphan
+process or a failure to supervise the worker stops the run.
+
+Each seed's `resources.json` records the worker PID, duration, exit status and
+observed leftover PIDs. Before and after the worker, the coordinator samples
+its own resident memory, free and total system memory, CPU count, load averages
+and the time to sync a small file in the temporary directory. These samples
+describe conditions between seeds and can miss brief stalls during an update.
+The worker's peak resident memory in `result.json` excludes its subprocesses.
+The sync probe runs outside the scenario and measures neither the application
+write path nor power-loss durability.
+
 ## Scenario and bounds
 
 Every seed runs three `pardner client serve` subprocesses, two independent

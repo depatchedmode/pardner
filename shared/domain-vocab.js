@@ -5,7 +5,8 @@
 // Schema 11: the signature cache also keeps the signatures that prove each equivocation report.
 // Schema 12: machine and person identities use did:key.
 // Schema 13: tasks, veins and goals share outcomes, and task threads carry assigned to-dos.
-export const SCHEMA_VERSION = 13
+// Schema 14: tasks, veins and goals are threads in one collection, each of a kind its ID prefix fixes.
+export const SCHEMA_VERSION = 14
 export const TASK_FIELDS = ['title', 'description', 'outcome', 'priority', 'assignee', 'tags', 'order', 'type']
 export const GOAL_FIELDS = ['title', 'description', 'outcome']
 export const VEIN_FIELDS = ['title', 'description', 'outcome', 'goalId']
