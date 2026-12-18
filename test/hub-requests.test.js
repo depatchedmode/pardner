@@ -18,6 +18,62 @@ import { joinApproved } from '../support/enrollment.js'
 
 const actors = [{ id: 'alice', handle: 'alice', kind: 'human' }]
 
+it('save checks leave a replaced gateway still serving 502 on its open sockets', { timeout: 30000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-move-'))
+  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), env: {}, apiToken: randomUUID(), httpPort: 0, wsPort: 0, logger: {} })
+  let gate, replica
+  t.after(async () => {
+    await replica?.close()
+    await gate?.close()
+    await hub.stop()
+    await rm(root, { recursive: true, force: true })
+  })
+  await hub.start()
+  const project = await admitMembers(hub.store)
+  gate = await new NetworkGate({ httpUrl: `http://127.0.0.1:${hub.httpPort}`, wsUrl: `ws://127.0.0.1:${hub.wsPort}` }).start()
+  advertiseRoutes(hub, { http: [gate.httpUrl], ws: [gate.wsUrl] })
+
+  // Like a DNS change, switching the target affects only new TCP connections. The socket
+  // carrying native sync is independent and can deliver the edit while HTTP is stuck.
+  const old = new WeakSet(), forward = gate.forward.bind(gate)
+  let moving = false, switched = false, failures = 0, recovered = 0
+  gate.http.keepAliveTimeout = 60000
+  gate.http.on('connection', socket => { if (!switched) old.add(socket) })
+  t.mock.method(gate, 'forward', (req, res, ...rest) => {
+    if (moving && old.has(req.socket)) {
+      failures++
+      req.resume()
+      res.writeHead(502, { 'Content-Type': 'text/html' })
+      res.end('Bad Gateway')
+      return
+    }
+    if (switched && req.url.endsWith('/sync-ack')) recovered++
+    forward(req, res, ...rest)
+  })
+  const until = async (condition, message) => {
+    const deadline = Date.now() + 8000
+    while (!condition()) {
+      assert.ok(Date.now() < deadline, message)
+      await delay(20)
+    }
+  }
+  replica = replicaRuntime(join(root, 'replica'), project, 0, { hubUrl: gate.httpUrl, hubWsUrl: gate.wsUrl, actors, retryMs: 150 })
+  await replica.init()
+  await until(() => replica.status().lastSyncedAt && !replica.status().syncPending, 'initial save was never confirmed')
+  moving = true
+  const edit = await replica.execute({ operationId: randomUUID(), actorId: 'alice', type: 'task.create', payload: { title: 'During the move' } })
+  assert.ok(edit.savedLocally && edit.syncPending)
+  await until(() => failures && replica.status().acknowledgementError, 'expected a failed save check')
+  assert.ok(replica.status().savedLocally && replica.status().syncPending)
+  const before = failures
+  switched = true
+  await until(() => !replica.status().syncPending, 'save checks stayed on the old gateway')
+  assert.equal(failures, before)
+  assert.ok(recovered > 0)
+  assert.equal(replica.status().acknowledgementError, null)
+  assert.equal(hub.store.workspace.taskContext(edit.result.taskId).task.title, 'During the move')
+})
+
 /** A plain HTTP server standing in for a hub that answers with `handler`; every connection is closed with it. */
 async function fakeHub(handler) {
   const server = createServer(handler)

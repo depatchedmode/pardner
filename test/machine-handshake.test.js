@@ -249,6 +249,33 @@ test('reopening a signed HTTP session checks the pin before confirming or retryi
   assert.equal((await client.request('/people')).caller, project.keys[0].machineId)
 })
 
+test('a gateway failure discards the session and a delayed signed answer cannot complete an old save check', { timeout: 10000 }, async () => {
+  const project = testProject()
+  const { client, requests } = sessions(project)
+  const send = client.send, received = Promise.withResolvers(), release = Promise.withResolvers()
+  client.send = async (url, request) => {
+    const answer = await send(url, request)
+    const suffix = '/automerge/sync-ack'
+    if (url.endsWith(suffix)) {
+      const receipt = machineAnswer(project.owner, { ...request, projectId: project.projectId, suffix }, 200,
+        { acknowledged: true, hubHeads: [], hubSignatureHeads: [] })
+      received.resolve()
+      await release.promise
+      return receipt
+    }
+    if (url.endsWith('/unavailable')) return { status: 503, body: {} }
+    return answer
+  }
+  const pending = client.request('/automerge/sync-ack', { method: 'POST', body: { heads: [] } })
+  await received.promise
+  await assert.rejects(client.request('/unavailable'), { code: 'HUB_UNAVAILABLE' })
+  await client.request('/people')
+  release.resolve()
+  await assert.rejects(pending, { code: 'HUB_UNAVAILABLE' })
+  assert.notEqual(requests[0].session, requests[2].session)
+  assert.equal(requests.length, 3, 'a gateway error never replays the failed operation')
+})
+
 test('a refusal before HTTP confirmation must match the pinned signer and the fresh request', async () => {
   const project = testProject({ members: 2 })
   const [key, other] = project.keys

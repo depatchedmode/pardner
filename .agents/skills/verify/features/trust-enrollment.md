@@ -94,6 +94,11 @@ enrolls the acceptance topology through approvals.
   only from a replica that already recognizes the responder.
   `test/ticket-reconnect.test.js` checks a slow sealed welcome alongside early
   local readiness. The TLS relay rehearsal is tracked in #215.
+- **Gateway replacement (#443).** `test/hub-requests.test.js` leaves old
+  sockets serving 502 and switches only new connections to the working hub.
+  The replica keeps a local edit pending until a signed save check succeeds.
+  `test/machine-handshake.test.js` holds a valid signed receipt across a
+  gateway failure and rejects it after the HTTP session is replaced.
 - **Proof limits (#316).** `test/membership-proof-limits.test.js`: a hub
   answering on the native socket (sync and download phases) and over HTTP with
   one record past the count limit, or past the byte budget, in its welcome,
