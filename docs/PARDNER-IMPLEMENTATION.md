@@ -428,7 +428,8 @@ saved in the signature cache.
 
 ## Signature document
 
-Everything read from the signature document is checked for shape: only map shards,
+The signature document also carries [signed hub notes](PARDNER-CHANNEL-SPEC.md#signed-hub-notes)
+in separate root entries. The change signature reader accepts only map shards,
 change-hash keys and 64-byte values. Every concurrent shard map and value is read,
 so no member can hide a valid signature behind others; a shard key's maps are read
 once per change to that key, a change's candidate values (every concurrent value and

@@ -45,8 +45,9 @@ project does not reproduce operation identity or history. Use a cold backup belo
 
    Keep `client.sqlite` and its sidecars, `machine-key.pem`, all `projects/`
    directories, each `workspace.json`, Automerge `repo/` (which holds both the
-   board and its signature document), each project's `records.sqlite` membership
-   record store and `signatures.sqlite` signature cache with their sidecars, hub
+   board and its signature document), each project's `records.sqlite` with its
+   membership records and highest verified hub notes, the `signatures.sqlite`
+   signature cache and all database sidecars, hub
    `deliveries.sqlite` and other private files. Copying only `repo/` loses
    identity, admission, retry and delivery state. Without `machine-key.pem` the
    restored directory is refused. Without a project's `records.sqlite`, records

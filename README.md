@@ -486,6 +486,11 @@ with nobody.
   Every reconnect and signed HTTP reply, including a save acknowledgement,
   must come from that machine while it is still a member.
   [Channel specification](docs/PARDNER-CHANNEL-SPEC.md)
+- **A hub can sign a promise to stay reachable, store and forward.**
+  `pardner client hubs --project ID` shows the last signed promise saved here,
+  even offline. The [hosting computer](docs/PARDNER-HUB-SERVICE.md#publish-a-hub-promise)
+  renews it weekly. A promise expires after 14 days. Publishing one grants no
+  authority and does not switch a member's saved address or machine key.
 - **Joining downloads saved files first.** A new member's machine downloads the
   hub's saved board and signature files in resumable, verified parts, installs
   both together, and only then starts syncing. Sync never builds a whole-board

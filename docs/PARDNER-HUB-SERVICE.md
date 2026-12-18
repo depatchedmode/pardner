@@ -33,6 +33,45 @@ directory together. Changing either the address or the machine key needs every
 member to join again. Fixing that is
 [#256](https://github.com/depatchedmode/pardner/issues/256).
 
+## Publish a hub promise
+
+Hosting alone does not publish a promise. A human on the hosting computer
+can opt in for a project. Use the same data directory as the running client.
+
+```sh
+pardner client hub --project ID --publish
+pardner client hubs --project ID
+```
+
+The machine signs a promise to stay reachable, store the full accepted
+board, signatures and project records, and forward them unchanged to current
+members. It can read all of this data. The note lists limits and whether the
+machine also handles enrollment and delivery leases. It grants no rights.
+Members can run the second command offline. Add `--json` to inspect the
+signed records. An active promise does not prove the machine is online.
+
+The note shares the configured `--public-url` with all project members
+when it is a canonical HTTPS origin outside loopback. Otherwise it shows a
+private contact. The client never copies an invitation or a temporary
+sharing route into the note. Published addresses can remain in document
+history. Publishing a changed address does not move existing connections.
+
+Each promise lasts **14 days**. While serving, the client renews it after
+**7 days**. After downtime it catches up once. A restored hub waits for
+reconciliation first. Use `client hub --project ID --renew` to renew early.
+If the address or protocol changes, publish explicitly again. An expired
+promise keeps its number, and members can still reach the pinned machine
+for updates. Check `client hubs` on the host for renewal errors.
+
+**Retirement stops members from dialing this hub once they learn of it.**
+Use `client hub --project ID --retire` only when you intend to end service.
+It stops renewal and leaves the local data and process intact. You can add
+`--successor MACHINE_DID` to suggest another current member. It does not
+transfer hosting or change a pin. A conflicting pair at the same number
+also suspends dialing. Only a higher signed number resolves the conflict.
+With only one route today, a disconnected member may have no way to learn
+of a later offer. Local edits remain available.
+
 ## Run the hub as a service
 
 Install Pardner as in the [README](../README.md#install), with Node 24.11.1. The
@@ -303,7 +342,7 @@ hosts:
   registry: projects, saved port and public address, browser and agent
   credentials) and `client-connection.json`;
 - for each project, under `projects/`: `workspace.json`, the board in `repo/`,
-  the membership records in `records.sqlite`, `signatures.sqlite`, the delivery
+  membership records and saved hub notes in `records.sqlite`, `signatures.sqlite`, the delivery
   ledger and its leases in `deliveries.sqlite`, the restore state in
   `hub-state.json`, first-download `pins/`, `control.sqlite`,
   `cursor-cloud.sqlite` and the rebuildable `activity-v4.sqlite`.

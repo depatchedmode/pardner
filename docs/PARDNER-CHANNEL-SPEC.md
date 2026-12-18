@@ -219,6 +219,50 @@ the invitation either refuses the resent request unsigned too, so the joiner
 reports `HUB_UNAVAILABLE`: the browser keeps waiting and says the hub is
 unreachable, and `client join` fails with that code on every retry.
 
+## Signed hub notes
+
+A `hub.note` v1 record carries the project ID, the offering machine's DID
+(`signer`), a positive sequence number, an HTTPS origin or `null` for a private
+contact, and start and expiry times in Unix milliseconds. A retirement has
+no expiry and can suggest another machine as successor. That suggestion
+confers no rights and never replaces a pinned key.
+
+An offer starts at the signed time (inclusive) and expires at most 14 days
+later (exclusive). The serving client renews seven days after the latest
+start. A clock behind the start shows `scheduled`. At or past expiry the
+offer is `expired`. Neither counts as active. The saved machine may still
+be contacted for updates using its pinned key. Sequence numbers decide
+which note wins even when the clocks disagree.
+
+The machine signs the UTF-8 domain `pardner/hub-note/v1` followed by the
+canonical JSON of every field except `signature`. The signature is unpadded
+base64url. [The v1 schema](../lib/hub-note.js) fixes the service flags,
+promise, protocol versions and limits. Each offer commits to reachability,
+storage of the full accepted board, signatures and project records, and
+forwarding them unchanged to every current member. The machine can read
+all that data. Enrollment and delivery leases are separate services.
+No note grants membership, a role or permission to act as another Actor.
+
+The first download and authenticated native sync carry these records in
+the signature document. Each root key `hub.note:<signer>` holds a binary
+canonical JSON array of one or two notes of at most 4,096 bytes each.
+Renewals never enter the membership proof. Verify the project, signer and
+current membership independently of the peer that delivered the document.
+Reconsider an uncertified signer when membership changes. Only membership
+records identify the person behind a machine.
+
+Read all concurrent values. Keep the highest number for each signer in
+`records.sqlite`, including after expiry or retirement. Ignore older notes
+and identical retries. At an equal number, retain the first two distinct
+envelopes in canonical lexical order as evidence of conflict. Only a higher
+verified number clears a conflict. Restore missing or superseded slots from
+the saved records. A different enrolled machine cannot replace an offer.
+
+The replica checks for a conflict, retirement, removal or incompatible
+protocol versions before opening a connection. A signed address alone
+does not update the saved route. Reachability still has to be observed,
+and a member with only one contact cannot detect everything it withholds.
+
 ## Contract for first download
 
 [#306](https://github.com/depatchedmode/pardner/issues/306) can build its
