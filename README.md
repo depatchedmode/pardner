@@ -173,7 +173,9 @@ pardner --token-file alpha.json todo add TASK --to ACTOR \
   shows the request's revision and the task's conflicts, linked commits and issue
   links; no recommendation or revision to review is recorded yet. Open the task to
   leave your findings in the same thread, then press **Mark done** on the entry or
-  check off the to-do below the task description.
+  check off the to-do below the task description. Below your requests,
+  **Shared judgments** lists every vein ready for a verdict, for every Actor, with
+  the reason; each opens the vein on **Goals**.
 
 A to-do keeps its own assignment and completion. **Hand off work** passes
 responsibility for the task itself. Each person has one agent per harness in a project.
@@ -292,8 +294,9 @@ with `pardner up`.
 - **Task** is one unit of work, never larger than a branch. An assigned to-do
   tracks a follow-up in the same discussion, such as a review or question.
 - **Vein** is an approach toward a goal. Tasks can serve several veins. A vein
-  prompts for a verdict when each of its tasks has an outcome in every current
-  alternative.
+  prompts for a verdict when it has no outcome and each of its readable tasks has
+  an outcome in every current alternative. **Ready for a verdict** on Goals says so in
+  words; it does not mean the vein is approved.
 - **Goal** is the result several veins can pursue.
 
 Tasks, veins and goals show **Open** until they have an outcome. The three outcomes

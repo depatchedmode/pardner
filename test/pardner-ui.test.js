@@ -2654,3 +2654,78 @@ for (const engine of [chromium, webkit]) it(`shows the standalone service page a
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+for (const engine of [chromium, webkit]) it(`lists every vein ready for a verdict under Shared judgments in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, { actors: [{ id: 'builder', kind: 'agent', displayName: 'Builder' }, { id: 'reviewer', kind: 'agent', displayName: 'Reviewer' }] },
+    async ({ page, open, operate, show, doc, actorId }) => {
+      // Alice views the board. Builder creates every vein and task, and Reviewer is assigned each task.
+      const { result: { veinId: release, goalId } } = await operate('vein.create', { title: 'Release checks', goal: { title: 'Ship the first release' } }, 'builder')
+      const docs = (await operate('vein.create', { title: 'Docs pass', goalId }, 'builder')).result.veinId
+      const going = (await operate('vein.create', { title: 'Still going', goalId }, 'builder')).result.veinId
+      const task = async (title, veinId) => {
+        const { result: { taskId } } = await operate('task.create', { title, assignee: 'reviewer' }, 'builder')
+        await operate('task.link-vein', { veinId, taskId }, 'builder')
+        return taskId
+      }
+      const ended = [await task('Check the logs', release), await task('Check the notes', release), await task('Write the guide', docs), await task('Draft the post', going)]
+      await task('Edit the post', going)
+      const { result: { taskId: unrelated } } = await operate('task.create', { title: 'Unrelated work' }, 'builder')
+      await operate('todo.add', { taskId: unrelated, to: actorId, text: 'Look at the unrelated work.' }, 'builder')
+
+      await open()
+      await page.getByRole('button', { name: 'My to-dos' }).click()
+      const inbox = page.getByRole('region', { name: 'My to-dos' })
+      const judgments = page.getByRole('region', { name: 'Shared judgments' })
+      await inbox.locator('li[data-request-id]').waitFor()
+      await judgments.getByText('No vein is waiting for a verdict.', { exact: true }).waitFor()
+      assert.ok(await inbox.evaluate((requests, shared) => Boolean(requests.compareDocumentPosition(shared) & Node.DOCUMENT_POSITION_FOLLOWING),
+        await judgments.elementHandle()), 'Shared judgments follows the assigned requests')
+
+      for (const taskId of ended) {
+        const { revisions } = await show('task', taskId)
+        await operate('task.update', { taskId, updates: { outcome: 'completed' }, expectedRevisions: { outcome: revisions.outcome } }, 'reviewer')
+      }
+      const veins = (await doc()).veins
+      const order = [release, docs].sort((a, b) => veins[a].created_at.localeCompare(veins[b].created_at) || a.localeCompare(b))
+      const items = judgments.locator('li[data-judgment-vein-id]')
+      const listed = () => items.evaluateAll(entries => entries.map(entry => entry.dataset.judgmentVeinId))
+      await eventually(async () => (await listed()).join() === order.join())
+      const itemText = async veinId => (await judgments.locator(`li[data-judgment-vein-id="${veinId}"]`).innerText()).replace(/\s+/g, ' ')
+      const releaseReason = 'All 2 readable linked tasks have an outcome, and no competing edit clears any of them. The vein has no outcome yet.'
+      for (const part of ['Release checks', releaseReason]) assert.ok((await itemText(release)).includes(part), `${part} in: ${await itemText(release)}`)
+      for (const part of ['Docs pass', 'Its one readable linked task has an outcome, and no competing edit clears it. The vein has no outcome yet.']) {
+        assert.ok((await itemText(docs)).includes(part), `${part} in: ${await itemText(docs)}`)
+      }
+      assert.equal(await judgments.getByText('Still going').count(), 0, 'a vein with an open task is not listed')
+      assert.equal(await judgments.getByText(/approved/i).count(), 0)
+      assert.equal(await inbox.getByText('Release checks').count(), 0, 'a shared judgment is not an assigned request')
+      assert.equal(await inbox.locator('li[data-request-id]').count(), 1)
+      if (process.env.PARDNER_TODO_SCREENSHOTS) await page.screenshot({ path: `${process.env.PARDNER_TODO_SCREENSHOTS}/judgments-${engine.name()}.png` })
+
+      // By keyboard, from My to-dos to the second listed vein on Goals: focus lands on that vein, not the first.
+      const focused = locator => locator.evaluate(element => element === document.activeElement)
+      assert.equal(order[1], docs)
+      const openDocs = judgments.getByRole('button', { name: 'Docs pass · Open in Goals', exact: true })
+      await page.getByRole('button', { name: 'My to-dos' }).focus()
+      for (let step = 0; step < 60 && !await focused(openDocs); step++) await page.keyboard.press(engine === webkit ? 'Alt+Tab' : 'Tab')
+      assert.ok(await focused(openDocs), 'the vein takes focus by keyboard')
+      await page.keyboard.press('Enter')
+      await page.getByRole('tab', { name: 'Goals', selected: true }).waitFor()
+      const goalsView = page.getByRole('region', { name: 'Goals' })
+      await eventually(() => page.evaluate(() => document.activeElement?.closest('li[data-vein-id]')?.dataset.veinId), 'a vein on Goals takes focus')
+      assert.equal(await page.evaluate(() => document.activeElement.closest('li[data-vein-id]').dataset.veinId), docs)
+      assert.ok(await focused(goalsView.locator(`li[data-vein-id="${docs}"] .vein-title`)))
+      for (const [veinId, reason] of [[docs, 'Its one readable linked task has an outcome, and no competing edit clears it. The vein has no outcome yet.'], [release, releaseReason]]) {
+        const rowText = (await goalsView.locator(`li[data-vein-id="${veinId}"]`).innerText()).replace(/\s+/g, ' ')
+        for (const part of ['Ready for a verdict', reason]) assert.ok(rowText.includes(part), `${part} in: ${rowText}`)
+      }
+      if (process.env.PARDNER_TODO_SCREENSHOTS) await page.screenshot({ path: `${process.env.PARDNER_TODO_SCREENSHOTS}/judgments-goals-${engine.name()}.png` })
+
+      // Giving the vein an outcome takes it off the list.
+      await page.getByRole('tab', { name: 'Tasks' }).click()
+      await eventually(async () => (await listed()).join() === order.join())
+      const { revisions } = await show('vein', release)
+      await operate('vein.update', { veinId: release, updates: { outcome: 'completed' }, expectedRevisions: { outcome: revisions.outcome } }, 'builder')
+      await eventually(async () => (await listed()).join() === docs)
+    })
+})

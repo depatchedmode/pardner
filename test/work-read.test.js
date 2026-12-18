@@ -4,15 +4,17 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { getHeads, save } from '@automerge/automerge'
+import { change, clone, getHeads, save } from '@automerge/automerge'
 import { DurableRepo } from '../lib/durable-repo.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { Workspace, createWorkspaceData } from '../lib/workspace.js'
 import { encodeBoardVersion } from '../lib/board-version.js'
 import { WORK_PAGE_SIZE, readWork } from '../lib/work-read.js'
 import { testGenesis } from '../support/genesis.js'
+import { board, run } from '../support/activity-fixture.js'
+import { plain, taskState } from '../lib/workspace-schema.js'
 import { boardTasks, boardTodos } from '../support/work-oracle.js'
-import { openRequests } from '../shared/requests.js'
+import { openRequests, verdictReason, verdictsDue } from '../shared/requests.js'
 
 const actors = [
   { id: 'alice', handle: 'alice', kind: 'human' },
@@ -175,6 +177,64 @@ describe('scoped work read', () => {
     const order = ['comment-c', 'comment-a', 'comment-b']
     assert.deepEqual(openRequests(doc, 'reviewer').map(request => request.id), order)
     assert.deepEqual(boardTodos(doc, 'reviewer').map(request => request.id), order)
+  })
+
+  it('lists the veins ready for a verdict, whoever made them, with the reason the rule gives', { timeout: 60000 }, async () => {
+    await withWorkspaces(async workspace => {
+      const { result: { veinId: release, goalId } } = await command(workspace, 'vein.create', { title: 'Release checks', goal: { title: 'Ship' } }, 'builder')
+      const docs = (await command(workspace, 'vein.create', { title: 'Docs pass', goalId }, 'builder')).result.veinId
+      const going = (await command(workspace, 'vein.create', { title: 'Still going', goalId }, 'builder')).result.veinId
+      const settled = (await command(workspace, 'vein.create', { title: 'Settled', goalId }, 'builder')).result.veinId
+      await command(workspace, 'vein.create', { title: 'No tasks', goalId }, 'builder')
+      const task = async veinId => {
+        const { result: { taskId } } = await command(workspace, 'task.create', { title: `Task for ${veinId}`, assignee: 'reviewer' }, 'builder')
+        await command(workspace, 'task.link-vein', { veinId, taskId }, 'builder')
+        return taskId
+      }
+      const ended = [await task(release), await task(release), await task(docs), await task(going), await task(settled)]
+      await task(going)
+      for (const taskId of ended) await command(workspace, 'task.update', updates(workspace, taskId, { outcome: 'completed' }), 'reviewer')
+      const { revisions } = workspace.veinContext(settled)
+      await command(workspace, 'vein.update', { veinId: settled, updates: { outcome: 'completed' }, expectedRevisions: { outcome: revisions.outcome } }, 'builder')
+      const { veins, goals } = wire(workspace.snapshot())
+      const due = verdictsDue(veins, goals)
+      assert.ok(due.every(vein => vein.onGoals), 'each vein is listed under its goal on Goals')
+      assert.deepEqual(due.map(vein => vein.id).sort(), [docs, release].sort(), 'not a vein with an open task, with an outcome, or with no tasks')
+      assert.deepEqual(Object.fromEntries(due.map(vein => [vein.id, vein.reason])), {
+        [release]: 'All 2 readable linked tasks have an outcome, and no competing edit clears any of them. The vein has no outcome yet.',
+        [docs]: 'Its one readable linked task has an outcome, and no competing edit clears it. The vein has no outcome yet.',
+      })
+    })
+  })
+
+  it('orders veins ready for a verdict oldest first, then by ID', () => {
+    const at = '2026-12-17T10:00:00.000Z'
+    const vein = (id, created_at, readyForVerdict = true, goalIds = ['goal-a']) => [id, { id, title: id, created_at, readyForVerdict, taskIds: ['task-a'], goalIds }]
+    const veins = Object.fromEntries([vein('vein-b', at), vein('vein-a', at), vein('vein-c', '2026-12-17T09:00:00.000Z', true, ['goal-gone']),
+      vein('vein-d', '2026-12-17T08:00:00.000Z', false)])
+    const due = verdictsDue(veins, { 'goal-a': { id: 'goal-a' } })
+    assert.deepEqual(due.map(item => item.id), ['vein-c', 'vein-a', 'vein-b'])
+    // Goals lists a vein under its goals, so a vein whose goal cannot be read has no row there to open.
+    assert.deepEqual(due.map(item => item.onGoals), [false, true, true])
+    assert.equal(verdictReason(veins['vein-a']), 'Its one readable linked task has an outcome, and no competing edit clears it. The vein has no outcome yet.')
+  })
+
+  it('counts only the readable linked tasks in the reason a vein is ready', () => {
+    let { doc } = board()
+    const step = request => { const result = run(doc, request); doc = result.doc; return result.event.result }
+    const { goalId } = step({ type: 'goal.create', payload: { title: 'Goal' } })
+    const { veinId } = step({ type: 'vein.create', payload: { title: 'Vein', goalId } })
+    const [done, lost] = [step({ type: 'task.create', payload: { title: 'Done' } }).taskId, step({ type: 'task.create', payload: { title: 'Lost' } }).taskId]
+    for (const taskId of [done, lost]) step({ type: 'task.link-vein', payload: { taskId, veinId } })
+    step({ type: 'task.update', payload: { taskId: done, updates: { outcome: 'completed' }, expectedRevisions: { outcome: taskState(doc, done).revisions.outcome } } })
+    const snapshot = source => new Workspace({ handle: { doc: () => source }, replicaId: 'replica-test', workspaceId: plain(source.workspaceId) }).snapshot()
+    assert.deepEqual(verdictsDue(snapshot(doc).veins, snapshot(doc).goals), [], 'one linked task has no outcome yet')
+    // One of the two linked task records becomes unreadable: the existing rule leaves it out, and the reason says so.
+    const unreadable = snapshot(change(clone(doc), draft => { draft.tasks[lost] = null }))
+    assert.ok(unreadable.unreadable.some(item => item.id === lost))
+    assert.deepEqual(verdictsDue(unreadable.veins, unreadable.goals).map(vein => [vein.id, vein.reason]), [
+      [veinId, 'Its one readable linked task has an outcome, and no competing edit clears it. The vein has no outcome yet.'],
+    ])
   })
 
   it('returns a bounded page by default and every match only when asked', { timeout: 60000 }, async () => {

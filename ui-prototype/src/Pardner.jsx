@@ -17,7 +17,7 @@ import { isNewComment, newReceipts } from './comments.js'
 import { mentionHint, remarkMentionChips, unmatchedHandles } from './mentions.js'
 import { describeEvent, sortEvents, table } from './events.js'
 import { boardData, dictionary } from './board-data.js'
-import { openRequests } from '../../shared/requests.js'
+import { openRequests, verdictReason, verdictsDue } from '../../shared/requests.js'
 import RequestEntry, { entryPlace, requestFocusTarget } from './RequestEntry.jsx'
 import { emptyFields, unreadableLines } from './unreadable.js'
 import { useActivityPages } from './activity-pages.js'
@@ -846,6 +846,8 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const showRequests = Boolean(actor) && todoFilter === actor
   const requests = showRequests ? openRequests(doc, actor).filter(request => activeFilterCount === 1
     || (Object.hasOwn(doc.tasks, request.taskId) && taskMatches(doc.tasks[request.taskId]))) : []
+  // Beside them, every vein ready for a verdict: veins have no responsible Actor, so these are shared with everyone.
+  const judgments = showRequests ? verdictsDue(veins, goals) : []
   const showVein = (veinId) => showBoard({ vein: veinId })
   const shownActivityActor = actors[activityActor] ? activityActor : ''
   const visibleEvents = sortEvents(activityRows({ activity: feed.entries, attribution: doc.attribution }))
@@ -872,6 +874,15 @@ export function Workspace({ config, reloadConfiguration, session }) {
       const goal = document.querySelector(`.goal[data-goal-id="${CSS.escape(goalId)}"]`)
       goal?.scrollIntoView({ block: 'start' })
       goal?.focus({ preventScroll: true })
+    }
+    setView('goals')
+  }
+  const openVeinOnGoals = veinId => {
+    focusAfterView.current = () => {
+      const title = document.querySelector(`.goal li[data-vein-id="${CSS.escape(veinId)}"] > .vein-title`)
+      if (!title) return viewNav.current?.querySelector('[aria-selected="true"]')?.focus()
+      title.scrollIntoView({ block: 'center' })
+      title.focus({ preventScroll: true })
     }
     setView('goals')
   }
@@ -1054,7 +1065,8 @@ export function Workspace({ config, reloadConfiguration, session }) {
         <TabsPanel value="board" className="board-panel" keepMounted>
           {view === 'board' && !showRequests && tasks.length === 0 && emptyBoard}
           {/* The heading stays when the last request closes, so focus has somewhere to land. */}
-          {view === 'board' && showRequests && <section className="requests" aria-label="My to-dos">
+          {view === 'board' && showRequests && <div className="inbox">
+          <section className="requests" aria-label="My to-dos">
             <h2 tabIndex={-1}>My to-dos <span className="count">{requests.length}</span></h2>
             {requests.length === 0 ? emptyBoard : <ol>
               {requests.map(item => <RequestEntry key={item.id} entry={item} actorName={id => actorName(actors, id)}
@@ -1069,7 +1081,21 @@ export function Workspace({ config, reloadConfiguration, session }) {
                   void submit('todo.complete', { commentId: item.id })
                 }} />)}
             </ol>}
-          </section>}
+          </section>
+          <section className="judgments" aria-label="Shared judgments">
+            <h2>Shared judgments <span className="count">{judgments.length}</span></h2>
+            {judgments.length === 0 ? <p className="judgments-empty">No vein is waiting for a verdict.</p> : <ol>
+              {judgments.map(vein => <li key={vein.id} className="request" data-judgment-vein-id={vein.id}>
+                {vein.onGoals ? <button type="button" className="request-task" aria-label={`${vein.title} · Open in Goals`} onClick={() => openVeinOnGoals(vein.id)}>
+                  <strong><bdi>{vein.title}</bdi></strong>
+                  <span className="task-meta">Open in Goals</span>
+                </button> : <p className="request-task"><strong><bdi>{vein.title}</bdi></strong></p>}
+                <p className="judgment-reason">{vein.reason}</p>
+                {!vein.onGoals && <p className="muted">Goals can’t show this vein: its goal can’t be read.</p>}
+              </li>)}
+            </ol>}
+          </section>
+          </div>}
           {view === 'board' && !showRequests && (
           <div className="board" ref={boardViewport} data-filtered={Boolean(stateFilter)} style={{ '--columns': WORK_STATES.length }}
             onFocusCapture={event => {
@@ -1369,6 +1395,7 @@ function Goals({ goals, veins, openTodos, showVein, actor, actors, attribution =
                     {vein.readyForVerdict && <span className="verdict-label">Ready for a verdict</span>}
                     {vein.readyForVerdict && openCount > 0 && <span className="muted">{openTodoLabel(openCount)}</span>}
                   </div>
+                  {vein.readyForVerdict && <p className="muted verdict-reason">{verdictReason(vein)}</p>}
                   {conflicts('vein', vein)}
                   {recordId === vein.id && noticeGoal === goal.id && errorNotice}
                 </li>

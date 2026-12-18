@@ -15,9 +15,13 @@ revisions before a mutation requiring them; register an Actor first (the first
 registration bootstraps itself; later ones need an existing `--actor`). Open the
 browser through `pardner client up --output-file` (the board authors as the
 signed-in Actor). The **Goals** view groups veins by goal and shows **Ready for
-a verdict** and **Conflicting edits** when applicable. Use the outcome selects
-to record a verdict or outcome. A vein button filters the board and clears the
-state filter.
+a verdict** (with the reason, from `verdictReason` in `shared/requests.js`) and
+**Conflicting edits** when applicable. Use the outcome selects to record a
+verdict or outcome. A vein button filters the board and clears the state filter.
+While **My to-dos** is pressed, **Shared judgments** lists every vein ready for a
+verdict for every Actor (`verdictsDue`, oldest first, then by ID); each entry
+opens the vein on Goals with focus on its button. A vein whose goal can't be read
+has no row on Goals, so its entry says so instead of offering the button.
 
 The desktop client list-filter test in `test/client-cli.test.js` exercises invalid
 outcomes for all three lists, unknown vein and goal IDs (including titles), and
@@ -27,6 +31,11 @@ valid filters with empty or matching results through the project proxy.
 
 Run `node --test test/pardner-cli-veins.test.js test/veins-goals.test.js`, and
 `npm run test:ui` for the Goals view and vein filter in `test/pardner-ui.test.js`.
+The same file drives Shared judgments in Chromium and WebKit for an Actor who
+neither created the veins nor is assigned their tasks: the empty state, the order
+and reasons, a vein with an open task left out, the keyboard path to the vein on
+Goals and the reason there, and removal once the vein has an outcome.
+`test/work-read.test.js` checks `verdictsDue` against a real board read and its order.
 The browser test delays the live update for a raced vein outcome. The alert names
 the stored Outcome, says the selection was not saved, and does not claim a draft
 was preserved; once updates flow again it names who saved it. Dismissing it must
