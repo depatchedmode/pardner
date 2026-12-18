@@ -60,7 +60,8 @@ entry, and completing one leaves the other. By keyboard only, it opens an entry'
 Evidence (the request text's revision, "No recommendation supplied", "No revision
 named", and the task's competing titles, linked commit and issue link, labelled as
 the task's) and presses Mark done: focus lands on the next entry, else the previous
-one, else the My to-dos heading. Open an ended task with a review assigned to you, check it off
+one, else the My to-dos heading. Shared judgments, after the requests, is covered
+in [Goals and veins](goals-veins.md). Open an ended task with a review assigned to you, check it off
 below the description. Confirm the activity entry in Comments jumps to the
 checklist item and shows who finished it and when. The checklist appends the
 underlined Actor handle to the instruction, including after a Markdown list.
