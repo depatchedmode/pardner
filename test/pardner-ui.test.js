@@ -2700,10 +2700,11 @@ for (const engine of [chromium, webkit]) it(`lists every vein ready for a verdic
       assert.equal(await judgments.getByText(/approved/i).count(), 0)
       assert.equal(await inbox.getByText('Release checks').count(), 0, 'a shared judgment is not an assigned request')
       assert.equal(await inbox.locator('li[data-request-id]').count(), 1)
+      if (process.env.PARDNER_TODO_SCREENSHOTS) await page.screenshot({ path: `${process.env.PARDNER_TODO_SCREENSHOTS}/judgments-${engine.name()}.png` })
 
       // By keyboard, from My to-dos to the vein on Goals.
       const focused = locator => locator.evaluate(element => element === document.activeElement)
-      const openRelease = judgments.getByRole('button', { name: 'Open vein Release checks in Goals', exact: true })
+      const openRelease = judgments.getByRole('button', { name: 'Release checks · Open in Goals', exact: true })
       await page.getByRole('button', { name: 'My to-dos' }).focus()
       for (let step = 0; step < 60 && !await focused(openRelease); step++) await page.keyboard.press(engine === webkit ? 'Alt+Tab' : 'Tab')
       assert.ok(await focused(openRelease), 'the vein takes focus by keyboard')
@@ -2713,6 +2714,7 @@ for (const engine of [chromium, webkit]) it(`lists every vein ready for a verdic
       await eventually(() => focused(releaseRow.locator('.vein-title')), 'the vein on Goals takes focus')
       const rowText = (await releaseRow.innerText()).replace(/\s+/g, ' ')
       for (const part of ['Ready for a verdict', releaseReason]) assert.ok(rowText.includes(part), `${part} in: ${rowText}`)
+      if (process.env.PARDNER_TODO_SCREENSHOTS) await page.screenshot({ path: `${process.env.PARDNER_TODO_SCREENSHOTS}/judgments-goals-${engine.name()}.png` })
 
       // Giving the vein an outcome takes it off the list.
       await page.getByRole('tab', { name: 'Tasks' }).click()

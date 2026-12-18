@@ -19,3 +19,20 @@ export function openRequests({ comments, tasks }, actorId) {
     .map(comment => requestItem(comment, Object.hasOwn(tasks, comment.taskId) ? tasks[comment.taskId] : undefined))
     .sort(requestOrder)
 }
+
+// A vein is ready for a verdict when it has no outcome, it has linked tasks, every one can be read, and every one has an
+// outcome that no competing edit clears (`veinSummary` in lib/workspace-schema.js). Veins have no responsible Actor, so
+// every Actor sees these as shared judgments, apart from the requests assigned to them.
+
+/** Why vein `vein` (a vein summary that is ready for a verdict) is ready, in the rule's own terms. */
+export function verdictReason({ taskIds }) {
+  return `${taskIds.length === 1 ? 'Its one linked task has an outcome, and no competing edit clears it.'
+    : `All ${taskIds.length} linked tasks have an outcome, and no competing edit clears any of them.`} The vein has no outcome yet.`
+}
+
+/** The veins ready for a verdict on a full board read (vein summaries by ID), oldest first, then by ID, each with its reason. */
+export function verdictsDue(veins) {
+  return Object.values(veins).filter(vein => vein.readyForVerdict)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
+    .map(vein => ({ ...vein, reason: verdictReason(vein) }))
+}

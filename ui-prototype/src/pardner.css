@@ -350,17 +350,21 @@ nav label {
 .board-empty p {
   margin: 0;
 }
-.requests {
+.requests,
+.judgments {
   max-width: var(--measure-prose);
   padding-inline: 20px;
 }
-.requests h2 {
+.judgments {
+  margin-top: 24px;
+}
+:is(.requests, .judgments) h2 {
   display: flex;
   align-items: baseline;
   gap: 0.5em;
   margin: 0 0 12px;
 }
-.requests > ol {
+:is(.requests, .judgments) > ol {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -377,7 +381,7 @@ nav label {
   border-radius: var(--radius-control);
   overflow-wrap: anywhere;
 }
-.request :is(.request-meta, .request-closes) {
+.request :is(.request-meta, .request-closes, .judgment-reason) {
   margin: 0;
   line-height: var(--leading-caption);
   color: var(--muted);
@@ -408,6 +412,10 @@ nav label {
 }
 .requests .board-empty {
   margin-inline: 0;
+}
+.judgments-empty {
+  margin: 0;
+  color: var(--muted);
 }
 .request-evidence {
   width: 100%;
@@ -1185,6 +1193,10 @@ input[aria-invalid='true'] {
 .verdict-label {
   color: var(--warning);
 }
+.goal li > .verdict-reason {
+  flex-basis: 100%;
+  margin: 0;
+}
 code {
   overflow-wrap: anywhere;
 }
@@ -1296,8 +1308,8 @@ code, pre {
     flex-direction: column;
     padding-block-end: 0;
   }
-  /* The board scrolls in its columns; the request list that replaces it scrolls on its own. */
-  .board-panel > .requests {
+  /* The board scrolls in its columns; the request lists that replace it scroll on their own. */
+  .board-panel > .inbox {
     flex: 1 1 0;
     min-height: 0;
     overflow-y: auto;
@@ -1425,7 +1437,8 @@ code, pre {
   .board-empty {
     margin-inline: 16px;
   }
-  .requests {
+  .requests,
+  .judgments {
     padding-inline: 8px;
   }
   .side-panel {
