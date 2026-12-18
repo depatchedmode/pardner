@@ -493,6 +493,20 @@ claim newly available work. Successful claim request IDs are retained for one ho
 after lease expiry, with bounded per-Actor and ledger-wide retention. Expired,
 released, or superseded tokens cannot acknowledge work.
 
+`mentions pending` also says whether the request behind each mention is still
+open. A mention whose comment is an assigned to-do carries `request`: its `id`
+(the to-do ID that `todos` lists), `open`, its `assignee`, `closedAt` once the
+assignee has completed it, and a `line` in words, such as
+`Request 006efa23, open until reviewer completes it` or
+`Request a2def49a, closed by reviewer on 2026-12-18` (the UTC date). A plain
+@mention has no `request`. Delivery and the request stay separate: completing
+the to-do leaves its mention pending, and acknowledging the mention leaves the
+request open. The command reads each mention’s task on this replica; when it
+can’t read the task or the comment there, for example before they have synced,
+or can’t read what the request’s status comes from (the comment’s assignee, its
+completion, or the maps holding them), `request` has `id` and `open` null and
+`unreadable` says why, rather than guessing that the request is open.
+
 New dispatch requires the hub. `HUB_UNAVAILABLE` does not prevent an agent from
 continuing accepted work and saving comments or task operations locally. External
 side effects still need harness-level idempotency; a delivery acknowledgement is

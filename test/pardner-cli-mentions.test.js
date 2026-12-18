@@ -6,7 +6,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startClient } from '../lib/client-service.js'
-import { cli } from '../support/cli-resources.js'
+import * as A from '@automerge/automerge'
+import { annotateRequests } from '../lib/cli.js'
+import { Workspace } from '../lib/workspace.js'
+import { plain } from '../lib/workspace-schema.js'
+import { board, run } from '../support/activity-fixture.js'
+import { cli, startCliService } from '../support/cli-resources.js'
 import { joinApproved } from '../support/enrollment.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
 
@@ -119,4 +124,109 @@ it('claims, releases, and acknowledges hub deliveries through a joined machine�
     await alice?.client.stop()
     await rm(root, { recursive: true, force: true })
   }
+})
+
+it('says whether the request behind each pending mention is open, and leaves the mention pending once its to-do is completed', { timeout: 60000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-requests-'))
+  const service = await startCliService(directory)
+  const run = async (args, actor) => {
+    const output = await cli(directory, [...args, '--actor', actor])
+    assert.equal(output.code, 0, output.stdout + output.stderr)
+    return output.result
+  }
+  try {
+    for (const [id, kind] of [['alice', 'human'], ['builder', 'agent'], ['reviewer', 'agent']]) await run(['actors', 'register', id, '--handle', id, '--kind', kind], 'alice')
+    const { result: { taskId } } = await run(['task', 'create', '--title', 'Release evidence'], 'alice')
+    const asked = await run(['todo', 'add', taskId, '--to', 'reviewer', '--message', 'Check the logs'], 'builder')
+    const plain = await run(['comment', taskId, '@reviewer the logs are attached'], 'alice')
+    const [requestId] = (await run(['todos'], 'reviewer')).todos.map(todo => todo.id)
+    assert.equal(requestId, asked.result.commentId)
+    const pending = async () => {
+      const { mentions } = await run(['mentions', 'pending'], 'reviewer')
+      return Object.fromEntries(mentions.map(mention => [mention.commentId, mention]))
+    }
+
+    const open = await pending()
+    assert.deepEqual(Object.keys(open).sort(), [requestId, plain.result.commentId].sort())
+    assert.deepEqual(open[requestId].request, { id: requestId, open: true, assignee: 'reviewer',
+      line: `Request ${requestId.slice(8, 16)}, open until reviewer completes it` })
+    assert.equal(open[requestId].deliveryState, 'pending')
+    assert.ok(!Object.hasOwn(open[plain.result.commentId], 'request'), 'a plain mention is not a request')
+
+    await run(['todo', 'complete', requestId], 'reviewer')
+    const completion = (await run(['show', taskId], 'reviewer')).comments.find(comment => comment.id === requestId).todo.completion
+    const closed = await pending()
+    assert.equal(closed[requestId].deliveryState, 'pending', 'completing a to-do acknowledges no mention')
+    assert.deepEqual(closed[requestId].request, { id: requestId, open: false, assignee: 'reviewer', closedAt: completion.timestamp,
+      line: `Request ${requestId.slice(8, 16)}, closed by reviewer on ${completion.timestamp.slice(0, 10)}` })
+    const { request: _request, ...delivery } = closed[requestId]
+    const { request: _open, ...before } = open[requestId]
+    assert.deepEqual(delivery, before, 'the mention itself is as the ledger gives it')
+    assert.ok(!Object.hasOwn(closed[plain.result.commentId], 'request'))
+  } finally {
+    await service.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('says per mention when it cannot read the comment behind it, rather than guessing whether a request is open', async () => {
+  const mention = (id, taskId, commentId) => ({ id, taskId, commentId, toActorId: 'reviewer', deliveryState: 'pending' })
+  const reads = []
+  const readTask = async taskId => {
+    reads.push(taskId)
+    if (taskId === 'task-missing') throw Object.assign(new Error('Unknown task "task-missing"'), { code: 'NOT_FOUND' })
+    return { comments: [{ id: 'comment-plain', taskId }] }
+  }
+  const mentions = [mention('mention-a', 'task-missing', 'comment-a'), mention('mention-b', 'task-missing', 'comment-b'),
+    mention('mention-c', 'task-here', 'comment-gone'), mention('mention-d', 'task-here', 'comment-plain')]
+  const annotated = await annotateRequests(mentions, readTask)
+  assert.deepEqual(reads, ['task-missing', 'task-here'], 'each task is read once')
+  const unread = reason => ({ id: null, open: null, unreadable: reason, line: `Can’t tell whether this mention is a request: ${reason}` })
+  assert.deepEqual(annotated.map(item => item.request), [
+    unread('Task task-missing can’t be read here: Unknown task "task-missing"'),
+    unread('Task task-missing can’t be read here: Unknown task "task-missing"'),
+    unread('Comment comment-gone isn’t readable on this replica’s copy of task task-here'),
+    undefined,
+  ])
+  assert.deepEqual(annotated.map(({ request: _request, ...item }) => item), mentions)
+})
+
+// A context read leaves out, or reads as empty, what it can't read. Read here, an unreadable completion would look like
+// an open request and an unreadable assignee like a plain mention, so each says it can't tell, and the others still read.
+it('says it can’t tell a mention’s request status when what it is read from can’t be read', () => {
+  let { doc } = board()
+  const step = request => { const result = run(doc, request); doc = result.doc; return result.event.result }
+  const { taskId } = step({ type: 'task.create', payload: { title: 'Review' } })
+  const todo = text => step({ type: 'todo.add', payload: { taskId, to: 'alice', text } }).commentId
+  const [done, open, odd] = [todo('Check the notes'), todo('Check the logs'), todo('Check the dates')]
+  const plainComment = step({ type: 'comment.add', payload: { taskId, text: 'Thanks @bob' } }).commentId
+  for (const commentId of [done, odd]) step({ type: 'todo.complete', payload: { commentId } })
+  const mentions = [done, open, odd, plainComment].map(commentId => ({ id: `mention-${commentId}`, taskId, commentId, deliveryState: 'pending' }))
+  const annotate = source => annotateRequests(mentions, id => new Workspace({ handle: { doc: () => source }, replicaId: 'replica-test', workspaceId: plain(source.workspaceId) }).taskContext(id))
+  const statuses = async source => (await annotate(source)).map(item => item.request === undefined ? 'plain' : item.request.open === null ? 'unknown' : item.request.open ? 'open' : 'closed')
+  const damaged = edit => A.change(A.clone(doc), edit)
+
+  return (async () => {
+    assert.deepEqual(await statuses(doc), ['closed', 'open', 'closed', 'plain'])
+    // The completion of `done` holds an actor that isn't text: it can't be read, so `done` can't be told; the rest can.
+    assert.deepEqual(await statuses(damaged(draft => { draft.todoCompletions[done].actorId = 7 })), ['unknown', 'open', 'closed', 'plain'])
+    // The assignee of `open` isn't text: read as no assignee, it would look like a plain mention.
+    assert.deepEqual(await statuses(damaged(draft => { draft.comments[open].assignedTo = 7 })), ['closed', 'unknown', 'closed', 'plain'])
+    // While the completions map can't be read, no to-do's status can be told; a plain mention doesn't depend on it.
+    const lost = await annotate(damaged(draft => { draft.todoCompletions = 'gone' }))
+    assert.deepEqual(lost.map(item => item.request?.open), [null, null, null, undefined])
+    assert.match(lost[0].request.line, /^Can’t tell whether this mention is a request: the board’s todoCompletions is/)
+    // While the comments map can't be read, none of them can be told, the plain mention included.
+    assert.deepEqual(await statuses(damaged(draft => { draft.comments = 'gone' })), ['unknown', 'unknown', 'unknown', 'unknown'])
+  })()
+})
+
+it('says a closed request’s date in UTC, and an unreadable completion time in words', async () => {
+  const mention = { id: 'mention-a', taskId: 'task-a', commentId: 'comment-a1b2c3d4e5f6' }
+  const closedAt = timestamp => ({ comments: [{ id: 'comment-a1b2c3d4e5f6', todo: { assignee: 'reviewer', completion: { actorId: 'reviewer', timestamp } } }] })
+  const [late] = await annotateRequests([mention], async () => closedAt('2026-11-01T23:59:00-08:00'))
+  assert.equal(late.request.line, 'Request a1b2c3d4, closed by reviewer on 2026-11-02')
+  assert.equal(late.request.closedAt, '2026-11-01T23:59:00-08:00')
+  const [odd] = await annotateRequests([mention], async () => closedAt('soon'))
+  assert.equal(odd.request.line, 'Request a1b2c3d4, closed by reviewer on an unreadable date')
 })
