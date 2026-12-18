@@ -46,6 +46,7 @@ const mib = kib => Math.round(kib / 102.4) / 10
 
 async function buildFixture(size, directory) {
   const { WorkspaceRuntime } = await import('../lib/workspace-runtime.js')
+  const { recordIdsOf } = await import('../lib/workspace-schema.js')
   const { prepareOperation } = await import('../lib/workspace-commands.js')
   const { ACTOR_CREDENTIAL_KEY_FILE } = await import('../lib/actor-token.js')
   const { COMPACTION_IDLE_MS } = await import('../lib/durable-repo.js')
@@ -91,7 +92,7 @@ async function buildFixture(size, directory) {
     await delay(COMPACTION_IDLE_MS + 1000)
     await runtime.repo.flush()
     const doc = runtime.docHandle.doc()
-    return { size, operations: Object.keys(doc.operations).length, matching, tasks: Object.keys(doc.tasks).length,
+    return { size, operations: Object.keys(doc.operations).length, matching, tasks: recordIdsOf(doc, 'task').length,
       comments: Object.keys(doc.comments).length, buildSeconds: Math.round((performance.now() - began) / 100) / 10 }
   } finally { await runtime.close() }
 }
