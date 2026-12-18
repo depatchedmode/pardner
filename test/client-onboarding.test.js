@@ -15,12 +15,16 @@ import { createHello, memberIn, respondHandshake } from '../lib/machine-handshak
 import { generateMachineKey, publicKeyFromMachineId } from '../lib/machine-key.js'
 import { agentNameQuery, agentNameRecord, buildJoinRequest, buildOffer, encodeInvitation, joinMac } from '../lib/enrollment.js'
 import { machineAnswer, verifyMachineAnswer } from '../lib/machine-response.js'
+import { SessionServer } from '../lib/machine-session.js'
+import { NetworkGate } from '../support/acceptance/network-gate.js'
+import { operatorClient } from '../support/client-directory.js'
 import { testProject } from '../support/machines.js'
 
 // Every fixture has an explicit loopback route unless `route: false` stands for a client started without --public-url.
 async function fixture(t, name, { route = true, agent = { harnessId: 'openai-codex', name: `${name} agent` } } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-client-'))
-  const client = await startClient({ directory, ...(route ? await sameComputerRoute() : { port: 0 }), deviceName: `${name} laptop`, setupAgent: agent })
+  const address = route === true ? await sameComputerRoute() : { port: 0, publicUrl: route || undefined }
+  const client = await startClient({ directory, ...address, deviceName: `${name} laptop`, setupAgent: agent })
   t.after(async () => { await client.stop(); await rm(directory, { recursive: true, force: true }) })
   const api = async (path, body, options = {}) => {
     const response = await fetch(`${client.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST',
@@ -137,11 +141,77 @@ test('missing invitation proof discards the private runtime and a retry reuses t
 
   const { project: joined } = await bob.call('/join', input)
   const entry = bob.client.project(joined.id)
+  assert.equal(entry.expectedHubId, alice.client.registry.machineKey.machineId)
   for (const [key, value] of Object.entries(attempt.runtimeCredentials)) assert.ok(entry[key] === value, `${key} is stable across retry`)
   const path = `/projects/${joined.id}/api/automerge`
   const { boardVersion } = await bob.call(`${path}/status`)
   const waited = await bob.call(`${path}/wait`, { after: boardVersion, timeoutMs: 50 })
   assert.equal(waited.reason, 'timeout')
+})
+
+test('after offline reopen, another current member at the saved route cannot answer for the hub', { timeout: 45000 }, async t => {
+  const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
+  t.after(() => gate.close())
+  const alice = await fixture(t, 'Alice', { route: gate.httpUrl })
+  gate.retarget({ httpUrl: alice.client.url })
+  const { project } = await alice.call('/projects', { name: 'Pinned hub', operationId: 'create' })
+  const base = `/projects/${project.id}`, api = `${base}/api/automerge`
+  const joinMember = async name => {
+    const member = await fixture(t, name)
+    const { invitation } = await alice.call(`${base}/invites`, { purpose: 'human', operationId: 'invite-' + name })
+    await enroll(member, alice, invitation)
+    return member
+  }
+  const other = await joinMember('Carol')
+  const key = other.client.registry.machineKey
+  await other.client.stop()
+  const bob = await joinMember('Bob')
+  const entry = bob.client.project(project.id)
+  assert.equal(entry.expectedHubId, alice.client.registry.machineKey.machineId)
+  assert.ok((await bob.client.membership(project.id)).machines.some(machine => machine.id === key.machineId))
+  gate.partition()
+  await bob.client.stop()
+
+  // Both HTTP consumers and the native socket must stop at the first signed reply, before confirmation.
+  const sessions = new SessionServer({ key, projectId: project.id, acceptRoute: route => route === entry.hubUrl })
+  let confirmations = 0
+  const server = createServer(async (req, res) => {
+    if (!req.url.endsWith('/session')) { confirmations++; res.writeHead(403).end(); return }
+    const body = JSON.parse(Buffer.concat(await req.toArray()))
+    const answer = machineAnswer(key, { projectId: project.id, method: 'POST', suffix: '/session', body }, 200, sessions.open(body.hello))
+    res.writeHead(200, { 'Content-Type': 'application/json', 'x-pardner-responder': answer.signer, 'x-pardner-response-signature': answer.signature })
+    res.end(JSON.stringify(answer.body))
+  })
+  const native = new WebSocketServer({ server })
+  native.on('connection', socket => {
+    void respondHandshake(socket, { key, projectId: project.id, role: 'hub', acceptRoute: route => route === entry.hubWsUrl,
+      admit: async () => { confirmations++; throw new Error('Unexpected confirmation') } }).catch(() => socket.terminate())
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    for (const socket of native.clients) socket.terminate()
+    native.close()
+    await new Promise(resolve => server.close(resolve))
+  })
+  const { service, call } = await operatorClient(bob.directory)
+  try {
+    const saved = await call(`${api}/operations`, { type: 'task.create', operationId: 'offline-pin', payload: { title: 'Pending' } })
+    assert.ok(saved.savedLocally && saved.syncPending)
+    gate.retarget({ httpUrl: `http://127.0.0.1:${server.address().port}` })
+    gate.partition(false)
+    const status = () => call(`${api}/status`)
+    const refused = await eventually(status, result => result.hubRefusal?.code === 'RESPONDER_NOT_MEMBER'
+      && result.acknowledgementError?.includes('saved hub identity'))
+    assert.ok(refused.savedLocally && refused.syncPending && !refused.hubConnected)
+    assert.equal((await call(`${base}/presence`)).available, false)
+    assert.ok(sessions.pending.size >= 2)
+    assert.equal(confirmations, 0)
+    assert.equal(service.project(project.id).expectedHubId, entry.expectedHubId)
+    gate.retarget({ httpUrl: alice.client.url })
+    await eventually(status, result => result.hubConnected && !result.syncPending)
+    assert.equal((await call(`${base}/presence`)).available, true)
+    assert.equal((await alice.call(`${api}/doc`)).doc.tasks[saved.result.taskId].title, 'Pending')
+  } finally { await service.stop() }
 })
 
 test('two real clients create, invite, join, save and share authenticated presence', { timeout: 45000 }, async t => {
@@ -250,6 +320,11 @@ test('offline restart preserves projects, identity, credentials and operation re
   await enroll(bob, alice, invitation.invitation)
   const { result: { project: local } } = await bob.api('/projects', { name: 'Local', operationId: 'local' })
   const identity = bob.client.registry.read().identity
+  // Before #256 the ready entry omitted the pin, but the matching approval already saved it.
+  const entry = bob.client.project(project.id)
+  bob.client.registry.update(state => { delete state.projects[entry.key].expectedHubId })
+  assert.throws(() => bob.client.hubPin({ ...entry, expectedHubId: undefined, id: local.id }), { code: 'HUB_PIN_UNAVAILABLE' })
+  assert.throws(() => bob.client.hubPin({ ...entry, expectedHubId: 'invalid' }), { code: 'HUB_PIN_UNAVAILABLE' })
   await alice.client.stop()
   const request = { type: 'task.create', operationId: 'offline', payload: { title: 'Offline save' } }
   const path = `/projects/${project.id}/api/automerge/operations`
@@ -259,6 +334,8 @@ test('offline restart preserves projects, identity, credentials and operation re
   await bob.client.stop()
   const restarted = await startClient({ directory: bob.directory })
   t.after(() => restarted.stop())
+  assert.equal(restarted.hubSession(restarted.project(project.id)).expectedResponder, entry.expectedHubId)
+  assert.equal(restarted.project(project.id).expectedHubId, undefined, 'opening does not rewrite the existing entry')
   assert.deepEqual(restarted.registry.read().identity, identity)
   const call = async (suffix, body) => {
     const response = await fetch(`${restarted.url}${CLIENT_API}${suffix}`, { method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${restarted.registry.read().operatorToken}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) })

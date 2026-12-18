@@ -298,7 +298,7 @@ it('publication is refused when local records show a removal after the grant, an
 })
 
 it('a crash after the rename finishes publication offline, and the receipt from the marker completes once', { timeout: 60000 }, async () => {
-  await withHub(async ({ root, hub, replica }) => {
+  await withHub(async ({ root, hub, replica, project }) => {
     const server = await hub()
     await edits(server, 2)
     const directory = join(root, 'replica')
@@ -315,6 +315,15 @@ it('a crash after the rename finishes publication offline, and the receipt from 
     assert.equal(await exists(join(directory, 'first-download', 'candidate')), false)
     assert.equal(JSON.parse(await readFile(join(directory, 'first-download', 'install.json'), 'utf8')).state, 'staged')
     assert.equal(server.store.pins.pins.size, 1, 'no receipt was sent')
+
+    // Recovering files alone must not let a private join publish without a fresh authenticated welcome.
+    const draft = join(root, 'unpublished')
+    await cp(directory, draft, { recursive: true })
+    const retry = replica(server, 0, draft, { joining: true, expectedHubId: project.owner.machineId })
+    retry.discoverDocument = async () => { throw Object.assign(new Error('No welcome'), { code: 'HUB_UNAVAILABLE' }) }
+    await assert.rejects(retry.init(), { code: 'HUB_UNAVAILABLE' })
+    const mismatch = replica(server, 0, draft, { joining: true, expectedHubId: project.keys[1].machineId })
+    await assert.rejects(mismatch.init(), { code: 'WORKSPACE_MISMATCH' })
 
     // Restart with the hub unreachable: recovery completes publication and the copy opens.
     const offline = replica(server, 0, directory, { hubUrl: 'http://127.0.0.1:9', hubWsUrl: 'ws://127.0.0.1:9/automerge' })
