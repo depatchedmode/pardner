@@ -249,6 +249,114 @@ test('reopening a signed HTTP session checks the pin before confirming or retryi
   assert.equal((await client.request('/people')).caller, project.keys[0].machineId)
 })
 
+test('a gateway failure discards the session and a delayed signed answer cannot complete an old save check', { timeout: 10000 }, async () => {
+  const project = testProject()
+  const { client, requests } = sessions(project)
+  const send = client.send, received = Promise.withResolvers(), release = Promise.withResolvers()
+  client.send = async (url, request) => {
+    const answer = await send(url, request)
+    const suffix = '/automerge/sync-ack'
+    if (url.endsWith(suffix)) {
+      const receipt = machineAnswer(project.owner, { ...request, projectId: project.projectId, suffix }, 200,
+        { acknowledged: true, hubHeads: [], hubSignatureHeads: [] })
+      received.resolve()
+      await release.promise
+      return receipt
+    }
+    if (url.endsWith('/unavailable')) return { status: 503, body: {} }
+    return answer
+  }
+  const pending = client.request('/automerge/sync-ack', { method: 'POST', body: { heads: [] } })
+  await received.promise
+  await assert.rejects(client.request('/unavailable'), { code: 'HUB_UNAVAILABLE' })
+  await client.request('/people')
+  release.resolve()
+  await assert.rejects(pending, { code: 'HUB_UNAVAILABLE' })
+  assert.notEqual(requests[0].session, requests[2].session)
+  assert.equal(requests.length, 3, 'a gateway error never replays the failed operation')
+})
+
+test('signed service and storage failures keep the authenticated HTTP session', async () => {
+  const project = testProject()
+  const { client, requests } = sessions(project)
+  const send = client.send, suffix = '/automerge/sync-ack'
+  await client.request('/people')
+  for (const [status, code] of [[503, 'LOCAL_SERVICE_UNAVAILABLE'], [507, 'STORAGE_FAILED']]) {
+    client.send = async (url, request) => {
+      const answer = await send(url, request)
+      if (!url.endsWith(suffix)) return answer
+      return machineAnswer(project.owner, { ...request, projectId: project.projectId, suffix }, status, { code })
+    }
+    await assert.rejects(client.request(suffix, { method: 'POST', body: { heads: [] } }), { code: 'HUB_UNAVAILABLE' })
+    await client.request('/people')
+  }
+  assert.equal(requests.length, 5)
+  assert.ok(requests.every(request => request.session === requests[0].session))
+})
+
+test('a reset during the membership lookup discards the old handshake refusal', { timeout: 10000 }, async () => {
+  const project = testProject()
+  const { client, requests } = sessions(project)
+  const send = client.send, checking = Promise.withResolvers(), release = Promise.withResolvers()
+  client.send = async (url, request) => machineAnswer(project.owner, { ...request, projectId: project.projectId, suffix: '/session' },
+    429, { code: 'TOO_MANY_REQUESTS' })
+  const membershipWith = client.membershipWith
+  client.membershipWith = async () => {
+    checking.resolve()
+    await release.promise
+    return membershipWith(project.all)
+  }
+  const pending = client.request('/people')
+  await checking.promise
+  client.reset()
+  client.send = send
+  client.membershipWith = membershipWith
+  await client.request('/people')
+  release.resolve()
+  await assert.rejects(pending, { code: 'HUB_UNAVAILABLE', message: 'The hub session was replaced' })
+  await client.request('/people')
+  assert.equal(requests[0].session, requests[1].session)
+})
+
+test('a reset while checking a removal proof prevents the old session from applying it', { timeout: 10000 }, async () => {
+  const project = testProject()
+  const { client, remove } = sessions(project)
+  await client.request('/people')
+  remove(project.keys[0].machineId)
+  const membershipWith = client.membershipWith
+  client.membershipWith = async records => {
+    const membership = await membershipWith(records)
+    client.reset()
+    return membership
+  }
+  let removals = 0
+  client.onRemoval = () => { removals++; return { removal: null } }
+  await assert.rejects(client.request('/people'), { code: 'HUB_UNAVAILABLE', message: 'The hub session was replaced' })
+  assert.equal(removals, 0)
+})
+
+test('reset during a handshake ignores the late hello and keeps the replacement session', { timeout: 10000 }, async () => {
+  const { client, requests, server } = sessions(testProject())
+  const send = client.send, received = Promise.withResolvers(), release = Promise.withResolvers()
+  client.send = async (url, request) => {
+    const answer = await send(url, request)
+    received.resolve()
+    await release.promise
+    return answer
+  }
+  const pending = client.request('/people')
+  await received.promise
+  client.reset()
+  client.send = send
+  await client.request('/people')
+  release.resolve()
+  await assert.rejects(pending, { code: 'HUB_UNAVAILABLE' })
+  await client.request('/people')
+  assert.equal(server.active.size, 1)
+  assert.equal(requests.length, 2)
+  assert.equal(requests[0].session, requests[1].session)
+})
+
 test('a refusal before HTTP confirmation must match the pinned signer and the fresh request', async () => {
   const project = testProject({ members: 2 })
   const [key, other] = project.keys
@@ -469,8 +577,9 @@ test('an unverified response cannot acknowledge persistence, revoke a member or 
     answer => ({ ...answer, signer: project.keys[0].machineId }),
     () => previous,
   ]) {
-    client.send = async (...parameters) => {
-      const answer = await authentic(...parameters)
+    client.send = async (url, request) => {
+      const answer = await authentic(url, request)
+      if (!url.endsWith('/records')) return answer
       const changed = mutate(answer)
       previous = answer
       return changed
@@ -478,6 +587,8 @@ test('an unverified response cannot acknowledge persistence, revoke a member or 
     const before = requests.length
     await assert.rejects(client.request('/records', { method: 'POST', body: { records: [] } }), { code: 'HUB_UNAVAILABLE' })
     assert.equal(requests.length, before + 1, 'the signed request reaches the hub once')
+    await client.request('/people')
+    assert.notEqual(requests[before].session, requests[before + 1].session, 'the next caller authenticates a fresh session')
   }
   let transportAttempts = 0
   client.send = async () => {

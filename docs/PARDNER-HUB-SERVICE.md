@@ -401,18 +401,21 @@ directory. Both are [#256](https://github.com/depatchedmode/pardner/issues/256).
 2. **Record the old hub's state.** Run `client list` and keep
    `device.machineId` and the project IDs. For each project, `client show`
    should report `savedLocally: true`, with nothing pending.
-3. **Stop and disable the old hub and its gateway.**
+3. **Stop and disable the old hub.**
 
    ```sh
    sudo systemctl disable --now pardner-hub
-   sudo systemctl stop nginx    # or whatever forwards to it: proxy, tunnel
    ```
 
    On macOS, use `sudo launchctl bootout system/app.pardner.hub` and move the
-   plist out of `/Library/LaunchDaemons`. Stop the gateway too. A member's HTTP requests reuse an open connection
-   to the old gateway. In the rehearsal, sync moved to the new machine at once,
-   but the member's save acknowledgements kept going to the old gateway, which
-   answered 502, until that gateway stopped.
+   plist out of `/Library/LaunchDaemons`. The gateway can stay up. Current
+   members drop the session's HTTP connections when they cannot verify a
+   save reply, including a gateway's 502 page or an unsigned JSON error.
+   A service error signed by the pinned hub keeps the session open.
+   The edit stays saved locally and pending. The next attempt can reach
+   the new gateway as soon as the member's resolver returns
+   the new address. Older clients may keep trying the old connection. For those
+   clients, close the old gateway's connections when switching addresses.
 4. **Copy the whole directory.** Copy it to an empty path, keep its file modes
    and give it to the hub's account:
 
@@ -476,5 +479,5 @@ rehearsal restarted the old copy after a move and saw this:
   members would be split between two hubs until one of them reached the other
   copy.
 
-So disable the old service before the copy, stop its gateway, and delete the old
-directory once the move is confirmed.
+Disable the old service before the copy. Once the move is confirmed, retire
+the old gateway route if it is no longer needed and delete the old directory.
