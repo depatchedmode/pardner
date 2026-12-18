@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { WebSocketServer } from 'ws'
 import { startClient } from '../lib/client-service.js'
 import { CLIENT_API, UNSUPPORTED_HARNESS, actorId, agentName, setupAgent } from '../lib/client-identity.js'
@@ -12,6 +14,8 @@ import { invitationData, unreachableInvitation } from '../lib/client-invites.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
 import { joinApproved, unwrap } from '../support/enrollment.js'
 import { createHello, memberIn, respondHandshake } from '../lib/machine-handshake.js'
+import { HUB_NOTE_DOMAIN, signHubNote } from '../lib/hub-note.js'
+import { canonical } from '../lib/workspace-schema.js'
 import { generateMachineKey, publicKeyFromMachineId } from '../lib/machine-key.js'
 import { agentNameQuery, agentNameRecord, buildJoinRequest, buildOffer, encodeInvitation, joinMac } from '../lib/enrollment.js'
 import { machineAnswer, verifyMachineAnswer } from '../lib/machine-response.js'
@@ -211,6 +215,39 @@ test('after offline reopen, another current member at the saved route cannot ans
     await eventually(status, result => result.hubConnected && !result.syncPending)
     assert.equal((await call(`${base}/presence`)).available, true)
     assert.equal((await alice.call(`${api}/doc`)).doc.tasks[saved.result.taskId].title, 'Pending')
+  } finally { await service.stop() }
+})
+
+test('an incompatible signed offer suspends the saved route across restart and the CLI explains why offline', { timeout: 45000 }, async t => {
+  const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
+  t.after(() => gate.close())
+  const alice = await fixture(t, 'Alice', { route: gate.httpUrl }), bob = await fixture(t, 'Bob')
+  gate.retarget({ httpUrl: alice.client.url })
+  const { project } = await alice.call('/projects', { name: 'Hub notes', operationId: 'create' })
+  const base = `/projects/${project.id}`
+  const { invitation } = await alice.call(`${base}/invites`, { purpose: 'human', operationId: 'invite' })
+  await enroll(bob, alice, invitation)
+  const key = alice.client.registry.machineKey
+  const { signature, ...body } = signHubNote(key, { projectId: project.id, number: 1, address: null,
+    startsAt: Date.now(), expiresAt: Date.now() + 3600000 })
+  body.versions.sync++
+  const note = { ...body, signature: key.sign(HUB_NOTE_DOMAIN, Buffer.from(canonical(body))).toString('base64url') }
+  await (await alice.client.runtime(alice.client.project(project.id))).call('publish-hub-note', note)
+  await eventually(() => bob.call(`${base}/hubs`), value => value.hubs[0]?.state === 'incompatible')
+  await bob.client.stop()
+
+  let dials = 0
+  gate.http.on('connection', () => { dials++ })
+  const { service, call } = await operatorClient(bob.directory)
+  try {
+    const cli = async (...args) => (await promisify(execFile)(process.execPath,
+      ['bin/pardner.js', 'client', 'hubs', '--project', project.id, '--data', bob.directory, ...args])).stdout
+    assert.match(await cli(), /Alice .*#1 .*incompatible/)
+    assert.deepEqual(JSON.parse(await cli('--json')).hubs[0].notes, [note])
+    await assert.rejects(service.remote(service.project(project.id), '/people'), { code: 'HUB_INCOMPATIBLE' })
+    const saved = await call(`${base}/api/automerge/operations`, { type: 'task.create', operationId: 'offline', payload: { title: 'Local' } })
+    assert.ok(saved.savedLocally && saved.syncPending)
+    assert.equal(dials, 0)
   } finally { await service.stop() }
 })
 

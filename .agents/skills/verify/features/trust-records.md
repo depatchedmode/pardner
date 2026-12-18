@@ -10,6 +10,18 @@ assertions in `test/client-cli.test.js` cover the public outputs.
   material in session output, the same key bytes after restart, and refusals that
   never replace the key: exposed mode (`MACHINE_KEY_UNAVAILABLE`), another
   directory's key (`MACHINE_KEY_MISMATCH`), and a missing key (`INCOMPATIBLE_SCHEMA`).
+- **Signed hub notes (#256).** `test/hub-note.test.js` checks the signed
+  promise, bounds, version compatibility and private contact handling.
+  `test/hub-note-store.test.js` covers late certification, removal,
+  agents-only signers, failed writes, conflict evidence and 4,001 renewals
+  without changing membership proofs. `test/hub-note-replica.test.js` checks
+  first download, offline catch-up, disk barriers and repair of stale or
+  forged slots, weekly renewal and missed intervals. `test/hub-restore.test.js`
+  preserves retirement through a cold restore and checks the renewal timer
+  waits for reconciliation. `test/client-cli.test.js` exercises a human
+  publishing a 14-day offer, retry after a lost reply, renewal and retirement.
+  `test/client-onboarding.test.js` reads `client hubs` offline
+  and checks that an incompatible signer receives no dial.
 - **Genesis and project ID.** The project ID is 64 hex characters derived from
   the signed genesis. A retried create returns the same ID, and a second create
   gets another. The stored genesis verifies from the ID alone and names the creator,

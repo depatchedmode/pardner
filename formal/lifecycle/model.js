@@ -164,7 +164,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     maps: [
       { file: RUNTIME, anchor: "requireValue(!this.attribution.unwritten, 'This machine’s newest signatures are not yet in the signature document', 'SIGNATURES_UNWRITTEN')", note: 'pending signatures are first written into the signature document (a local change that only advances its heads); while one is unwritten no request is sent, which this unfair action already allows' },
       { file: RUNTIME, anchor: 'const requestedHeads = getHeads(this.workspace.handle.doc())', note: 'the board and signature heads are captured as one pair in the step that found the outbox empty, before the local flush; a change made during that flush is in neither' },
-      { file: RUNTIME, anchor: 'const receipt = await this.requestHub(AUTOMERGE_PATHS.syncAck, {', note: 'local removal can suppress the request, as this optional action allows' },
+      { file: RUNTIME, anchor: 'const receipt = await this.requestHub(AUTOMERGE_PATHS.syncAck, {', note: 'local removal or a suspended hub route can suppress this optional request' },
     ],
     apply: state => {
       if (state.done || state.inflight) return []
@@ -211,6 +211,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
       { file: WORKSPACE, anchor: "throw new OperationError('STORAGE_FAILED', 'Local persistence was not confirmed. Retry with the same operation ID.'" },
       { file: RUNTIME, anchor: "addRecords(records) {\n    requireValue(this.initialized && !this.stopController.signal.aborted", note: 'the record gate refuses once closeResources aborted' },
       { file: RUNTIME, anchor: 'const result = this.workspace.queue.then(() => this.gateRecords(records))', note: 'the gate joins the operation queue that closeResources drains' },
+      { file: RUNTIME, anchor: 'this.hubNotes.reconcile()\n      await this.repo.flush(this.workspace.documents())', note: 'publishing a signed hub note uses the same queue. Its signature document change and flush enqueue share a turn. The private record is committed first.' },
       { file: RUNTIME, anchor: 'for (const entry of missing) doc.membership[entry.recordId] = storageValue(entry)', note: 'the gate’s change, then its flush; a refused record changes nothing' },
       { file: RUNTIME, anchor: 'await this.repo.flush([this.workspace.handle.documentId])\n      this.attribution?.confirmOwn()', note: 'the gate’s barrier includes the signature cache likewise' },
       { file: RUNTIME, anchor: "throw new OperationError('STORAGE_FAILED', 'Local persistence of the membership records was not confirmed. Retry the same request.'" },
@@ -336,9 +337,10 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     fair: true,
     maps: [
       { file: SERVER, anchor: 'await this.store.close()', note: 'after listenersClosed settled' },
-      { file: RUNTIME, anchor: 'this.stopController.abort()' },
-      { file: RUNTIME, anchor: 'await this.workspace?.queue', note: 'operation queue is already empty: every operation and record gate request arrives through a drained listener' },
-      { file: RUNTIME, anchor: 'await this.harvests', note: 'a pending membership harvest settles before the repo closes; it admits no request' },
+      { file: RUNTIME, anchor: 'this.stopController.abort()', note: 'blocks new hub publications and renewal scheduling before the queue drains' },
+      { file: RUNTIME, anchor: 'this.hubPublisher?.close()', note: 'cancels the weekly timer. An in-flight renewal is already on the workspace queue.' },
+      { file: RUNTIME, anchor: 'await this.workspace?.queue', note: 'the listeners and client IPC drain their requests before close. The workspace also waits for queued operations and signed record publications.' },
+      { file: RUNTIME, anchor: 'await this.harvests', note: 'a pending membership or hub note harvest settles before the repo closes and admits no request' },
       { file: RUNTIME, anchor: 'this.attribution?.close()', note: 'pending signatures are written into the signature document in memory, after the operation queue drained; it admits no request, and each signature is already in the signature cache' },
       { file: RUNTIME, anchor: 'await this.hubStateWrites?.catch(() => {})', note: 'a pending write of the hub’s own waiting state settles before the repo closes and the lease is released; it admits no request' },
       { file: REPO, anchor: "this.clearIdleCompaction(documentId, 'shutdown')", note: 'pending idle timers are dropped and recorded before closing, so no timer enqueues anything afterwards' },
