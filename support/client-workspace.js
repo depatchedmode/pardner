@@ -161,11 +161,12 @@ export async function withClientWorkspace(engine, options, body) {
  * every other human joins from a separate client with a `human` invitation (as an admin when given as
  * { name, role: 'admin' }), or with a `device` invitation when given as { name, device: true } (the hub person's
  * identity on a second machine, so the same Actor). The hub approves each join after comparing its confirmation code.
- * The body receives { people, hub, browser, newPage, partition, settled, eventually, project, newcomer }; each person
+ * The body receives { people, hub, browser, newPage, partition, restartReplicas, settled, eventually, project, newcomer }; each person
  * has { name, client, call, actorId, open(page), operate, doc, task, show, status }. `newcomer(name, { identity })`
  * starts another client that is not in the project yet ({ name, client, call, signIn(page) }), stopped afterwards.
  * `partition(writes, converged)` stops the hub, runs `writes` while every replica is disconnected, restarts
  * the hub on the same port and waits until all replicas have synced and `converged()` holds.
+ * `restartReplicas()` reopens the joined clients from disk, leaving the host alone. Close their browser pages first.
  */
 export async function withClientReplicas(engine, options, body) {
   const { humans = ['Alice', 'Bob'], actors = [], contextOptions = { viewport: { width: 1440, height: 900 } }, projectName = 'Shared board', hubRuntimeOptions } = options ?? {}
@@ -197,6 +198,13 @@ export async function withClientReplicas(engine, options, body) {
       return true
     }
     await eventually(settled, 'Replicas did not finish their initial sync')
+    const restartReplicas = async () => {
+      for (const person of replicas()) {
+        const port = Number(new URL(person.client.url).port)
+        await person.client.stop()
+        Object.assign(person, await participant(person.directory, person.name, { port }))
+      }
+    }
     const partition = async (writes, converged = () => true) => {
       const port = Number(new URL(hubPerson.client.url).port)
       await hubPerson.client.stop()
@@ -225,7 +233,7 @@ export async function withClientReplicas(engine, options, body) {
       if (identity) await person.call('/identity', { name, email: email(name), operationId: 'identity' })
       return { name, client: person.client, call: person.call, signIn: async page => page.goto((await person.call('/open', {})).url) }
     }
-    await body({ people: views, hub: views[0], browser, newPage, partition, settled, eventually, project, errors, newcomer })
+    await body({ people: views, hub: views[0], browser, newPage, partition, restartReplicas, settled, eventually, project, errors, newcomer })
     assert.deepEqual(errors, [])
   } finally {
     await browser?.close()

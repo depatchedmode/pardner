@@ -188,6 +188,93 @@ it('marks both competing edits of a comment read and counts the comment once', {
 })
 
 for (const engine of [chromium, webkit]) {
+  it(`keeps both offline completions and the history of a corrected outcome in ${engine.name()}`, { timeout: 90000 }, async () => {
+    await withClientReplicas(engine, { humans: ['Carol', 'Alice', 'Bob'] },
+      async ({ people, newPage, partition, restartReplicas, settled, eventually }) => {
+        const [carol, alice, bob] = people
+        const requester = carol.actorId
+        const { result: { taskId } } = await carol.operate('task.create', { title: 'Review together', assignee: bob.actorId })
+        const { result: { commentId } } = await carol.operate('todo.add', { taskId, to: bob.actorId, text: 'Check the notes' })
+        await eventually(async () => (await alice.doc()).comments[commentId] && (await bob.doc()).comments[commentId] && await settled())
+
+        const page = await newPage()
+        await alice.open(page)
+        await page.getByRole('button', { name: /Review together/ }).click()
+        const panel = page.getByRole('dialog', { name: 'Task details' })
+        const list = panel.getByRole('region', { name: 'To-dos' })
+        const item = list.getByRole('checkbox', { name: 'Check the notes' })
+        await item.waitFor()
+        const { revisions } = await alice.task(taskId)
+        const writes = new Map()
+        await partition(async () => {
+          await item.click()
+          await list.getByText('Done by Alice').waitFor()
+          writes.set((await alice.doc()).comments[commentId].todo.completion.operationId, alice.actorId)
+          assert.equal((await bob.doc()).comments[commentId].todo.completion, null)
+          writes.set((await bob.operate('todo.complete', { commentId })).operationId, bob.actorId)
+          for (const [person, outcome] of [[alice, 'completed'], [bob, 'abandoned']]) {
+            const receipt = await person.operate('task.update', { taskId, updates: { outcome }, expectedRevisions: { outcome: revisions.outcome } })
+            writes.set(receipt.operationId, person.actorId)
+          }
+        }, async () => (await alice.task(taskId)).conflicts.outcome?.length === 2)
+        await list.getByText('Done by Bob').waitFor()
+        await list.getByText('Done by Alice').waitFor()
+        assert.equal(await item.isDisabled(), true)
+        const expectedRevisions = (await alice.task(taskId)).revisions.outcome
+        const resolution = await alice.operate('task.resolve', { taskId, field: 'outcome', value: 'abandoned', expectedRevisions })
+        writes.set(resolution.operationId, alice.actorId)
+        await eventually(async () => (await carol.task(taskId)).revisions.outcome.includes(resolution.operationId))
+        const correction = await carol.operate('task.update', { taskId, updates: { outcome: 'completed' },
+          expectedRevisions: { outcome: (await carol.task(taskId)).revisions.outcome } })
+        writes.set(correction.operationId, carol.actorId)
+        await eventually(async () => (await bob.task(taskId)).revisions.outcome.includes(correction.operationId)
+          && (await alice.task(taskId)).revisions.outcome.includes(correction.operationId) && await settled())
+        const discussion = panel.locator('article.comment').filter({ hasText: 'To-do for Bob' })
+        await discussion.getByText('Done by Alice').waitFor()
+        await discussion.getByText('Done by Bob').waitFor()
+        if (process.env.PARDNER_TODO_SCREENSHOTS) await panel.screenshot({ path: `${process.env.PARDNER_TODO_SCREENSHOTS}/shared-${engine.name()}.png` })
+        await page.keyboard.press('Escape')
+        await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+        const requests = page.locator('.activity article').filter({ hasText: `to-do ${commentId.slice(8, 16)}` })
+        await requests.filter({ hasText: 'Carol assigned' }).waitFor()
+        const entries = requests.filter({ hasText: 'completed to-do' }).filter({ hasText: 'for Bob' })
+        await entries.nth(1).waitFor()
+        assert.ok((await entries.allTextContents()).some(text => text.includes('Alice')))
+        await page.close()
+        await eventually(async () => {
+          for (const person of [alice, bob]) {
+            const { activity } = await person.doc()
+            if (![...writes.keys()].every(id => activity.some(entry => entry.key === id && entry.changes[0].state === 'signed'))) return false
+          }
+          return true
+        })
+
+        // Reopen both replicas while the host is down, so a sync cannot repair missing local history.
+        await partition(async () => {
+          await restartReplicas()
+          for (const person of [alice, bob]) {
+            const task = await person.task(taskId)
+            assert.equal(task.task.outcome, 'completed')
+            assert.equal(task.task.assignee, bob.actorId)
+            assert.deepEqual(task.conflicts, {})
+            const comment = task.comments.find(item => item.id === commentId)
+            assert.equal(comment.actorId, requester)
+            assert.equal(comment.todo.assignee, bob.actorId)
+            assert.deepEqual(comment.todo.completions.map(done => done.actorId).sort(), [alice.actorId, bob.actorId].sort())
+            const { activity } = await person.doc()
+            for (const [id, actor] of writes) {
+              const entry = activity.find(entry => entry.key === id)
+              assert.equal(entry.actorId, actor)
+              assert.equal(entry.review, false)
+              assert.equal(entry.changes[0].state, 'signed')
+              if (entry.shows.type === 'todo.complete') assert.equal(entry.shows.payload.assignee, bob.actorId)
+            }
+          }
+          assert.deepEqual((await bob.call(`${bob.api}/work?kind=todos&assignee=${encodeURIComponent(bob.actorId)}&limit=all`)).todos, [])
+        })
+      })
+  })
+
   it(`finds and completes a review to-do on an ended task in ${engine.name()}`, { timeout: 90000 }, async () => {
     // Carol hosts the project, so Alice and Bob can both write while the hub is down.
     await withClientReplicas(engine, { humans: ['Carol', 'Alice', 'Bob'], contextOptions: { viewport: { width: 1280, height: 900 } } },
@@ -224,7 +311,7 @@ for (const engine of [chromium, webkit]) {
         await builder.unroute('**/automerge/operations')
         const builderCheck = taskPanel.getByRole('region', { name: 'To-dos' }).getByRole('checkbox', { name: text })
         await builderCheck.waitFor()
-        assert.equal(await builderCheck.isDisabled(), true)
+        assert.equal(await builderCheck.isEnabled(), true)
         assert.equal(requests.length, 2)
         assert.deepEqual(requests[0], requests[1])
         // A second request on the same task, replayed: one more entry, not two.
@@ -253,7 +340,7 @@ for (const engine of [chromium, webkit]) {
         assert.deepEqual(await listedIds(), [firstId, secondId])
         const entry = entries.filter({ hasText: text })
         const entryText = (await entry.innerText()).replace(/\s+/g, ' ')
-        for (const part of [`To-do ${firstId.replace(/^comment-/, '').slice(0, 8)}`, 'Verify the release evidence', 'Ended', 'Asked by Alice', 'For Bob', text, 'Closes when Bob marks it done']) {
+        for (const part of [`To-do ${firstId.replace(/^comment-/, '').slice(0, 8)}`, 'Verify the release evidence', 'Ended', 'Asked by Alice', 'For Bob', text, 'Anyone who can edit the board can mark this done.']) {
           assert.ok(entryText.includes(part), `${part} in: ${entryText}`)
         }
         assert.equal(await reviewer.getByRole('button', { name: 'Unrelated work', exact: true }).count(), 0)

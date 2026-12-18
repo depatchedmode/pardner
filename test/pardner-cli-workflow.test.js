@@ -58,7 +58,7 @@ it('finds and completes an assigned review to-do in the same task through the pu
     const { todos } = await run(['todos'], 'reviewer')
     assert.equal(todos.length, 1)
     assert.deepEqual({ id: todos[0].id, taskId: todos[0].taskId, actorId: todos[0].actorId, content: todos[0].content, todo: todos[0].todo },
-      { id: commentId, taskId, actorId: 'builder', content: text, todo: { assignee: 'reviewer', completion: null } })
+      { id: commentId, taskId, actorId: 'builder', content: text, todo: { assignee: 'reviewer', completion: null, completions: [] } })
     context = await run(['show', taskId])
     assert.equal(context.task.assignee, 'alice')
     assert.equal(context.task.state, 'open')
@@ -71,7 +71,6 @@ it('finds and completes an assigned review to-do in the same task through the pu
     assert.equal(claim.mention.taskId, taskId)
     await run(['mentions', 'ack', claim.mention.id, '--claim-token', claim.claimToken], 'reviewer')
     assert.equal((await run(['todos'], 'reviewer')).todos.length, 1, 'reading and acknowledging leave the to-do open')
-    assert.equal((await cli(directory, ['todo', 'complete', commentId, '--actor', 'bob'])).result.error.code, 'FORBIDDEN')
     assert.equal((await cli(directory, ['comment-edit', commentId, 'Changed request', '--actor', 'builder', '--revisions', JSON.stringify([assigned.operationId])])).result.error.code, 'FORBIDDEN')
     await run(['handoff', taskId, '--to', 'builder', '--message', 'Over to Builder',
       '--revisions', JSON.stringify({ assignee: context.revisions.assignee })])
@@ -79,11 +78,12 @@ it('finds and completes an assigned review to-do in the same task through the pu
     assert.equal((await run(['todos'], 'reviewer')).todos.length, 1, 'ended work keeps open to-dos in the reviewer queue')
     await run(['comment', taskId, 'The release evidence is ready.'], 'reviewer')
     const complete = ['todo', 'complete', commentId, '--operation-id', 'complete-once']
-    const done = await run(complete, 'reviewer')
-    assert.equal((await run(complete, 'reviewer')).replayed, true)
+    const done = await run(complete, 'bob')
+    assert.equal((await run(complete, 'bob')).replayed, true)
+    assert.equal((await cli(directory, ['todo', 'complete', commentId, '--actor', 'reviewer'])).result.error.code, 'ALREADY_COMPLETED')
     assert.deepEqual((await run(['todos'], 'reviewer')).todos, [])
     const completed = (await run(['show', taskId])).comments.find(comment => comment.id === commentId).todo.completion
-    assert.equal(completed.actorId, 'reviewer')
+    assert.equal(completed.actorId, 'bob')
     assert.equal(completed.operationId, done.operationId)
     const stale = await cli(directory, ['update', taskId, '--actor', 'alice', '--outcome', 'none', '--revisions', JSON.stringify({ outcome: context.revisions.outcome })])
     assert.equal(stale.code, 1)

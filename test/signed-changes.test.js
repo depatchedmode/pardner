@@ -77,7 +77,7 @@ it('a change relayed by the hub to another member shows its original signer ther
   })
 })
 
-it('flags a signed completion by another Actor and keeps the assigned to-do open', { timeout: 60000 }, async () => {
+it('accepts another Actor completing a to-do and flags a signer writing a different completer than it reports', { timeout: 60000 }, async () => {
   await withHub(async ({ project, server, replica, bare }) => {
     const alice = actorFor(project.keys[0].machineId)
     const bob = actorFor(project.keys[1].machineId)
@@ -86,13 +86,19 @@ it('flags a signed completion by another Actor and keeps the assigned to-do open
     }
     const { result: { taskId } } = await server.store.execute({ operationId: randomUUID(), actorId: 'alice', type: 'task.create', payload: { title: 'Completion policy' } })
     const { result: { commentId } } = await server.store.execute({ operationId: randomUUID(), actorId: 'alice', type: 'todo.add', payload: { taskId, to: bob, text: 'Check the evidence' } })
+    const other = await server.store.execute({ operationId: randomUUID(), actorId: 'alice', type: 'todo.add', payload: { taskId, to: bob, text: 'Check the build' } })
     const writer = await replica(0)
     const reader = await replica(1)
     const requestId = randomUUID()
     const payload = { commentId }
     const type = 'todo.complete'
     const actorId = alice
-    await assert.rejects(writer.execute({ operationId: requestId, type, actorId, payload }), { code: 'FORBIDDEN' })
+    const done = await writer.execute({ operationId: randomUUID(), type, actorId: alice, payload: { commentId: other.result.commentId } })
+    const approved = await eventually(() => reader.getDoc().activity.find(entry => entry.key === done.operationId && entry.changes[0].state === 'signed'), 'valid completion never synced')
+    assert.equal(approved.review, false)
+    assert.equal(approved.actorId, alice)
+    assert.equal(approved.shows.payload.assignee, bob)
+    assert.equal(reader.getDoc().comments[other.result.commentId].todo.completion.actorId, alice)
     const member = await bare(0)
     const fingerprint = operationFingerprint({ type, actorId, payload })
     const operationId = storedOperationId(requestId, fingerprint)
@@ -100,7 +106,7 @@ it('flags a signed completion by another Actor and keeps the assigned to-do open
     const event = { operationId, requestId, type, actorId, fingerprint, payload, taskId, replicaId: 'direct-member',
       timestamp, recordIds: [taskId], result: { taskId, commentId }, changes: [] }
     member.board.change(doc => {
-      doc.todoCompletions[commentId] = storageValue({ operationId, actorId, timestamp })
+      doc.todoCompletions[commentId] = storageValue({ operationId, actorId: bob, timestamp })
       doc.operations[operationId] = storageValue(event)
       doc.operationRequests[requestId] = storageValue(operationId)
     })
@@ -109,12 +115,7 @@ it('flags a signed completion by another Actor and keeps the assigned to-do open
     const entry = await eventually(() => reader.getDoc().activity.find(entry => entry.key === operationId && entry.changes[0].state === 'signed'), 'direct completion never synced')
     assert.equal(entry.changes[0].machineId, project.keys[0].machineId)
     assert.equal(entry.flags.mismatch, true)
-    assert.ok(entry.changes[0].mismatch.some(item => item.field === 'actorId'))
-    assert.equal(reader.getDoc().comments[commentId].todo.completion, null)
-    const done = await reader.execute({ operationId: randomUUID(), type, actorId: bob, payload })
-    const approved = await eventually(() => writer.getDoc().activity.find(entry => entry.key === done.operationId && entry.changes[0].state === 'signed'), 'valid completion never synced')
-    assert.equal(approved.review, false)
-    assert.equal(writer.getDoc().comments[commentId].todo.completion.actorId, bob)
+    assert.ok(entry.changes[0].mismatch.some(item => item.map === 'todoCompletions' && item.claimed.actorId === alice && item.wrote.actorId === bob))
   })
 })
 

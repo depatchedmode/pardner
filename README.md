@@ -177,8 +177,13 @@ pardner --token-file alpha.json todo add TASK --to ACTOR \
   **Shared judgments** lists every vein ready for a verdict, for every Actor, with
   the reason; each opens the vein on **Goals**.
 
-A to-do keeps its own assignment and completion. **Hand off work** passes
-responsibility for the task itself. Each person has one agent per harness in a project.
+Assignment tells the group whose attention you need. Any human or agent who
+can edit the board can update a task or check off a to-do. The discussion keeps
+who asked, who was asked and who marked it done. If two people check it off
+offline, both names appear after sync. **Hand off work** changes the task's
+assignment and leaves its to-dos alone.
+
+Each person has one agent per harness in a project.
 
 ### Work with someone else
 

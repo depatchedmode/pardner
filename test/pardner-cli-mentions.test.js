@@ -149,16 +149,16 @@ it('says whether the request behind each pending mention is open, and leaves the
     const open = await pending()
     assert.deepEqual(Object.keys(open).sort(), [requestId, plain.result.commentId].sort())
     assert.deepEqual(open[requestId].request, { id: requestId, open: true, assignee: 'reviewer',
-      line: `Request ${requestId.slice(8, 16)}, open until reviewer completes it` })
+      line: `Request ${requestId.slice(8, 16)}, open for reviewer` })
     assert.equal(open[requestId].deliveryState, 'pending')
     assert.ok(!Object.hasOwn(open[plain.result.commentId], 'request'), 'a plain mention is not a request')
 
-    await run(['todo', 'complete', requestId], 'reviewer')
+    await run(['todo', 'complete', requestId], 'alice')
     const completion = (await run(['show', taskId], 'reviewer')).comments.find(comment => comment.id === requestId).todo.completion
     const closed = await pending()
     assert.equal(closed[requestId].deliveryState, 'pending', 'completing a to-do acknowledges no mention')
-    assert.deepEqual(closed[requestId].request, { id: requestId, open: false, assignee: 'reviewer', closedAt: completion.timestamp,
-      line: `Request ${requestId.slice(8, 16)}, closed by reviewer on ${completion.timestamp.slice(0, 10)}` })
+    assert.deepEqual(closed[requestId].request, { id: requestId, open: false, assignee: 'reviewer', closedBy: 'alice', closedAt: completion.timestamp, completions: [completion],
+      line: `Request ${requestId.slice(8, 16)}, closed by alice on ${completion.timestamp.slice(0, 10)}` })
     const { request: _request, ...delivery } = closed[requestId]
     const { request: _open, ...before } = open[requestId]
     assert.deepEqual(delivery, before, 'the mention itself is as the ledger gives it')
@@ -227,6 +227,12 @@ it('says a closed request’s date in UTC, and an unreadable completion time in 
   const [late] = await annotateRequests([mention], async () => closedAt('2026-11-01T23:59:00-08:00'))
   assert.equal(late.request.line, 'Request a1b2c3d4, closed by reviewer on 2026-11-02')
   assert.equal(late.request.closedAt, '2026-11-01T23:59:00-08:00')
+  const both = closedAt('2026-11-02T12:00:00Z')
+  const { todo } = both.comments[0]
+  todo.completions = [todo.completion, { actorId: 'bob', timestamp: '2026-11-03T12:00:00Z' }]
+  const [merged] = await annotateRequests([mention], async () => both)
+  assert.equal(merged.request.line, 'Request a1b2c3d4, closed by reviewer on 2026-11-02 and bob on 2026-11-03')
+  assert.deepEqual(merged.request.completions, todo.completions)
   const [odd] = await annotateRequests([mention], async () => closedAt('soon'))
   assert.equal(odd.request.line, 'Request a1b2c3d4, closed by reviewer on an unreadable date')
 })

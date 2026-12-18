@@ -18,8 +18,11 @@ different payload fails with `OPERATION_ID_REUSED`; without the flag every
 invocation gets a fresh ID, so an unflagged retry is not deduplicated.
 
 Use `todo add`, `todos`, and `todo complete` to assign, find and finish a review
-in the original discussion. Check one item and one mention after a retry. The
-named Actor completes it, and Activity identifies the operation and signer.
+in the original discussion. Check one item and one mention after a retry. Have another
+Actor complete it. Check the original requester and recipient, the actual
+completer, the empty open list and the unchanged mention delivery state.
+Activity identifies the operation and signer. `test/signed-changes.test.js`
+distinguishes a valid completion from writing a different Actor than claimed.
 
 `tasks --assignee` and `todos` read one Actor's work through `GET
 /automerge/work` (`lib/work-read.js`) without building the board snapshot, 100
@@ -71,7 +74,10 @@ retry sends the same saved request. The checklist announces the confirmed
 completion only in the panel open when it arrived; `test/ui-drafts.test.js`
 checks that reopening the panel does not repeat it. The assigner sees the same checked item after sync. The runtime
 partition case checks independent to-do creation and completion alongside a task
-outcome.
+outcome. In both browser engines, two disconnected writers complete the same
+request and disagree on the outcome. Check both names in the discussion and
+Activity, resolve the conflict and correct the outcome. Reopen both replicas
+offline and verify the contributions, resolution and correction survive.
 
 Run `node --test test/pardner-ui.test.js` after building UI for browser operations.
 The browser opens through `withClientWorkspace` (`support/client-workspace.js`) and
