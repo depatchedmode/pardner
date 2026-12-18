@@ -78,8 +78,8 @@ The browser opens through `withClientWorkspace` (`support/client-workspace.js`) 
 uses **New task**, **Title**, **Create task**, **Comment**, **Add comment**, and **Retry saved request**. Its
 lost-response case checks identical operation attempts and exactly one comment
 through CLI readback. The edit retry exercise holds the saved request,
-checks keyboard focus during and after retry, and verifies the same operation is
-replayed. It also retries from the board after reloading, then saves text typed
+checks that keyboard focus moves from Retry to Task actions without visiting the
+heading, and verifies the same operation is replayed. It also retries from the board after reloading, then saves text typed
 after the original request from the rebased draft. When a create or task edit
 lands and only its reply is lost, the live board names the request's stored
 operation ID (or the task that ID created), and the saved request clears without

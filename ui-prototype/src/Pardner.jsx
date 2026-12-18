@@ -762,6 +762,9 @@ export function Workspace({ config, reloadConfiguration, session }) {
       if (current && (current.pendingEdit === operation.operationId || (restored && matchesLegacyEdit(current, operation.payload)))) {
         editDraft = rebaseConfirmedEdit(current, operation.payload, stored.operationId)
         saveDraft(taskId, editDraft)
+        // When this edit closes its form, TaskDetail restores focus to Task actions.
+        // The generic Retry fallback could otherwise focus the heading one frame earlier.
+        if (editDraft === null && taskId === selected && retryFocus.current?.panel?.isConnected) retryFocus.current = null
       }
     }
     setConfirmedOperation({ ...operation, editDraft })
