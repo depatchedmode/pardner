@@ -42,10 +42,15 @@ applying the checkpoint or replying with records. The checkpoint's own
 signature is separately checked. Including its full value in both signatures
 prevents stripping or substituting it en route.
 
+On every connection to the saved hub route, the replica checks the signed
+reply against the machine ID it saved at enrollment before sending its
+confirmation. It refuses another member at that address and a hub that its
+own records show was removed.
+
 A hub catching up after restore may send a sealed `membership-request`
-with no project records. Before sending its records in a sealed `membership`
-reply, the initiator recognizes the responder from its saved membership or
-the pin established by its authenticated enrollment reply. The hub evaluates
+with no project records. Before sharing its records, the replica checks
+that the pinned responder is still a member. A joiner without records
+can recognize the enrollment signer and return an empty list. The hub evaluates
 membership and its restore checkpoint again before serving.
 A sealed `welcome` carries records, checkpoint and the board document URL.
 The initiator computes membership from the invitation's project root using
@@ -122,8 +127,10 @@ Requests use `pardner/request/v2` and the existing session, sequence, method,
 dialled URL, body digest and project fields. Sequence freshness is scoped
 to the session.
 
-Both session handshake responses require HTTP 200 to advance. A refusal
-still needs a verified response and, for removal, a locally accepted proof.
+Both session handshake responses require HTTP 200 to advance. Both the
+client and its project runtime require the saved hub signer from the first
+reply through every subsequent response, including when reopening a session.
+A refusal still needs a verified response and, for removal, a locally accepted proof.
 
 Hub replies use the `x-pardner-responder` DID and
 `x-pardner-response-signature`. The signed canonical object has
@@ -157,7 +164,12 @@ welcome against the authenticated enrollment signer. The welcome is that of a
 first download (revision 3); the registry publishes the replica only after the
 downloaded pair is installed and verification that the membership records
 certify the invitation and this machine's consent. A failed join stops its private runtime and keeps its saved data and
-credentials for retry. The retry verifies its welcome before publication.
+credentials for retry. The retry verifies a fresh welcome before publication
+even if the installed files survived. Publication saves the authenticated
+signer's machine ID with the project and its routes. Earlier entries can
+use the signer in their matching local approval. A replica checks the ID
+against its first download and never takes a replacement from the network.
+A published replica can reopen and save locally while disconnected.
 Identity, authority and the local Actor IDs come from those records.
 The hub signs supplemental display metadata including the project title and
 device labels.

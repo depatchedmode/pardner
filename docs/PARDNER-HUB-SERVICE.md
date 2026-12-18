@@ -21,10 +21,10 @@ A member recognises the hub by two things, and neither can change today:
 - **Its address.** When a member joins, it saves the origin of its invitation,
   such as `https://hub.example.com`, and always dials that origin. No command
   changes it.
-- **Its machine key.** The machine that answers must sign as a member of the
-  project, and only the client that created a project serves it as the hub. That
-  client's identity is `machine-key.pem` in its data directory. No command hands
-  the role to another machine.
+- **Its machine key.** Members check every connection against the key that
+  signed their enrollment. The hub must also remain a project member. Only the
+  client that created the project serves it today. Keep its `machine-key.pem`
+  with the rest of its data directory when you move it.
 
 So use an address you control and can point at another machine later, such as
 a DNS name or a named tunnel. Do not use a bare IP address or a Cloudflare quick
