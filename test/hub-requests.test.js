@@ -18,7 +18,13 @@ import { joinApproved } from '../support/enrollment.js'
 
 const actors = [{ id: 'alice', handle: 'alice', kind: 'human' }]
 
-it('save checks leave a replaced gateway still serving 502 on its open sockets', { timeout: 30000 }, async t => {
+it('save checks leave a replaced gateway still serving 502 on its open sockets', { timeout: 30000 },
+  t => checkGatewayMove(t, 502, 'text/html', 'Bad Gateway'))
+
+it('save checks leave a replaced gateway returning an unsigned JSON 404', { timeout: 30000 },
+  t => checkGatewayMove(t, 404, 'application/json', JSON.stringify({ code: 'NOT_FOUND' })))
+
+async function checkGatewayMove(t, status, contentType, response) {
   const root = await mkdtemp(join(tmpdir(), 'pardner-move-'))
   const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), env: {}, apiToken: randomUUID(), httpPort: 0, wsPort: 0, logger: {} })
   let gate, replica
@@ -43,8 +49,8 @@ it('save checks leave a replaced gateway still serving 502 on its open sockets',
     if (moving && old.has(req.socket)) {
       failures++
       req.resume()
-      res.writeHead(502, { 'Content-Type': 'text/html' })
-      res.end('Bad Gateway')
+      res.writeHead(status, { 'Content-Type': contentType })
+      res.end(response)
       return
     }
     if (switched && req.url.endsWith('/sync-ack')) recovered++
@@ -72,7 +78,7 @@ it('save checks leave a replaced gateway still serving 502 on its open sockets',
   assert.ok(recovered > 0)
   assert.equal(replica.status().acknowledgementError, null)
   assert.equal(hub.store.workspace.taskContext(edit.result.taskId).task.title, 'During the move')
-})
+}
 
 /** A plain HTTP server standing in for a hub that answers with `handler`; every connection is closed with it. */
 async function fakeHub(handler) {

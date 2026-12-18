@@ -409,7 +409,9 @@ directory. Both are [#256](https://github.com/depatchedmode/pardner/issues/256).
 
    On macOS, use `sudo launchctl bootout system/app.pardner.hub` and move the
    plist out of `/Library/LaunchDaemons`. The gateway can stay up. Current
-   members drop the session's HTTP connections if the gateway answers 502.
+   members drop the session's HTTP connections when they cannot verify a
+   save reply, including a gateway's 502 page or an unsigned JSON error.
+   A service error signed by the pinned hub keeps the session open.
    The edit stays saved locally and pending. The next attempt can reach
    the new gateway as soon as the member's resolver returns
    the new address. Older clients may keep trying the old connection. For those
