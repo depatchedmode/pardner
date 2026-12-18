@@ -11,6 +11,7 @@ import AutomergeSyncServer from '../automerge-sync-server.js'
 import { WebSocket } from 'ws'
 import { initiateHandshake, signCheckpoint, newRun } from '../lib/machine-handshake.js'
 import { machineKeyPem } from '../lib/machine-key.js'
+import { signHubNote } from '../lib/hub-note.js'
 import { admitMembers, hubRuntime, replicaRuntime, testProject } from '../support/machines.js'
 
 // A stale hub backup (docs/PARDNER-TRUST-DESIGN.md, "Backup, restore and loss"): a hub restored from a backup, or
@@ -93,6 +94,24 @@ it('a restored hub keeps waiting across restarts, and a member with a later chec
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+it('a restored copy preserves the last signed retirement and waits before publishing', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-restore-notes-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const project = testProject(), live = join(root, 'live'), restored = join(root, 'restored')
+  const fields = { projectId: project.projectId, address: null, startsAt: Date.now() }
+  const retirement = signHubNote(project.owner, { ...fields, number: 4, retired: true, expiresAt: null })
+  const stale = signHubNote(project.owner, { ...fields, number: 3, expiresAt: fields.startsAt + 3600000 })
+  await restart(project, live, runtime => runtime.publishHubNote(retirement))
+  await cp(live, restored, { recursive: true })
+  await restart(project, restored, async runtime => {
+    await assert.rejects(runtime.publishHubNote(stale), { code: 'HUB_WAITING' })
+    await runtime.resumeHub({ operator: true })
+    await assert.rejects(runtime.publishHubNote(stale), { code: 'HUB_NOTE_SUPERSEDED' })
+    assert.equal(runtime.hubNotes.view().hubs[0].state, 'retired')
+  })
+  await restart(project, restored, runtime => assert.deepEqual(runtime.records.hubNotes.get(project.owner.machineId), [retirement]))
 })
 
 it('a hub with data whose state file is missing waits, rather than starting as if fresh', { timeout: 60000 }, async () => {

@@ -18,7 +18,7 @@ const groups = [
   },
   {
     name: 'trust-records', scripts: ['test:runtime', 'test:cli'], qualification: 'Signed genesis, derived project ID and grow-only membership record persistence',
-    files: names('lib/record-store.js support/genesis.js support/record-store-process.js support/client-directory.js'),
+    files: names('lib/record-store.js lib/hub-note.js lib/hub-note-store.js support/genesis.js support/record-store-process.js support/client-directory.js'),
     focused: [{ command: 'node --test test/client-machine-key.test.js test/record-store.test.js test/trust-genesis-store.test.js test/membership-harvest.test.js',
       note: 'Machine-key refusals, prior-install refusal, genesis and project ID, record admission, harvest, write-back, kill survival, and the membership rules for records synced as history' }],
   },
@@ -48,7 +48,7 @@ const groups = [
     name: 'transport', scripts: ['test:qualification', 'test:runtime', 'test:cli', 'test:ui'], qualification: 'Offline reopen, authenticated transport, or acknowledgement ordering',
     // Retired paths stay listed (lib/native-peer-client.js, support/replica-credentials.js) so the change removing them is classified.
     files: names(`automerge-sync-server.js lib/local-service.js lib/actor-token.js lib/actor-credentials.js lib/workspace-runtime.js lib/machine-channel.js lib/machine-handshake.js lib/machine-session.js lib/machine-response.js lib/native-network.js
-      lib/sync-client.js lib/sync-protocol.js lib/ticket-network-adapter.js lib/validated-websocket-server-adapter.js
+      lib/hub-note-replica.js lib/sync-client.js lib/sync-protocol.js lib/ticket-network-adapter.js lib/validated-websocket-server-adapter.js
       lib/first-download.js lib/first-download-pins.js lib/first-download-receiver.js lib/first-download-session.js lib/first-download-staging.js
       support/resources.js support/workspace-service-process.js support/machines.js support/hub-state-process.js lib/native-peer-client.js support/replica-credentials.js`),
   },
