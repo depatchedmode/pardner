@@ -47,8 +47,10 @@ test('an enrolled member reads, writes, and gets an agent grant without asking t
     await joinApproved({ join: body => bob.call('/join', body), approver: alice.call, invitation, operationId: 'join' })
     await alice.client.stop(); alice = null
     // Whatever Bob's client would ask the hub now reaches only this recorder.
-    const key = Object.values(bob.client.registry.read().projects).find(entry => entry.id === project.id).key
-    bob.client.registry.update(state => { state.projects[key].hubUrl = `http://127.0.0.1:${recorder.address().port}/replica` })
+    // Record only foreground requests. The separate sync runtime keeps trying its own connection.
+    const session = bob.client.hubSession(bob.client.project(project.id))
+    session.reset()
+    session.route = `http://127.0.0.1:${recorder.address().port}/replica`
     let remote = 0
     const send = bob.client.remote.bind(bob.client)
     bob.client.remote = (...args) => { remote++; return send(...args) }

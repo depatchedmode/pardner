@@ -416,8 +416,7 @@ requests use version 3 and carry the verification key in the machine DID.
 - **One machine hosts each project.** Others sync through it. While it is
   unreachable, members keep working and saving locally, but nobody new can join
   and no new mentions are delivered. To keep it up, run it as a service, and
-  move it only with its whole data directory and the same address:
-  [hub service guide](docs/PARDNER-HUB-SERVICE.md).
+  keep its whole data directory together when [moving it](docs/PARDNER-HUB-SERVICE.md).
 - **Other networks need a route.** Pardner listens on loopback. Another computer
   reaches a project through its Sharing switch (a prototype tailcat route) or an
   HTTPS gateway you run and name with `--public-url`.
@@ -490,7 +489,10 @@ with nobody.
   `pardner client hubs --project ID` shows the last signed promise saved here,
   even offline. The [hosting computer](docs/PARDNER-HUB-SERVICE.md#publish-a-hub-promise)
   renews it weekly. A promise expires after 14 days. Publishing one grants no
-  authority and does not switch a member's saved address or machine key.
+  authority. Members [follow a new address](docs/PARDNER-HUB-SERVICE.md#change-the-hub-address)
+  after the same machine proves its identity over HTTP and WebSocket. Public
+  HTTPS and verified Tailscale peers qualify automatically. For a LAN or a
+  missed move, use `pardner client repoint --project ID --hub MACHINE_DID --url ORIGIN`.
 - **Joining downloads saved files first.** A new member's machine downloads the
   hub's saved board and signature files in resumable, verified parts, installs
   both together, and only then starts syncing. Sync never builds a whole-board

@@ -965,3 +965,63 @@ test('a removed Actor’s display name does not match, so a current Actor who sh
   assert.throws(() => actorReference({ former, current, twin }, 'Sam'),
     error => error.code === 'AMBIGUOUS_ACTOR' && error.details.candidates.length === 2)
 })
+
+test('client repoint refuses another endpoint and recovers pending edits with the original pin after restart', { timeout: 90000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-cli-move-'))
+  const clients = []
+  try {
+    const alice = await cliMember(root, clients, 'Alice', 'Studio'), bob = await cliMember(root, clients, 'Bob', 'Workshop')
+    const { project } = await alice.call('/projects', { name: 'Move', operationId: 'create' })
+    const base = '/projects/' + project.id
+    const { invitation } = await alice.call(base + '/invites', { purpose: 'human', operationId: 'invite' })
+    await joinApproved({ join: body => bob.call('/join', body), approver: alice.call, invitation, operationId: 'join' })
+    const hub = alice.client.registry.machineKey.machineId
+    const listing = ['hubs', '--project', project.id]
+    const args = ['repoint', '--project', project.id, '--hub', hub, '--url']
+    const original = (await bob.json(listing)).contact
+    const publish = ['hub', '--project', project.id, '--publish', '--url', 'https://studio.team.ts.net', '--tailnet', 't-test']
+    const { note } = await alice.json(publish)
+    assert.equal(note.tailnetId, 't-test')
+    assert.ok(verifyHubNote(note, project.id).valid)
+    const wait = async read => {
+      for (let i = 0; i < 200; i++) {
+        if (await read()) return
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      assert.fail('Timed out waiting for the moved hub')
+    }
+    await wait(async () => (await bob.call(base + '/hubs')).contact.number === note.number)
+    await alice.client.stop()
+    const saved = await bob.call(base + '/api/automerge/operations', { type: 'task.create', operationId: 'pending', payload: { title: 'In transit' } })
+    assert.ok(saved.savedLocally && saved.syncPending)
+    const moved = await startClient({ directory: alice.directory, ...await sameComputerRoute() })
+    clients.push(moved)
+    assert.notEqual(moved.url, alice.client.url)
+    const failure = command => pardnerFailure(['client', ...command, '--data', bob.directory])
+    assert.equal((await failure([...args, bob.client.url])).code, 'HUB_UNAVAILABLE')
+    assert.equal((await failure([...args.slice(0, 4), bob.client.registry.machineKey.machineId, '--url', moved.url])).code, 'HUB_PIN_UNAVAILABLE')
+    assert.equal((await bob.json(listing)).contact.hubUrl, original.hubUrl)
+    const command = [...args, moved.url, '--operation-id', 'move']
+    const result = await bob.json(command)
+    assert.equal(result.origin, moved.url)
+    assert.deepEqual(await bob.json(command), result)
+    await bob.client.stop()
+    const reopened = await startClient({ directory: bob.directory, port: 0 })
+    clients.push(reopened)
+    const { contact } = await bob.json(listing)
+    assert.equal(contact.route.origin, moved.url)
+    assert.equal(contact.route.manual, true)
+    assert.equal(contact.hub, hub)
+    const runtime = await reopened.runtime(reopened.project(project.id))
+    await wait(async () => {
+      const status = await runtime.request('/automerge/status')
+      return status.hubConnected && !status.syncPending
+    })
+    const hosted = await moved.runtime(moved.project(project.id))
+    assert.equal((await hosted.request('/automerge/doc')).doc.tasks[saved.result.taskId].title, 'In transit')
+    assert.ok(await reopened.remote(reopened.project(project.id), '/people'))
+  } finally {
+    for (const client of clients.reverse()) await client.stop()
+    await rm(root, { recursive: true, force: true })
+  }
+})
