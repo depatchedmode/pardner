@@ -40,7 +40,10 @@ complete context/evidence checks. `test/mention-lifecycle.test.js` (full
 `node --test` only) covers release, lease expiry, simultaneous claims, restart,
 and comment-delete cancellation; `test/pardner-cli-mentions.test.js` (in
 `npm run test:cli`) covers replica forwarding and `HUB_UNAVAILABLE` while
-accepted work still saves locally.
+accepted work still saves locally. It also checks that `mentions pending` gives a
+to-do's mention `request: { id, open }` with the `todos` ID, that completing the
+to-do closes the request while its mention stays pending, that a plain @mention
+has no `request`, and that a mention whose comment can't be read says so.
 
 `pardner wait --after VERSION` uses the local board's Automerge heads. Save
 `boardVersion` from `pardner status` before inspecting the board, then wait for an
