@@ -46,7 +46,7 @@ project does not reproduce operation identity or history. Use a cold backup belo
    Keep `client.sqlite` and its sidecars, `machine-key.pem`, all `projects/`
    directories, each `workspace.json`, Automerge `repo/` (which holds both the
    board and its signature document), each project's `records.sqlite` with its
-   membership records and highest verified hub notes, the `signatures.sqlite`
+   membership records, highest verified hub notes and local route override, the `signatures.sqlite`
    signature cache and all database sidecars, hub
    `deliveries.sqlite` and other private files. Copying only `repo/` loses
    identity, admission, retry and delivery state. Without `machine-key.pem` the
@@ -127,10 +127,12 @@ Keep an independent backup. Synchronization can propagate deletion or corruption
 ## Replace the authority host
 
 Restore its **complete cold backup**, including admission and delivery databases.
-Preserve the public HTTPS origin and route it to the replacement host's allowed
-enrollment/replica endpoints. Enrolled clients retain that origin; automatic
-discovery or replica promotion is not provided. For a local fixture, preserve the
-authority port. Stop or isolate the old authority before exposing its replacement.
+Route the public HTTPS origin to the replacement host's enrollment and
+replica endpoints. If the origin changed, a member can follow a signed move
+or [repoint locally](PARDNER-HUB-SERVICE.md#change-the-hub-address). This
+requires the original machine key and project. An unreachable member with
+no other contact needs the new address from the operator. Stop or isolate
+the old authority before exposing its replacement.
 To move a working hub to another machine, follow the
 [hub service guide](PARDNER-HUB-SERVICE.md#move-the-hub-to-another-machine).
 

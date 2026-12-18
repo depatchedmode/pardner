@@ -21,7 +21,10 @@ assertions in `test/client-cli.test.js` cover the public outputs.
   waits for reconciliation. `test/client-cli.test.js` exercises a human
   publishing a 14-day offer, retry after a lost reply, renewal and retirement.
   `test/client-onboarding.test.js` reads `client hubs` offline
-  and checks that an incompatible signer receives no dial.
+  and checks that an incompatible signer receives no dial. `test/hub-route.test.js`
+  checks scope, address filtering, route races and retries. `test/client-cli.test.js`
+  also exercises manual recovery with a pending edit and restart. Rehearse
+  HTTPS moves separately using the [acceptance contract](../../../../docs/PARDNER-ACCEPTANCE.md#hub-address-recovery).
 - **Genesis and project ID.** The project ID is 64 hex characters derived from
   the signed genesis. A retried create returns the same ID, and a second create
   gets another. The stored genesis verifies from the ID alone and names the creator,

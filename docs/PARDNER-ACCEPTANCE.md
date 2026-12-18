@@ -6,6 +6,18 @@ human can assign work to an agent, receive agent-to-agent progress and evidence,
 and complete the task after the second agent returns it. The same workflow must
 preserve acknowledged operations through network partitions and process kills.
 
+## Hub address recovery
+
+For changes to hub addressing, separately rehearse a signed move between
+HTTPS origins. Keep one member offline through the announcement. Verify that
+another member can still sync before the new origin works and automatically
+reconnects when it does. Refuse redirects and wrong responders on either
+transport, then recover the stranded member with `client repoint`. Check
+pending edits, signed persistence acknowledgements and restart with the same
+replica. Exercise matching and mismatched tailnet scopes and identify any
+simulated network dependencies. The repeated scenario below does not cover
+all of these steps.
+
 ## Repeatable commands
 
 From a fresh checkout using Node 24.11.1:

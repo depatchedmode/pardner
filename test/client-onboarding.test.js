@@ -951,7 +951,10 @@ test('another machine’s handshake cannot wake a dead hosted runtime, which res
 })
 
 test('gateway error pages and hub 5xx responses are outages: replicas keep saving locally and an unsigned refusal cannot revoke', { timeout: 45000 }, async t => {
-  const alice = await fixture(t, 'Alice'), bob = await fixture(t, 'Bob')
+  const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
+  t.after(() => gate.close())
+  const alice = await fixture(t, 'Alice', { route: gate.httpUrl }), bob = await fixture(t, 'Bob')
+  gate.retarget({ httpUrl: alice.client.url })
   const { result: { project } } = await alice.api('/projects', { name: 'Degraded', operationId: 'create' })
   const { result: invitation } = await alice.api(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
   await enroll(bob, alice, invitation.invitation)
@@ -959,8 +962,10 @@ test('gateway error pages and hub 5xx responses are outages: replicas keep savin
   const gateway = createServer((_req, res) => { res.writeHead(reply.status, { 'Content-Type': reply.type }); res.end(reply.body) })
   await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => gateway.close(resolve)))
-  const key = Object.values(bob.client.registry.read().projects).find(p => p.id === project.id).key
-  bob.client.registry.update(state => { state.projects[key].hubUrl = `http://127.0.0.1:${gateway.address().port}` })
+  // Fail the gateway itself. Both transports now use the route owned by the live replica.
+  gate.partition(true)
+  gate.retarget({ httpUrl: `http://127.0.0.1:${gateway.address().port}` })
+  gate.partition(false)
   const path = `/projects/${project.id}/api/automerge/operations`
   const { result: html } = await bob.api(path, { type: 'task.create', operationId: 'through-502', payload: { title: 'Saved behind a 502 page' } })
   assert.equal(html.savedLocally, true)

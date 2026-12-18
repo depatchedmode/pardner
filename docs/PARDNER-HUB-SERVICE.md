@@ -16,11 +16,10 @@ results.
 
 ## What a member needs from the hub
 
-A member recognises the hub by two things, and neither can change today:
+A member keeps two things about its hub.
 
 - **Its address.** When a member joins, it saves the origin of its invitation,
-  such as `https://hub.example.com`, and always dials that origin. No command
-  changes it.
+  such as `https://hub.example.com`. A verified move can replace that route.
 - **Its machine key.** Members check every connection against the key that
   signed their enrollment. The hub must also remain a project member. Only the
   client that created the project serves it today. Keep its `machine-key.pem`
@@ -29,9 +28,8 @@ A member recognises the hub by two things, and neither can change today:
 So use an address you control and can point at another machine later, such as
 a DNS name or a named tunnel. Do not use a bare IP address or a Cloudflare quick
 tunnel, whose hostname changes every time it restarts. Keep the whole data
-directory together. Changing either the address or the machine key needs every
-member to join again. Fixing that is
-[#256](https://github.com/depatchedmode/pardner/issues/256).
+directory together. A new address can reach the same machine identity. A
+different key still requires a separate enrollment.
 
 ## Publish a hub promise
 
@@ -51,10 +49,11 @@ Members can run the second command offline. Add `--json` to inspect the
 signed records. An active promise does not prove the machine is online.
 
 The note shares the configured `--public-url` with all project members
-when it is a canonical HTTPS origin outside loopback. Otherwise it shows a
-private contact. The client never copies an invitation or a temporary
+when it looks like a public HTTPS origin. Loopback, private IP literals and
+local names such as `.local` stay private. Check any DNS name before publishing
+it, since the same name can resolve differently on different networks. The client never copies an invitation or a temporary
 sharing route into the note. Published addresses can remain in document
-history. Publishing a changed address does not move existing connections.
+history.
 
 Each promise lasts **14 days**. While serving, the client renews it after
 **7 days**. After downtime it catches up once. A restored hub waits for
@@ -356,12 +355,63 @@ A hub started from a backup copy waits before it serves anyone. Follow
 the hub's last state brings back removals, invitations and delivery decisions as
 they were when it was taken.
 
+## Change the hub address
+
+While the old gateway still works, announce the next origin on the host.
+Run the first command for each project and check the number on an online
+member with the second command.
+
+```sh
+pardner client hub --project ID --publish --url https://next.example.com
+pardner client hubs --project ID
+```
+
+Configure the new gateway for the same enrollment and replica endpoints,
+then restart the **same** hub with `--public-url https://next.example.com`.
+The announcement alone does not change what the hub serves. Weekly renewal
+resumes when its configured URL matches the offer. Keep the old gateway
+available as long as practical. A member can keep working there while the
+new gateway comes up. A failed probe retries after ten seconds. Check the
+pinned machine, current origin and any pending move with `client hubs`.
+
+For a private Tailscale gateway, publish its full device name and stable
+tailnet ID together. This shares both with the project. Find the ID in
+`CurrentTailnet.StableID` from `tailscale status --json`. Keep the rest of
+that output private.
+
+```sh
+pardner client hub --project ID --publish --url https://studio.example.ts.net --tailnet TAILNET_ID
+```
+
+The member service needs a running Tailscale client with a tunnel interface
+and the `tailscale` CLI on its PATH. Pardner checks the active ID, DNS suffix
+and exact peer in the local network map on each new connection. If those
+checks are unavailable or disagree, the previous route stays saved. Public
+HTTPS moves require public addresses throughout DNS resolution. Neither
+path follows redirects. Both require a trusted TLS certificate.
+
+**If a member missed the announcement or uses a private LAN**, run these
+commands on that member. Copy its existing pinned machine ID from the
+first command. Confirm the address independently before contacting it.
+
+```sh
+pardner client hubs --project ID
+pardner client repoint --project ID --hub MACHINE_DID --url https://hub.office.example
+```
+
+A Wi-Fi name or subnet can appear on unrelated networks. Only an explicit
+local choice permits a LAN destination. Use HTTPS, or HTTP on loopback for
+a local forwarder. Supply just the origin. Never paste an invitation or a
+tunnel secret. The local override lasts until a higher active offer passes
+the checks. A wrong endpoint can see a connection attempt. It cannot replace
+the saved route without proving the pinned identity for this project over
+both HTTP and WebSocket. A retired or removed hub stays blocked.
+
 ## Move the hub to another machine
 
-A move works today without anyone joining again, if both of these hold:
-
-- the **whole** data directory moves, with its machine key;
-- the **same public address** reaches the new machine.
+Move the **whole** data directory with its machine key. Keep the same public
+address or [announce the replacement](#change-the-hub-address) before stopping
+the old hub. For a changed address, update the service's `--public-url` too.
 
 A data directory is one machine identity. It moves as a whole, with every
 project it hosts or has joined and the person it belongs to. If you move a hub
@@ -388,10 +438,6 @@ machine's name for the hub, because the device name is saved in the directory.
 dial the Tailcat route instead of a `--public-url` address. Sharing is saved in
 the directory and starts again on the new machine. Whether their route reaches
 it was not tested.
-
-**Not possible today:** moving to a different address, or handing the role to
-another machine key. Either needs every member to join again with a fresh data
-directory. Both are [#256](https://github.com/depatchedmode/pardner/issues/256).
 
 ### Steps
 

@@ -263,6 +263,30 @@ protocol versions before opening a connection. A signed address alone
 does not update the saved route. Reachability still has to be observed,
 and a member with only one contact cannot detect everything it withholds.
 
+### Following a signed address
+
+Only the enrollment signer can move its route. A higher active, compatible
+offer can supply a canonical HTTPS origin. The optional signed `tailnetId`
+scopes a device's full MagicDNS name to that tailnet. Without a scope, each
+new socket requires a public IP literal or an entirely public set of DNS
+answers. Dial those exact answers, keeping the hostname for TLS. For a scoped
+name, require a running local tunnel, the matching stable ID and suffix,
+and use only the named peer's device addresses from the current network map.
+See [Tailscale status](https://github.com/tailscale/tailscale/blob/main/ipn/ipnstate/ipnstate.go)
+and [reserved addresses](https://tailscale.com/docs/reference/reserved-ip-addresses).
+A missing scope check fails closed. A manual local selection can use a
+private HTTPS origin or HTTP loopback. All probes reject redirects.
+
+Keep the existing contact while opening independent signed HTTP and native
+sessions. Require the project, pinned responder, current membership of both
+machines and the installed board URL on the native welcome. Before committing,
+recheck membership, the saved route revision and latest note. Persist one
+origin for both transports, the scope and the observed number in the local
+`records.sqlite` transaction. Discard the previous sessions and reject late
+replies. An interrupted probe leaves the old contact intact. After commit a
+restart uses the new one. A manual selection suppresses automatic moves
+through its observed number. No override can clear retirement or change keys.
+
 ## Contract for first download
 
 [#306](https://github.com/depatchedmode/pardner/issues/306) can build its
