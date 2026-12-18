@@ -6,7 +6,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startClient } from '../lib/client-service.js'
+import * as A from '@automerge/automerge'
 import { annotateRequests } from '../lib/cli.js'
+import { Workspace } from '../lib/workspace.js'
+import { plain } from '../lib/workspace-schema.js'
+import { board, run } from '../support/activity-fixture.js'
 import { cli, startCliService } from '../support/cli-resources.js'
 import { joinApproved } from '../support/enrollment.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
@@ -185,4 +189,44 @@ it('says per mention when it cannot read the comment behind it, rather than gues
     undefined,
   ])
   assert.deepEqual(annotated.map(({ request: _request, ...item }) => item), mentions)
+})
+
+// A context read leaves out, or reads as empty, what it can't read. Read here, an unreadable completion would look like
+// an open request and an unreadable assignee like a plain mention, so each says it can't tell, and the others still read.
+it('says it can’t tell a mention’s request status when what it is read from can’t be read', () => {
+  let { doc } = board()
+  const step = request => { const result = run(doc, request); doc = result.doc; return result.event.result }
+  const { taskId } = step({ type: 'task.create', payload: { title: 'Review' } })
+  const todo = text => step({ type: 'todo.add', payload: { taskId, to: 'alice', text } }).commentId
+  const [done, open, odd] = [todo('Check the notes'), todo('Check the logs'), todo('Check the dates')]
+  const plainComment = step({ type: 'comment.add', payload: { taskId, text: 'Thanks @bob' } }).commentId
+  for (const commentId of [done, odd]) step({ type: 'todo.complete', payload: { commentId } })
+  const mentions = [done, open, odd, plainComment].map(commentId => ({ id: `mention-${commentId}`, taskId, commentId, deliveryState: 'pending' }))
+  const annotate = source => annotateRequests(mentions, id => new Workspace({ handle: { doc: () => source }, replicaId: 'replica-test', workspaceId: plain(source.workspaceId) }).taskContext(id))
+  const statuses = async source => (await annotate(source)).map(item => item.request === undefined ? 'plain' : item.request.open === null ? 'unknown' : item.request.open ? 'open' : 'closed')
+  const damaged = edit => A.change(A.clone(doc), edit)
+
+  return (async () => {
+    assert.deepEqual(await statuses(doc), ['closed', 'open', 'closed', 'plain'])
+    // The completion of `done` holds an actor that isn't text: it can't be read, so `done` can't be told; the rest can.
+    assert.deepEqual(await statuses(damaged(draft => { draft.todoCompletions[done].actorId = 7 })), ['unknown', 'open', 'closed', 'plain'])
+    // The assignee of `open` isn't text: read as no assignee, it would look like a plain mention.
+    assert.deepEqual(await statuses(damaged(draft => { draft.comments[open].assignedTo = 7 })), ['closed', 'unknown', 'closed', 'plain'])
+    // While the completions map can't be read, no to-do's status can be told; a plain mention doesn't depend on it.
+    const lost = await annotate(damaged(draft => { draft.todoCompletions = 'gone' }))
+    assert.deepEqual(lost.map(item => item.request?.open), [null, null, null, undefined])
+    assert.match(lost[0].request.line, /^Can’t tell whether this mention is a request: the board’s todoCompletions is/)
+    // While the comments map can't be read, none of them can be told, the plain mention included.
+    assert.deepEqual(await statuses(damaged(draft => { draft.comments = 'gone' })), ['unknown', 'unknown', 'unknown', 'unknown'])
+  })()
+})
+
+it('says a closed request’s date in UTC, and an unreadable completion time in words', async () => {
+  const mention = { id: 'mention-a', taskId: 'task-a', commentId: 'comment-a1b2c3d4e5f6' }
+  const closedAt = timestamp => ({ comments: [{ id: 'comment-a1b2c3d4e5f6', todo: { assignee: 'reviewer', completion: { actorId: 'reviewer', timestamp } } }] })
+  const [late] = await annotateRequests([mention], async () => closedAt('2026-11-01T23:59:00-08:00'))
+  assert.equal(late.request.line, 'Request a1b2c3d4, closed by reviewer on 2026-11-02')
+  assert.equal(late.request.closedAt, '2026-11-01T23:59:00-08:00')
+  const [odd] = await annotateRequests([mention], async () => closedAt('soon'))
+  assert.equal(odd.request.line, 'Request a1b2c3d4, closed by reviewer on an unreadable date')
 })

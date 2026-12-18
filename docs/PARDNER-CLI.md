@@ -503,7 +503,9 @@ assignee has completed it, and a `line` in words, such as
 the to-do leaves its mention pending, and acknowledging the mention leaves the
 request open. The command reads each mention’s task on this replica; when it
 can’t read the task or the comment there, for example before they have synced,
-`request` has `id` and `open` null and `unreadable` says why.
+or can’t read what the request’s status comes from (the comment’s assignee, its
+completion, or the maps holding them), `request` has `id` and `open` null and
+`unreadable` says why, rather than guessing that the request is open.
 
 New dispatch requires the hub. `HUB_UNAVAILABLE` does not prevent an agent from
 continuing accepted work and saving comments or task operations locally. External

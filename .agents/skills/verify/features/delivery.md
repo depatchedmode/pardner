@@ -43,7 +43,8 @@ and comment-delete cancellation; `test/pardner-cli-mentions.test.js` (in
 accepted work still saves locally. It also checks that `mentions pending` gives a
 to-do's mention `request: { id, open }` with the `todos` ID, that completing the
 to-do closes the request while its mention stays pending, that a plain @mention
-has no `request`, and that a mention whose comment can't be read says so.
+has no `request`, and that a mention whose comment, assignee or completion can't
+be read says so instead of reporting the request open.
 
 `pardner wait --after VERSION` uses the local board's Automerge heads. Save
 `boardVersion` from `pardner status` before inspecting the board, then wait for an
