@@ -20,7 +20,8 @@ a verdict** (with the reason, from `verdictReason` in `shared/requests.js`) and
 verdict or outcome. A vein button filters the board and clears the state filter.
 While **My to-dos** is pressed, **Shared judgments** lists every vein ready for a
 verdict for every Actor (`verdictsDue`, oldest first, then by ID); each entry
-opens the vein on Goals with focus on its button.
+opens the vein on Goals with focus on its button. A vein whose goal can't be read
+has no row on Goals, so its entry says so instead of offering the button.
 
 The desktop client list-filter test in `test/client-cli.test.js` exercises invalid
 outcomes for all three lists, unknown vein and goal IDs (including titles), and

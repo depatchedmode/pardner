@@ -2691,9 +2691,9 @@ for (const engine of [chromium, webkit]) it(`lists every vein ready for a verdic
       const listed = () => items.evaluateAll(entries => entries.map(entry => entry.dataset.judgmentVeinId))
       await eventually(async () => (await listed()).join() === order.join())
       const itemText = async veinId => (await judgments.locator(`li[data-judgment-vein-id="${veinId}"]`).innerText()).replace(/\s+/g, ' ')
-      const releaseReason = 'All 2 linked tasks have an outcome, and no competing edit clears any of them. The vein has no outcome yet.'
+      const releaseReason = 'All 2 readable linked tasks have an outcome, and no competing edit clears any of them. The vein has no outcome yet.'
       for (const part of ['Release checks', releaseReason]) assert.ok((await itemText(release)).includes(part), `${part} in: ${await itemText(release)}`)
-      for (const part of ['Docs pass', 'Its one linked task has an outcome, and no competing edit clears it. The vein has no outcome yet.']) {
+      for (const part of ['Docs pass', 'Its one readable linked task has an outcome, and no competing edit clears it. The vein has no outcome yet.']) {
         assert.ok((await itemText(docs)).includes(part), `${part} in: ${await itemText(docs)}`)
       }
       assert.equal(await judgments.getByText('Still going').count(), 0, 'a vein with an open task is not listed')
@@ -2702,18 +2702,23 @@ for (const engine of [chromium, webkit]) it(`lists every vein ready for a verdic
       assert.equal(await inbox.locator('li[data-request-id]').count(), 1)
       if (process.env.PARDNER_TODO_SCREENSHOTS) await page.screenshot({ path: `${process.env.PARDNER_TODO_SCREENSHOTS}/judgments-${engine.name()}.png` })
 
-      // By keyboard, from My to-dos to the vein on Goals.
+      // By keyboard, from My to-dos to the second listed vein on Goals: focus lands on that vein, not the first.
       const focused = locator => locator.evaluate(element => element === document.activeElement)
-      const openRelease = judgments.getByRole('button', { name: 'Release checks · Open in Goals', exact: true })
+      assert.equal(order[1], docs)
+      const openDocs = judgments.getByRole('button', { name: 'Docs pass · Open in Goals', exact: true })
       await page.getByRole('button', { name: 'My to-dos' }).focus()
-      for (let step = 0; step < 60 && !await focused(openRelease); step++) await page.keyboard.press(engine === webkit ? 'Alt+Tab' : 'Tab')
-      assert.ok(await focused(openRelease), 'the vein takes focus by keyboard')
+      for (let step = 0; step < 60 && !await focused(openDocs); step++) await page.keyboard.press(engine === webkit ? 'Alt+Tab' : 'Tab')
+      assert.ok(await focused(openDocs), 'the vein takes focus by keyboard')
       await page.keyboard.press('Enter')
       await page.getByRole('tab', { name: 'Goals', selected: true }).waitFor()
-      const releaseRow = page.getByRole('region', { name: 'Goals' }).locator(`li[data-vein-id="${release}"]`)
-      await eventually(() => focused(releaseRow.locator('.vein-title')), 'the vein on Goals takes focus')
-      const rowText = (await releaseRow.innerText()).replace(/\s+/g, ' ')
-      for (const part of ['Ready for a verdict', releaseReason]) assert.ok(rowText.includes(part), `${part} in: ${rowText}`)
+      const goalsView = page.getByRole('region', { name: 'Goals' })
+      await eventually(() => page.evaluate(() => document.activeElement?.closest('li[data-vein-id]')?.dataset.veinId), 'a vein on Goals takes focus')
+      assert.equal(await page.evaluate(() => document.activeElement.closest('li[data-vein-id]').dataset.veinId), docs)
+      assert.ok(await focused(goalsView.locator(`li[data-vein-id="${docs}"] .vein-title`)))
+      for (const [veinId, reason] of [[docs, 'Its one readable linked task has an outcome, and no competing edit clears it. The vein has no outcome yet.'], [release, releaseReason]]) {
+        const rowText = (await goalsView.locator(`li[data-vein-id="${veinId}"]`).innerText()).replace(/\s+/g, ' ')
+        for (const part of ['Ready for a verdict', reason]) assert.ok(rowText.includes(part), `${part} in: ${rowText}`)
+      }
       if (process.env.PARDNER_TODO_SCREENSHOTS) await page.screenshot({ path: `${process.env.PARDNER_TODO_SCREENSHOTS}/judgments-goals-${engine.name()}.png` })
 
       // Giving the vein an outcome takes it off the list.

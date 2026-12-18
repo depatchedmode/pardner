@@ -294,8 +294,8 @@ with `pardner up`.
 - **Task** is one unit of work, never larger than a branch. An assigned to-do
   tracks a follow-up in the same discussion, such as a review or question.
 - **Vein** is an approach toward a goal. Tasks can serve several veins. A vein
-  prompts for a verdict when it has no outcome and each of its tasks has an
-  outcome in every current alternative. **Ready for a verdict** on Goals says so in
+  prompts for a verdict when it has no outcome and each of its readable tasks has
+  an outcome in every current alternative. **Ready for a verdict** on Goals says so in
   words; it does not mean the vein is approved.
 - **Goal** is the result several veins can pursue.
 

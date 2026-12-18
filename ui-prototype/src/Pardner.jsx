@@ -847,7 +847,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const requests = showRequests ? openRequests(doc, actor).filter(request => activeFilterCount === 1
     || (Object.hasOwn(doc.tasks, request.taskId) && taskMatches(doc.tasks[request.taskId]))) : []
   // Beside them, every vein ready for a verdict: veins have no responsible Actor, so these are shared with everyone.
-  const judgments = showRequests ? verdictsDue(veins) : []
+  const judgments = showRequests ? verdictsDue(veins, goals) : []
   const showVein = (veinId) => showBoard({ vein: veinId })
   const shownActivityActor = actors[activityActor] ? activityActor : ''
   const visibleEvents = sortEvents(activityRows({ activity: feed.entries, attribution: doc.attribution }))
@@ -1086,11 +1086,12 @@ export function Workspace({ config, reloadConfiguration, session }) {
             <h2>Shared judgments <span className="count">{judgments.length}</span></h2>
             {judgments.length === 0 ? <p className="judgments-empty">No vein is waiting for a verdict.</p> : <ol>
               {judgments.map(vein => <li key={vein.id} className="request" data-judgment-vein-id={vein.id}>
-                <button type="button" className="request-task" aria-label={`${vein.title} · Open in Goals`} onClick={() => openVeinOnGoals(vein.id)}>
+                {vein.onGoals ? <button type="button" className="request-task" aria-label={`${vein.title} · Open in Goals`} onClick={() => openVeinOnGoals(vein.id)}>
                   <strong><bdi>{vein.title}</bdi></strong>
                   <span className="task-meta">Open in Goals</span>
-                </button>
+                </button> : <p className="request-task"><strong><bdi>{vein.title}</bdi></strong></p>}
                 <p className="judgment-reason">{vein.reason}</p>
+                {!vein.onGoals && <p className="muted">Goals can’t show this vein: its goal can’t be read.</p>}
               </li>)}
             </ol>}
           </section>
