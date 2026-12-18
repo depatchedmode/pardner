@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startClient } from '../lib/client-service.js'
 import { ClientPresence } from '../lib/client-presence.js'
+import { verifyHubNote } from '../lib/hub-note.js'
 import { invitationData } from '../lib/client-invites.js'
 import { actorReference } from '../lib/client-proxy.js'
 import { REGISTRY_VERSION } from '../lib/client-registry.js'
@@ -745,26 +746,99 @@ test('pardner open is no longer a command and starts nothing', { timeout: 30000 
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
+async function cliMember(root, clients, name, deviceName) {
+  const directory = join(root, name)
+  // An explicit loopback route: Alice's Human invitation is used by another client on this computer (#162).
+  const client = await startClient({ directory, ...await sameComputerRoute(), deviceName, gitDirectory: root })
+  clients.push(client)
+  const call = async (path, body, { token = client.registry.read().operatorToken, expected = 200 } = {}) => {
+    const response = await fetch(`${client.url}/pardner/client/v1${path}`, { method: body === undefined ? 'GET' : 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    const result = await response.json(); assert.equal(response.status, expected, result.code); return result
+  }
+  await call('/identity', { name, email: `${name.toLowerCase()}@example.test`, operationId: 'identity' })
+  const text = async args => (await execute(process.execPath, ['bin/pardner.js', 'client', ...args, '--data', directory], { cwd: process.cwd() })).stdout
+  const json = async args => { const value = JSON.parse(await text([...args, '--json'])); assert.equal(value.success, true); return value }
+  return { client, call, text, json, directory }
+}
+
+test('client hub publishes, retries the same signed offer, renews and retires only on the hosting machine', { timeout: 90000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-cli-hub-'))
+  const clients = []
+  try {
+    const alice = await cliMember(root, clients, 'Alice', 'Studio'), bob = await cliMember(root, clients, 'Bob', 'Workshop')
+    const { project } = await alice.call('/projects', { name: 'Hub notes', operationId: 'create' })
+    const base = `/projects/${project.id}`
+    const { invitation } = await alice.call(`${base}/invites`, { purpose: 'human', operationId: 'invite-bob' })
+    await joinApproved({ join: body => bob.call('/join', body), approver: alice.call, invitation, operationId: 'join' })
+    const successor = bob.client.registry.machineKey.machineId
+    const command = ['hub', '--project', project.id]
+    const refused = (...args) => pardnerFailure(['client', ...command, ...args, '--data', alice.directory])
+    for (const args of [[], ['--publish', '--renew'], ['--publish', '--successor', successor], ['--retire', '--successor', 'invalid'],
+      ['--publish', '--public-url', 'https://other.example']]) {
+      assert.equal((await refused(...args)).code, 'INVALID_ARGUMENT')
+    }
+    assert.equal((await refused('--renew')).code, 'NO_HUB_OFFER')
+    assert.equal((await pardnerFailure(['client', ...command, '--publish', '--data', bob.directory])).code, 'HUB_REQUIRED')
+    const { token } = await alice.call(`${base}/agent-grant`, {})
+    const body = { action: 'publish', operationId: 'publish' }
+    assert.equal((await alice.call(`${base}/hubs`, body, { token, expected: 403 })).code, 'FORBIDDEN')
+    assert.equal((await alice.call(`${base}/hubs`, { ...body, startsAt: 0 }, { expected: 400 })).code, 'INVALID_ARGUMENT')
+
+    // Lose the runtime's reply after its disk write. The retry must reuse that signed note.
+    const runtime = await alice.client.runtime(alice.client.project(project.id))
+    const call = runtime.call.bind(runtime)
+    const drop = t.mock.method(runtime, 'call', async (method, ...args) => {
+      const result = await call(method, ...args)
+      if (method === 'publish-hub-note') throw Object.assign(new Error('Reply lost'), { code: 'RUNTIME_TIMEOUT' })
+      return result
+    })
+    const publish = ['--publish', '--operation-id', 'publish']
+    assert.equal((await refused(...publish)).code, 'RUNTIME_TIMEOUT')
+    drop.mock.restore()
+    const listing = ['hubs', '--project', project.id]
+    const [saved] = (await alice.json(listing)).hubs[0].notes
+    const { note } = await alice.json([...command, ...publish])
+    assert.deepEqual(note, saved)
+    assert.equal(verifyHubNote(note, project.id).valid, true)
+    assert.equal(note.signer, alice.client.registry.machineKey.machineId)
+    assert.equal(note.number, 1)
+    assert.equal(note.expiresAt - note.startsAt, 14 * 24 * 60 * 60 * 1000)
+    assert.deepEqual(note.services, { store: true, forward: true, enrollment: true, leases: true })
+    assert.equal(note.address, null)
+    assert.ok(!JSON.stringify(note).includes(alice.client.url))
+    const failedRenewal = t.mock.method(runtime, 'call', async (method, ...args) => {
+      const result = await call(method, ...args)
+      return method === 'hub-notes' ? { ...result, renewalError: 'Disk full' } : result
+    })
+    const text = await alice.text(listing)
+    failedRenewal.mock.restore()
+    assert.match(text, /Renewal failed · Disk full/)
+    assert.match(text, /Private contact/)
+    assert.ok(!text.includes(alice.client.url))
+    assert.equal((await refused('--renew', '--operation-id', 'publish')).code, 'OPERATION_ID_REUSED')
+    const { note: renewed } = await alice.json([...command, '--renew'])
+    assert.equal(renewed.number, 2)
+    assert.equal(renewed.expiresAt - renewed.startsAt, 14 * 24 * 60 * 60 * 1000)
+    const { note: retired } = await alice.json([...command, '--retire', '--successor', successor, '--operation-id', 'retire'])
+    assert.equal(retired.number, 3)
+    assert.equal(retired.retired, true)
+    assert.equal(retired.successor, successor)
+    assert.equal((await refused('--retire', '--operation-id', 'retire')).code, 'OPERATION_ID_REUSED')
+    assert.equal((await refused('--renew')).code, 'NO_HUB_OFFER')
+    assert.deepEqual((await alice.json([...command, ...publish])).note, note)
+    assert.deepEqual((await alice.json(listing)).hubs[0].notes, [retired])
+  } finally {
+    for (const client of clients.reverse()) await client.stop()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('client people lists people, machines, agents and removed entries in words; leave and invites work from the CLI', { timeout: 90000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-cli-people-'))
   const clients = []
   try {
-    const start = async (name, deviceName) => {
-      const directory = join(root, name)
-      // An explicit loopback route: Alice's Human invitation is used by another client on this computer (#162).
-      const client = await startClient({ directory, ...await sameComputerRoute(), deviceName, gitDirectory: root })
-      clients.push(client)
-      const call = async (path, body) => {
-        const response = await fetch(`${client.url}/pardner/client/v1${path}`, { method: body === undefined ? 'GET' : 'POST',
-          headers: { Authorization: `Bearer ${client.registry.read().operatorToken}`, 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
-        const result = await response.json(); assert.equal(response.status, 200, JSON.stringify(result)); return result
-      }
-      await call('/identity', { name, email: `${name.toLowerCase()}@example.test`, operationId: 'identity' })
-      const text = async args => (await execute(process.execPath, ['bin/pardner.js', 'client', ...args, '--data', directory], { cwd: process.cwd() })).stdout
-      const json = async args => { const value = JSON.parse(await text([...args, '--json'])); assert.equal(value.success, true); return value }
-      return { client, call, text, json }
-    }
-    const alice = await start('Alice', 'Studio'), bob = await start('Bob', 'Workshop')
+    const alice = await cliMember(root, clients, 'Alice', 'Studio'), bob = await cliMember(root, clients, 'Bob', 'Workshop')
     const { project } = await alice.call('/projects', { name: 'CLI people', operationId: 'create' })
     const output = join(root, 'invite.txt')
     await alice.json(['invite', '--project', project.id, '--purpose', 'human', '--operation-id', 'invite-bob', '--output-file', output])

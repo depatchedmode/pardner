@@ -337,7 +337,8 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     fair: true,
     maps: [
       { file: SERVER, anchor: 'await this.store.close()', note: 'after listenersClosed settled' },
-      { file: RUNTIME, anchor: 'this.stopController.abort()' },
+      { file: RUNTIME, anchor: 'this.stopController.abort()', note: 'blocks new hub publications and renewal scheduling before the queue drains' },
+      { file: RUNTIME, anchor: 'this.hubPublisher?.close()', note: 'cancels the weekly timer. An in-flight renewal is already on the workspace queue.' },
       { file: RUNTIME, anchor: 'await this.workspace?.queue', note: 'the listeners and client IPC drain their requests before close. The workspace also waits for queued operations and signed record publications.' },
       { file: RUNTIME, anchor: 'await this.harvests', note: 'a pending membership or hub note harvest settles before the repo closes and admits no request' },
       { file: RUNTIME, anchor: 'this.attribution?.close()', note: 'pending signatures are written into the signature document in memory, after the operation queue drained; it admits no request, and each signature is already in the signature cache' },

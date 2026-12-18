@@ -18,7 +18,7 @@ const groups = [
   },
   {
     name: 'trust-records', scripts: ['test:runtime', 'test:cli'], qualification: 'Signed genesis, derived project ID and grow-only membership record persistence',
-    files: names('lib/record-store.js lib/hub-note.js lib/hub-note-store.js support/genesis.js support/record-store-process.js support/client-directory.js'),
+    files: names('lib/record-store.js lib/hub-note.js lib/hub-note-store.js lib/hub-note-publisher.js support/genesis.js support/record-store-process.js support/client-directory.js'),
     focused: [{ command: 'node --test test/client-machine-key.test.js test/record-store.test.js test/trust-genesis-store.test.js test/membership-harvest.test.js',
       note: 'Machine-key refusals, prior-install refusal, genesis and project ID, record admission, harvest, write-back, kill survival, and the membership rules for records synced as history' }],
   },

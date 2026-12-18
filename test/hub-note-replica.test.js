@@ -18,6 +18,35 @@ function offer(project, number, fields = {}, key = project.owner) {
     startsAt, expiresAt: startsAt + 3600000, ...fields })
 }
 
+it('weekly renewal advances once after downtime and never reopens a retirement or a conflict', async () => {
+  await withHub(async ({ project, server }) => {
+    const hub = server.store, publisher = hub.hubPublisher
+    const now = Date.now(), week = 7 * 86400000
+    assert.equal(publisher.dueAt(), null)
+    const first = publisher.prepare({ action: 'publish' }, now)
+    await hub.publishHubNote(first)
+    assert.equal(first.expiresAt, now + 2 * week)
+    assert.equal(publisher.dueAt(), now + week)
+    assert.equal(await publisher.renewIfDue(now + week - 1), undefined)
+    const second = await publisher.renewIfDue(now + week)
+    assert.equal(second.number, 2)
+    assert.equal(second.expiresAt, now + 3 * week)
+    assert.equal(await publisher.renewIfDue(now - week), undefined)
+    const afterSleep = await publisher.renewIfDue(now + 6 * week)
+    assert.equal(afterSleep.number, 3)
+    assert.equal(afterSleep.expiresAt, now + 8 * week)
+    hub.records.hubNotes.admit(offer(project, 3))
+    assert.equal(publisher.dueAt(), null)
+    assert.throws(() => publisher.prepare({ action: 'renew' }), { code: 'HUB_NOTE_CONFLICT' })
+    const retired = publisher.prepare({ action: 'retire', successor: project.keys[0].machineId })
+    await hub.publishHubNote(retired)
+    assert.equal(retired.number, 4)
+    assert.equal(publisher.dueAt(), null)
+    assert.equal(await publisher.renewIfDue(now + 10 * week), undefined)
+    assert.equal(entry(hub, project.owner).state, 'retired')
+  })
+})
+
 it('a hub note arrives in the first download, renews after an outage and stays retired across restart and replay', { timeout: 60000 }, async () => {
   await withHub(async ({ root, project, server, replica }) => {
     const hub = server.store, key = project.owner, directory = join(root, 'member')

@@ -81,7 +81,7 @@ test('even a valid signer cannot introduce unknown fields, unsafe numbers, weake
   const note = signHubNote(key, fields)
   for (const patch of [
     { number: 0 }, { number: Number.MAX_SAFE_INTEGER + 1 }, { number: 1.1 }, { startsAt: -1 }, { expiresAt: fields.startsAt },
-    { expiresAt: null }, { retired: 0 }, { v: 2 }, { kind: 'project.genesis' }, { person: 'unverified' },
+    { expiresAt: null }, { expiresAt: fields.startsAt + 14 * 86400000 + 1 }, { retired: 0 }, { v: 2 }, { kind: 'project.genesis' }, { person: 'unverified' },
     { promise: { ...note.promise, authority: 'owner' } }, { services: { ...note.services, forward: false } },
     { versions: { ...note.versions, sync: '2' } }, { limits: { ...note.limits, downloadBytes: 0 } },
     { limits: { ...note.limits, extra: 1 } },

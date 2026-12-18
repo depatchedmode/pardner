@@ -96,6 +96,32 @@ it('a restored hub keeps waiting across restarts, and a member with a later chec
   }
 })
 
+it('an overdue hub renews once after restore reconciliation and keeps the new schedule on restart', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-restore-renewal-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const project = testProject(), live = join(root, 'live'), restored = join(root, 'restored')
+  const day = 86400000, startsAt = Date.now() - 23 * day
+  const expired = signHubNote(project.owner, { projectId: project.projectId, address: null, number: 1,
+    startsAt, expiresAt: startsAt + 14 * day, enrollment: true, leases: true })
+  await restart(project, live, runtime => assert.equal(runtime.records.hubNotes.admit(expired).changed, true))
+  await cp(live, restored, { recursive: true })
+  const { result: renewed } = await restart(project, restored, async runtime => {
+    const publisher = runtime.hubPublisher
+    assert.equal(publisher.dueAt(), null)
+    await publisher.renewIfDue()
+    assert.deepEqual(publisher.current(), [expired])
+    await runtime.resumeHub({ operator: true })
+    await eventually(() => publisher.current()[0].number === 2, 'the renewal timer did not fire')
+    const [note] = publisher.current()
+    assert.equal(note.expiresAt - note.startsAt, 14 * day)
+    return note
+  })
+  await restart(project, restored, runtime => {
+    assert.deepEqual(runtime.hubPublisher.current(), [renewed])
+    assert.equal(runtime.hubPublisher.dueAt(), renewed.startsAt + 7 * day)
+  })
+})
+
 it('a restored copy preserves the last signed retirement and waits before publishing', async t => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-restore-notes-'))
   t.after(() => rm(root, { recursive: true, force: true }))
