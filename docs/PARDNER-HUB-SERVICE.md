@@ -1,0 +1,441 @@
+# Run a hub that stays up, and move it
+
+The computer that created a project is its [hub](../README.md#concepts). Other
+members sync only through it. If the hub sleeps, loses its network or stops,
+members keep working locally, but their changes reach no one else. This guide
+covers three things:
+
+- running the hub as a service that restarts after a crash and starts at boot;
+- reaching it from other networks through an HTTPS gateway;
+- moving it to another machine without asking members to join again.
+
+The Linux service, the nginx gateway and both moves were rehearsed with the
+build at `ebbd7731` on 2026-12-18. The macOS service was checked for syntax
+only. [#441](https://github.com/depatchedmode/pardner/issues/441) has the
+results.
+
+## What a member needs from the hub
+
+A member recognises the hub by two things, and neither can change today:
+
+- **Its address.** When a member joins, it saves the origin of its invitation,
+  such as `https://hub.example.com`, and always dials that origin. No command
+  changes it.
+- **Its machine key.** The machine that answers must sign as a member of the
+  project, and only the client that created a project serves it as the hub. That
+  client's identity is `machine-key.pem` in its data directory. No command hands
+  the role to another machine.
+
+So use an address you control and can point at another machine later, such as
+a DNS name or a named tunnel. Do not use a bare IP address or a Cloudflare quick
+tunnel, whose hostname changes every time it restarts. Keep the whole data
+directory together. Changing either the address or the machine key needs every
+member to join again. Fixing that is
+[#256](https://github.com/depatchedmode/pardner/issues/256).
+
+## Run the hub as a service
+
+Install Pardner as in the [README](../README.md#install), with Node 24.11.1. The
+examples below use these paths. Change them to suit your machine.
+
+| What | Linux | macOS |
+| --- | --- | --- |
+| Node 24.11.1 | `/opt/node/bin/node` | `/usr/local/pardner/node/bin/node` |
+| Pardner checkout | `/opt/pardner` | `/usr/local/pardner/pardner` |
+| Account the hub runs as | `pardner` | `pardner` |
+| Data directory | `/var/lib/pardner/client` | `/Users/pardner/pardner-hub` |
+| Loopback port | `47100` | `47100` |
+| Public address | `https://hub.example.com` | `https://hub.example.com` |
+
+Give the hub its own account and fix the port with `--http-port`, so the gateway
+always knows where to forward. Pardner saves the port and `--public-url` in the
+data directory. Keep them in the service definition anyway, so it says what the
+hub serves.
+
+Run CLI commands as the hub's account, against the same data directory. They
+talk to the running service; they do not start a second one. On Linux:
+
+```sh
+pardner_hub() { sudo -u pardner -H /opt/node/bin/node /opt/pardner/bin/pardner.js "$@"; }
+pardner_hub client list --data /var/lib/pardner/client
+```
+
+A new hub needs an identity and a project before anyone can join. Start the
+service first, then:
+
+```sh
+pardner_hub client identity --data /var/lib/pardner/client --name "Ada" --email ada@example.com --operation-id identity-1
+pardner_hub client create --data /var/lib/pardner/client --name "Our project" --operation-id create-1
+```
+
+The board of the hub computer stays available on that computer only:
+`pardner_hub up --data /var/lib/pardner/client --output-file FILE` writes a
+one-time sign-in link to `FILE`.
+
+To turn an existing hub into a service, for example one started with
+`pardner up` on a laptop, stop it with `pardner client stop` and follow
+[Move the hub](#move-the-hub-to-another-machine). The new location can be a
+different account on the same computer.
+
+### Linux: systemd
+
+Save this unit as `/etc/systemd/system/pardner-hub.service`:
+
+```ini
+[Unit]
+Description=Pardner hub (pardner client serve)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pardner
+Group=pardner
+Environment=HOME=/var/lib/pardner
+ExecStart=/opt/node/bin/node /opt/pardner/bin/pardner.js client serve --data /var/lib/pardner/client --public-url https://hub.example.com --http-port 47100
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=30
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo useradd --system --home-dir /var/lib/pardner --create-home --shell /usr/sbin/nologin pardner
+sudo chmod 0700 /var/lib/pardner
+sudo systemctl daemon-reload
+sudo systemctl enable --now pardner-hub
+systemctl status pardner-hub
+```
+
+- **After a crash** systemd starts it again 5 s later. In the rehearsal a
+  `kill -9` was followed by a restart 5.2 s later. A member's write saved during
+  the outage reached the hub after the restart.
+- **After a reboot** it starts with the machine. In the rehearsal it was running
+  6 s after boot, and the member synced both ways.
+- **A deliberate stop stays stopped.** `systemctl stop pardner-hub` and
+  `pardner client stop` both end with exit status 0, so systemd does not
+  restart the hub.
+- **`KillMode=mixed` matters.** The hub runs one child process per project.
+  With systemd's default kill mode, `systemctl stop` sends SIGTERM to the
+  children too, and the rehearsal saw a project's child killed by that signal
+  before the hub could stop it. With `mixed`, only the main process gets
+  SIGTERM, and it stops each child itself; the child exited with status 0. A
+  stop takes well under a second.
+- **Logs** go to the journal: `journalctl -u pardner-hub`. The hub logs one
+  JSON line when it starts, and little else. Check its state with
+  `pardner_hub client show --project ID --data /var/lib/pardner/client`:
+  `project.status.hub` says whether it waits after a restore, and
+  `project.status.syncPeers` lists the connected members.
+
+### macOS: launchd
+
+A laptop that sleeps stops serving, whatever runs it. On a Mac that should
+stay up, turn off sleep while it is on power (System Settings → Energy, or
+`sudo pmset -c sleep 0`). A closed laptop lid still sleeps.
+
+Save this as `/Library/LaunchDaemons/app.pardner.hub.plist`. A launch daemon
+starts at boot, before anyone logs in, and runs as `UserName`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>app.pardner.hub</string>
+  <key>UserName</key>
+  <string>pardner</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/pardner/node/bin/node</string>
+    <string>/usr/local/pardner/pardner/bin/pardner.js</string>
+    <string>client</string>
+    <string>serve</string>
+    <string>--data</string>
+    <string>/Users/pardner/pardner-hub</string>
+    <string>--public-url</string>
+    <string>https://hub.example.com</string>
+    <string>--http-port</string>
+    <string>47100</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>/Users/pardner</string>
+  </dict>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ExitTimeOut</key>
+  <integer>30</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/pardner/Library/Logs/pardner-hub.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/pardner/Library/Logs/pardner-hub.log</string>
+</dict>
+</plist>
+```
+
+```sh
+sudo plutil -lint /Library/LaunchDaemons/app.pardner.hub.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/app.pardner.hub.plist
+sudo launchctl print system/app.pardner.hub
+```
+
+`Umask` 63 is octal 077. `KeepAlive` with `SuccessfulExit` false restarts the
+hub when it exits with an error or a signal, and leaves it stopped after a clean
+stop. To stop it and keep it stopped, run
+`sudo launchctl bootout system/app.pardner.hub`. The log directory must exist
+and belong to `pardner`.
+
+**Not yet run on macOS.** `plutil -lint` passes for this file on macOS 27.2.1,
+and that is all. Restart after a crash, start at boot, the stop signal and the
+log location were not observed. Check them once on your own Mac before you rely
+on them.
+
+## Reach it from other networks
+
+Pardner listens on loopback only. Another network reaches the hub through an
+HTTPS gateway that you run and name with `--public-url`. The gateway must:
+
+- forward only `/pardner/client/v1/enroll` and `/pardner/client/v1/replica/` to
+  the loopback port. The rest of the client, including the board, stays private;
+- pass the `Host` header unchanged. The hub refuses a request whose host is not
+  the public address's;
+- pass WebSocket upgrades on the replica route.
+
+This nginx site was used in the rehearsal (nginx 1.24.0, Ubuntu 24.04):
+
+```nginx
+map $http_upgrade $pardner_connection {
+  default upgrade;
+  ''      close;
+}
+server {
+  listen 443 ssl;
+  listen [::]:443 ssl;
+  server_name hub.example.com;
+  ssl_certificate     /etc/nginx/pardner/hub.crt;
+  ssl_certificate_key /etc/nginx/pardner/hub.key;
+  location = /pardner/client/v1/enroll {
+    proxy_pass http://127.0.0.1:47100;
+    proxy_set_header Host $http_host;
+  }
+  location /pardner/client/v1/replica/ {
+    proxy_pass http://127.0.0.1:47100;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $pardner_connection;
+  }
+  location / { return 404; }
+}
+```
+
+Caddy passes the host and upgrades by default. This site was not run in this
+form; the [#215 rehearsal](https://github.com/depatchedmode/pardner/issues/215#issuecomment-7831415332)
+used `reverse_proxy` with Caddy 2.10.2:
+
+```caddyfile
+hub.example.com {
+  @pardner path /pardner/client/v1/enroll /pardner/client/v1/replica/*
+  handle @pardner {
+    reverse_proxy 127.0.0.1:47100
+  }
+  respond 404
+}
+```
+
+**Idle connections.** nginx closes a quiet connection after 60 s by default, and
+`cloudflared` after 125 s. The hub pings each member every 5 s, so neither
+default ends a session. In the #215 rehearsal one session stayed open for 140 s
+with nothing written, through Caddy, nginx and a Cloudflare quick tunnel. This
+rehearsal saw the same through nginx. A named Cloudflare tunnel was not
+measured.
+
+## While the hub is down
+
+Members keep working, and so do their agents on accepted work:
+
+- **Writes save locally.** A member's status shows `savedLocally: true` and
+  `syncPending: true`. `syncError` gives the cause, for example
+  `Unexpected server response: 502` from a gateway with no hub behind it, and
+  `acknowledgementError` reads `Project authority unavailable; retry this attempt`.
+- **New joins wait.** Joining and approving need the hub.
+- **New delivery leases wait.** The delivery ledger is on the hub, so an
+  agent's `mentions claim-next` and `mentions pending` fail with
+  `HUB_UNAVAILABLE`, and acknowledging a mention waits too. Work the agent
+  already accepted carries on: its comments and task changes save locally.
+- **Members reconnect by themselves.** They retry every 1 to 4 s. In the
+  rehearsal a member's pending write reached the hub within seconds of its
+  restart, with nothing to do on the member.
+
+## Back it up
+
+Sync is not backup ([#165](https://github.com/depatchedmode/pardner/issues/165)):
+members hold the board, but not the hub's records of admissions, invitations
+and deliveries. Take a cold backup of the **whole** data directory as the
+[recovery guide](PARDNER-CLIENT-RECOVERY.md#make-a-complete-cold-backup)
+describes: stop the service, copy the directory, start it again.
+
+```sh
+sudo systemctl stop pardner-hub
+sudo sh -c 'umask 077; test ! -e /backup/pardner-hub-2026-12-18 && cp -Rp /var/lib/pardner/client /backup/pardner-hub-2026-12-18'
+sudo systemctl start pardner-hub
+```
+
+The directory holds the hub's identity and every project it has joined or
+hosts:
+
+- at the top: `machine-key.pem` (the hub's identity), `client.sqlite` (the
+  registry: projects, saved port and public address, browser and agent
+  credentials) and `client-connection.json`;
+- for each project, under `projects/`: `workspace.json`, the board in `repo/`,
+  the membership records in `records.sqlite`, `signatures.sqlite`, the delivery
+  ledger and its leases in `deliveries.sqlite`, the restore state in
+  `hub-state.json`, first-download `pins/`, `control.sqlite`,
+  `cursor-cloud.sqlite` and the rebuildable `activity-v4.sqlite`.
+
+A backup holds the machine key, so it is a credential: keep it as private as the
+hub. Pardner stores no attachments. Files that tasks refer to need their own
+backup.
+
+A hub started from a backup copy waits before it serves anyone. Follow
+[a restored hub](PARDNER-CLIENT-RECOVERY.md#a-restored-hub). A backup older than
+the hub's last state brings back removals, invitations and delivery decisions as
+they were when it was taken.
+
+## Move the hub to another machine
+
+A move works today without anyone joining again, if both of these hold:
+
+- the **whole** data directory moves, with its machine key;
+- the **same public address** reaches the new machine.
+
+A data directory is one machine identity. It moves as a whole, with every
+project it hosts or has joined and the person it belongs to. If you move a hub
+off the laptop you also work on, that laptop afterwards needs a fresh data
+directory, joined as a new machine of the same person with a My device
+invitation from the hub. Never start the old directory again.
+
+**What moves with the directory:** the hub's identity, the projects, membership
+records, invitations and join requests waiting for approval, the delivery ledger
+with outstanding leases, signatures, agent and browser credentials, and the
+hub's saved port and public address. In the rehearsal an agent claimed a
+mention on a 5-minute lease from the old machine and acknowledged it on the new
+one. Leases expire by each machine's clock, so keep both clocks synchronised.
+
+**What does not move:** anything outside the directory. That means the service
+definition, the gateway, its TLS certificate, the DNS name or tunnel, files
+tasks refer to, and agents or harness inboxes running on the old machine. Browser
+sign-ins on the old machine do not carry over: open the board on the new machine
+with `pardner up --data DIR --output-file FILE`. People still see the old
+machine's name for the hub, because the device name is saved in the directory.
+
+**Not rehearsed:** members who joined through
+[Tailcat sharing](PARDNER-CLIENT.md#sharing-a-project-with-other-computers)
+dial the Tailcat route instead of a `--public-url` address. Sharing is saved in
+the directory and starts again on the new machine. Whether their route reaches
+it was not tested.
+
+**Not possible today:** moving to a different address, or handing the role to
+another machine key. Either needs every member to join again with a fresh data
+directory. Both are [#256](https://github.com/depatchedmode/pardner/issues/256).
+
+### Steps
+
+1. **Prepare the new machine.** Install the same Pardner revision and Node, the
+   service definition (not started) and the gateway with the same hostname and
+   certificate. If you move by DNS, lower the name's TTL a day ahead.
+2. **Record the old hub's state.** Run `client list` and keep
+   `device.machineId` and the project IDs. For each project, `client show`
+   should report `savedLocally: true`, with nothing pending.
+3. **Stop and disable the old hub and its gateway.**
+
+   ```sh
+   sudo systemctl disable --now pardner-hub
+   sudo systemctl stop nginx    # or whatever forwards to it: proxy, tunnel
+   ```
+
+   On macOS, use `sudo launchctl bootout system/app.pardner.hub` and move the
+   plist out of `/Library/LaunchDaemons`. Stop the gateway too. A member's HTTP requests reuse an open connection
+   to the old gateway. In the rehearsal, sync moved to the new machine at once,
+   but the member's save acknowledgements kept going to the old gateway, which
+   answered 502, until that gateway stopped.
+4. **Copy the whole directory.** Copy it to an empty path, keep its file modes
+   and give it to the hub's account:
+
+   ```sh
+   sudo tar -C /var/lib/pardner -cpf - client \
+     | ssh new-host 'sudo test ! -e /var/lib/pardner/client && sudo tar -C /var/lib/pardner -xpf - && sudo chown -R pardner:pardner /var/lib/pardner/client'
+   ```
+
+   `machine-key.pem` must stay mode 0600.
+5. **Start the hub on the new machine and check it.**
+
+   ```sh
+   sudo systemctl enable --now pardner-hub
+   pardner_hub client list --data /var/lib/pardner/client
+   pardner_hub client show --project PROJECT_ID --data /var/lib/pardner/client
+   ```
+
+   The machine ID and projects must match step 2. Each project reports
+   `status.hub.waiting: true` with reason `restored`. That is expected: a copy
+   is a new file, and the hub cannot tell a move from a restore. No member can
+   end this wait, because none has seen anything newer than the copy.
+6. **Resume each project** once you have checked it:
+
+   ```sh
+   pardner_hub client resume --project PROJECT_ID --data /var/lib/pardner/client
+   ```
+
+   It reports `waiting: false`.
+7. **Point the address at the new machine**: the DNS record, the proxy's
+   upstream or the tunnel's connector. Members reconnect by themselves. On the
+   hub, `client show` lists them under `status.syncPeers`. On a member,
+   `client show --project PROJECT_ID` reports `syncPending: false` once its
+   writes have reached the new hub.
+8. **Retire the old directory.** Keep it stopped until the new hub has worked
+   for a while, then delete it. It holds the machine key.
+
+In the rehearsal, a hub with one member moved between two Ubuntu VMs, behind
+nginx, by changing the name the member resolved. A member pointed at the new
+machine before step 6 was told `HUB_WAITING` ("The hub is catching up after a
+restore.") and kept saving locally. After `resume` its pending write arrived,
+and writes synced both ways. Following the steps in order, a second move took
+about 30 s from stopping the old hub to the member syncing with the new one.
+
+### If the old copy keeps running
+
+Two copies of one hub must never run. Nothing in Pardner detects it, because
+the two copies never talk to each other: each serves whoever reaches it. The
+rehearsal restarted the old copy after a move and saw this:
+
+- Edits made on the old machine's own board reached no one.
+- When the member was pointed back at the old copy, that copy learned from the
+  member that it was behind. The member's newer state let it vouch for the old
+  copy, which resumed by itself within seconds. The two copies' changes then
+  merged through the member, and no task was lost. Pointing the member at the
+  new copy again did the same there. The hub logged nothing either time.
+- Each copy keeps its own delivery ledger. Both can grant a lease on the same
+  mention, so an agent can receive it twice. Invitations and join requests
+  issued by one copy are unknown to the other.
+- Not observed: a member that has not yet reached the new copy holds nothing
+  newer than the old one. The old copy would serve it without waiting, and
+  members would be split between two hubs until one of them reached the other
+  copy.
+
+So disable the old service before the copy, stop its gateway, and delete the old
+directory once the move is confirmed.

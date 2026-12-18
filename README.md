@@ -415,7 +415,9 @@ requests use version 3 and carry the verification key in the machine DID.
 
 - **One machine hosts each project.** Others sync through it. While it is
   unreachable, members keep working and saving locally, but nobody new can join
-  and no new mentions are delivered.
+  and no new mentions are delivered. To keep it up, run it as a service, and
+  move it only with its whole data directory and the same address:
+  [hub service guide](docs/PARDNER-HUB-SERVICE.md).
 - **Other networks need a route.** Pardner listens on loopback. Another computer
   reaches a project through its Sharing switch (a prototype tailcat route) or an
   HTTPS gateway you run and name with `--public-url`.
@@ -609,6 +611,7 @@ the standalone service directly.
 | [Client guide](docs/PARDNER-CLIENT.md) | Projects, invitations, agent credentials, connectivity |
 | [CLI reference](docs/PARDNER-CLI.md) | Every command, operation IDs and retries |
 | [Recovery guide](docs/PARDNER-CLIENT-RECOVERY.md) | Export, backups, removing a device, restoring |
+| [Hub service guide](docs/PARDNER-HUB-SERVICE.md) | Running a hub under systemd or launchd, gateways, moving a hub |
 | [Implementation detail](docs/PARDNER-IMPLEMENTATION.md) | Every rule, bound and known gap |
 | [Product vision](PRODUCT.md) | Where Pardner is headed |
 | [Trust plan](docs/PARDNER-TRUST-PLAN.md) | Remaining identity and security work |
