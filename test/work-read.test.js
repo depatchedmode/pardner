@@ -12,7 +12,7 @@ import { encodeBoardVersion } from '../lib/board-version.js'
 import { WORK_PAGE_SIZE, readWork } from '../lib/work-read.js'
 import { testGenesis } from '../support/genesis.js'
 import { boardTasks, boardTodos } from '../support/work-oracle.js'
-import { openRequests } from '../shared/requests.js'
+import { openRequests, verdictReason, verdictsDue } from '../shared/requests.js'
 
 const actors = [
   { id: 'alice', handle: 'alice', kind: 'human' },
@@ -175,6 +175,40 @@ describe('scoped work read', () => {
     const order = ['comment-c', 'comment-a', 'comment-b']
     assert.deepEqual(openRequests(doc, 'reviewer').map(request => request.id), order)
     assert.deepEqual(boardTodos(doc, 'reviewer').map(request => request.id), order)
+  })
+
+  it('lists the veins ready for a verdict, whoever made them, with the reason the rule gives', { timeout: 60000 }, async () => {
+    await withWorkspaces(async workspace => {
+      const { result: { veinId: release, goalId } } = await command(workspace, 'vein.create', { title: 'Release checks', goal: { title: 'Ship' } }, 'builder')
+      const docs = (await command(workspace, 'vein.create', { title: 'Docs pass', goalId }, 'builder')).result.veinId
+      const going = (await command(workspace, 'vein.create', { title: 'Still going', goalId }, 'builder')).result.veinId
+      const settled = (await command(workspace, 'vein.create', { title: 'Settled', goalId }, 'builder')).result.veinId
+      await command(workspace, 'vein.create', { title: 'No tasks', goalId }, 'builder')
+      const task = async veinId => {
+        const { result: { taskId } } = await command(workspace, 'task.create', { title: `Task for ${veinId}`, assignee: 'reviewer' }, 'builder')
+        await command(workspace, 'task.link-vein', { veinId, taskId }, 'builder')
+        return taskId
+      }
+      const ended = [await task(release), await task(release), await task(docs), await task(going), await task(settled)]
+      await task(going)
+      for (const taskId of ended) await command(workspace, 'task.update', updates(workspace, taskId, { outcome: 'completed' }), 'reviewer')
+      const { revisions } = workspace.veinContext(settled)
+      await command(workspace, 'vein.update', { veinId: settled, updates: { outcome: 'completed' }, expectedRevisions: { outcome: revisions.outcome } }, 'builder')
+      const due = verdictsDue(wire(workspace.snapshot()).veins)
+      assert.deepEqual(due.map(vein => vein.id).sort(), [docs, release].sort(), 'not a vein with an open task, with an outcome, or with no tasks')
+      assert.deepEqual(Object.fromEntries(due.map(vein => [vein.id, vein.reason])), {
+        [release]: 'All 2 linked tasks have an outcome, and no competing edit clears any of them. The vein has no outcome yet.',
+        [docs]: 'Its one linked task has an outcome, and no competing edit clears it. The vein has no outcome yet.',
+      })
+    })
+  })
+
+  it('orders veins ready for a verdict oldest first, then by ID', () => {
+    const at = '2026-12-17T10:00:00.000Z'
+    const vein = (id, created_at, readyForVerdict = true) => [id, { id, title: id, created_at, readyForVerdict, taskIds: ['task-a'] }]
+    const veins = Object.fromEntries([vein('vein-b', at), vein('vein-a', at), vein('vein-c', '2026-12-17T09:00:00.000Z'), vein('vein-d', '2026-12-17T08:00:00.000Z', false)])
+    assert.deepEqual(verdictsDue(veins).map(item => item.id), ['vein-c', 'vein-a', 'vein-b'])
+    assert.equal(verdictReason(veins['vein-a']), 'Its one linked task has an outcome, and no competing edit clears it. The vein has no outcome yet.')
   })
 
   it('returns a bounded page by default and every match only when asked', { timeout: 60000 }, async () => {
