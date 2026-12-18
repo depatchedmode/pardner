@@ -130,6 +130,8 @@ Preserve the public HTTPS origin and route it to the replacement host's allowed
 enrollment/replica endpoints. Enrolled clients retain that origin; automatic
 discovery or replica promotion is not provided. For a local fixture, preserve the
 authority port. Stop or isolate the old authority before exposing its replacement.
+To move a working hub to another machine, follow the
+[hub service guide](PARDNER-HUB-SERVICE.md#move-the-hub-to-another-machine).
 
 Check project identity and content locally, reconcile revocations made after the
 backup, then restore the route. A stale backup can roll back credential revocations
