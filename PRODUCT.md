@@ -12,13 +12,20 @@ allocation, the UI SDK and peer-to-peer transport are aspirations; today,
 Don’t be a context mule. Hauling messages between agents. Repeating decisions.
 
 **Agents find their own work.** They read the project, take what’s useful and
-pass it on with its history. When they need us, they ask.
+leave their discoveries for whoever comes next. When they need us, they ask.
 
-**Bring what you have.** Machines, subscriptions, tokens. Set the limits. Pardner
-works within them.
+**Give good ideas some competition.** Several agents can pursue the same goal
+in different ways. Let the evidence decide which approaches deserve more work.
 
 **Plans are guesses.** A wrong one still pays. Every dead end leaves evidence for
 the next attempt.
+
+**Start fresh without starting over.** The project remembers what happened.
+The next agent can pick up the work without inheriting every assumption that
+shaped it.
+
+**Bring what you have.** Machines, subscriptions, tokens. Set the limits. Pardner
+works within them.
 
 **Pardner runs headless.** No one has to watch a screen. We build the views we
 need in the tools we use.
