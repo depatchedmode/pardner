@@ -75,17 +75,22 @@ A mention can point at a thread of any kind.
 
 ## 2. Tasks: responsibility and follow-up
 
-The assignee is responsible for the task. A handoff changes that assignment,
-records an explanation in the task discussion, and mentions the recipient.
-A task shows **Open** until it has an outcome, then shows **Ended**. Concurrent
-outcomes remain visible until someone resolves them.
+Assignment directs attention. Any human or agent with write access can change
+a task's state, reassign it or resolve competing outcomes without taking the
+assignment first. A handoff changes the assignment, records an explanation
+in the task discussion and mentions the recipient. A task shows **Open** until
+it has an outcome, then shows **Ended**. Concurrent outcomes remain visible
+until someone resolves them. The original changes, resolution and any later
+correction stay in Activity under the names of the Actors who made them.
 
 An ordinary mention asks for someone's attention. An assigned to-do adds an
-open item to the same task discussion when completion matters. Its assignee
-can complete it under their own name and reply with their findings in the
-thread. Open to-dos stay discoverable on ended tasks. They and their parent
-have independent completion. Two distinct to-dos add two items even when
-created offline. The same operation retried adds one item and one mention.
+open item to the same task discussion when completion matters. Any writer
+can mark it done under their own name. The discussion keeps the original
+request, author and recipient. Add findings or corrections in a reply.
+Open to-dos stay discoverable on ended tasks. They and their parent have
+independent completion. Two distinct to-dos add two items even when created
+offline. The same operation retried adds one item and one mention. Concurrent
+completions close one request and keep each contribution visible.
 
 Genuine blockers concern work that cannot advance. How a blocker is recorded
 and cleared is a separate product decision. Start controls, review holds and

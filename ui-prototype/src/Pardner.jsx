@@ -1073,7 +1073,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
             <h2 tabIndex={-1}>My to-dos <span className="count">{requests.length}</span></h2>
             {requests.length === 0 ? emptyBoard : <ol>
               {requests.map(item => <RequestEntry key={item.id} entry={item} actorName={id => actorName(actors, id)}
-                canMarkDone={item.todo.assignee === actor} disabled={busy} heads={doc.heads.join(',')} request={request} actor={actor}
+                disabled={!actor || busy} heads={doc.heads.join(',')} request={request} actor={actor}
                 onOpenTask={element => openPanel({ element, requestIds: entryPlace(element) }, () => {
                   setSelected(item.taskId)
                   setCreating(false)
@@ -2132,7 +2132,7 @@ function TaskDetail({
                     type="checkbox"
                     aria-labelledby={`todo-text-${id}`}
                     checked={Boolean(todo.completion)}
-                    disabled={!canWrite || pendingTodoId === id || todo.assignee !== actor || Boolean(todo.completion)}
+                    disabled={!canWrite || pendingTodoId === id || Boolean(todo.completion)}
                     onChange={event => {
                       event.currentTarget.closest('li').focus({ preventScroll: true })
                       void submit('todo.complete', { commentId: id })
@@ -2144,7 +2144,9 @@ function TaskDetail({
                     <MarkdownBody labelFor={`todo-check-${id}`} assigneeHandle={actors[todo.assignee]?.handle || todo.assignee}
                       extraPlugins={[remarkMentionChips(deliveredFor(id))]}>{content}</MarkdownBody>
                   </div>
-                  {todo.completion && <p className="task-todo-done muted"><strong>Done</strong></p>}
+                  {todo.completions.map(done => <p className="task-todo-done muted" key={done.operationId}>
+                    <strong>Done</strong> by <bdi>{actorName(actors, done.actorId)}</bdi>
+                  </p>)}
                 </div>
                 {id === todoNotice?.id && todoNotice.content}
               </li>
@@ -2184,7 +2186,6 @@ function TaskDetail({
         {comments.map((comment) => {
           const isNew = isNewComment(comment, actor)
           const todo = comment.todo
-          const completion = todo?.completion
           const hasConflict = comment.conflicts.length > 0
           const distinctAuthors = comment.conflicts.some(choice => choice.actorId !== comment.actorId)
           return (
@@ -2210,9 +2211,9 @@ function TaskDetail({
                     item.focus({ preventScroll: true })
                   }}>To-do for <bdi>{actorName(actors, todo.assignee)}</bdi></button>
                 ) : <span>To-do for <bdi>{actorName(actors, todo.assignee)}</bdi></span>}
-                {completion && <div><span>Done by <bdi>{actorName(actors, completion.actorId)}</bdi></span> · <time dateTime={completion.timestamp} dir="auto">
+                {todo.completions.map(completion => <div key={completion.operationId}><span>Done by <bdi>{actorName(actors, completion.actorId)}</bdi></span> · <time dateTime={completion.timestamp} dir="auto">
                   {new Date(completion.timestamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
-                </time></div>}
+                </time></div>)}
               </div>}
               {hasConflict && comment.actorId !== actor && (
                 <p className="muted small">Only the comment author can resolve these edits.</p>

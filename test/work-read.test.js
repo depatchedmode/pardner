@@ -111,10 +111,10 @@ describe('scoped work read', () => {
       for (const workspace of [left, right]) await command(workspace, 'todo.complete', { commentId: completedTwice }, 'reviewer')
       left.handle.merge(right.handle)
       await command(left, 'task.update', updates(left, ended, { outcome: 'completed' }))
-      // Any member can write any well-formed data: a deletion the operations refuse, and a completion by someone else.
+      await command(left, 'todo.complete', { commentId: othersCompletion }, 'builder')
+      // A direct deletion the normal operations refuse.
       left.handle.change(doc => {
         doc.deletedComments[removed] = true
-        doc.todoCompletions[othersCompletion] = { operationId: 'not-the-assignee', actorId: 'builder', timestamp: new Date().toISOString() }
       })
 
       const board = wire(left.snapshot())
@@ -144,12 +144,14 @@ describe('scoped work read', () => {
       assert.equal(board.tasks[ended].state, 'ended', 'an open to-do stays listed after its task ends')
       assert.deepEqual(todos.filter(item => item.content === 'Same words').map(item => item.id).sort(), [...sameText].sort(), 'distinct requests stay separate')
       assert.ok(!todos.some(item => [completedTwice, removed, plain.result.commentId].includes(item.id)))
-      assert.ok(todos.some(item => item.id === othersCompletion), 'only the assignee completes a to-do')
+      assert.ok(!todos.some(item => item.id === othersCompletion))
+      assert.equal(board.comments[othersCompletion].todo.assignee, 'reviewer')
+      assert.equal(board.comments[othersCompletion].todo.completion.actorId, 'builder')
       assert.ok(board.comments[completedTwice].todo.completion, 'the concurrent completions closed it')
     })
   })
 
-  it('lists one request per open to-do, with its task state and closing condition, until its assignee completes it', { timeout: 60000 }, async () => {
+  it('lists one request per open to-do, with its task state and closing condition, until a member completes it', { timeout: 60000 }, async () => {
     await withWorkspaces(async workspace => {
       const { result: { taskId } } = await command(workspace, 'task.create', { title: 'Release evidence', assignee: 'builder' })
       const ask = (text, operationId) => command(workspace, 'todo.add', { taskId, to: 'reviewer', text }, 'builder', operationId)
@@ -157,7 +159,7 @@ describe('scoped work read', () => {
       assert.equal((await ask('Check the logs', 'request-logs')).replayed, true)
       const second = (await ask('Check the notes')).result.commentId
       const requests = () => work(workspace, { kind: 'todos', assignee: 'reviewer', limit: 'all' }).todos
-      const closes = { actorId: 'reviewer', operation: 'todo.complete' }
+      const closes = { operation: 'todo.complete' }
       assert.deepEqual(requests().map(({ id, taskState, closes }) => ({ id, taskState, closes })),
         [{ id: first, taskState: 'open', closes }, { id: second, taskState: 'open', closes }], 'two requests on one task, the replayed one once')
       await command(workspace, 'task.update', updates(workspace, taskId, { outcome: 'completed' }))

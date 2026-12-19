@@ -289,14 +289,18 @@ pardner todo complete COMMENT --actor reviewer --operation-id review-done-001
 ```
 
 `todo add` records an assigned comment and one mention for the assignee in the
-same write. Its `result.commentId` identifies the to-do. Only the assigned Actor
-can complete it. The completion records that Actor and the time. Reading or
+same write. Its `result.commentId` identifies the to-do. Any human or agent with board
+write access can complete it using their own identity. `show` keeps the requester
+in the comment's `actorId`, the recipient in `todo.assignee` and every completion
+in `todo.completions` with the Actor, time and operation ID. Concurrent completions
+appear in timestamp order with ties broken by operation ID. `todo.completion`
+is the first entry or null while open. Reading or
 acknowledging the mention leaves the to-do open. Open to-dos appear in `todos`
 even when the parent task has ended. Use `todos --assignee ACTOR` to look up
 someone else’s open to-dos. The request stays as written and findings can be
 added as ordinary comments in the same discussion. Each to-do in `todos` gives
-its task's `taskState` (`open` or `ended`) and `closes`: the `actorId` whose
-`todo.complete` closes it. **My to-dos** in the browser lists the same to-dos,
+its task's `taskState` (`open` or `ended`) and `closes` with just the closing
+operation (`todo.complete`). **My to-dos** in the browser lists the same to-dos,
 one entry each, by the same ID and in the same order.
 
 `tasks --assignee ACTOR` and `todos` read only that Actor's work. The local
@@ -499,10 +503,11 @@ released, or superseded tokens cannot acknowledge work.
 
 `mentions pending` also says whether the request behind each mention is still
 open. A mention whose comment is an assigned to-do carries `request`: its `id`
-(the to-do ID that `todos` lists), `open`, its `assignee`, `closedAt` once the
-assignee has completed it, and a `line` in words, such as
-`Request 006efa23, open until reviewer completes it` or
-`Request a2def49a, closed by reviewer on 2026-12-18` (the UTC date). A plain
+(the to-do ID that `todos` lists), `open`, its `assignee` and a `line` in words,
+such as `Request 006efa23, open for reviewer` or
+`Request 006efa23, closed by alice on 2026-12-18` (the UTC date). A closed
+request includes `completions` in the same order as `show`, with `closedBy` and
+`closedAt` from the first entry. The line names every completer. A plain
 @mention has no `request`. Delivery and the request stay separate: completing
 the to-do leaves its mention pending, and acknowledging the mention leaves the
 request open. The command reads each mention’s task on this replica; when it

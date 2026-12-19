@@ -1,3 +1,4 @@
+import { requestShortId } from '../../shared/requests.js'
 import { STATE_LABELS } from '../../shared/domain-vocab.js'
 import { machineLabel } from './attribution.js'
 
@@ -153,6 +154,7 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
   const payload = event.payload ?? {}
   const result = event.result ?? {}
 
+  const todo = id => typeof id === 'string' ? `to-do ${requestShortId(id)}` : 'a to-do'
   const task = id => {
     if (within && id === within) return 'this task'
     const record = own(lookups.tasks, id)
@@ -229,10 +231,11 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
       break
     }
     case 'todo.add':
-      say(' assigned a to-do on ', task(event.taskId), ...(payload.to ? [' to ', actorPart(lookups.actors, payload.to)] : []))
+      say(' assigned ', todo(event.comment?.commentId), ' on ', task(event.taskId), ...(payload.to ? [' to ', actorPart(lookups.actors, payload.to)] : []))
       break
     case 'todo.complete':
-      say(' completed a to-do on ', task(event.taskId))
+      say(' completed ', todo(payload.commentId), ...(payload.assignee ? [' for ', actorPart(lookups.actors, payload.assignee)] : []),
+        ' on ', task(event.taskId))
       break
     case 'task.branch':
       say(` started branch ${quote(payload.name ?? '')} from `, task(event.taskId))

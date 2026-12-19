@@ -30,7 +30,7 @@ export function requestFocusTarget(requestIds) {
  * record holds yet, then the task's conflicts, commits and issue links, read from the task's context when opened and
  * labelled as the task's: none of them belongs to this request.
  */
-export default function RequestEntry({ entry: item, actorName, canMarkDone, disabled, heads, request, actor, onOpenTask, onMarkDone }) {
+export default function RequestEntry({ entry: item, actorName, disabled, heads, request, actor, onOpenTask, onMarkDone }) {
   const [open, setOpen] = useState(false)
   const [context, setContext] = useState(null)
   const [failure, setFailure] = useState(null)
@@ -68,7 +68,7 @@ export default function RequestEntry({ entry: item, actorName, canMarkDone, disa
         {item.taskState === 'ended' && <span className="task-meta">Ended</span>}
       </button>
       <div className="markdown"><ActorMarkdown>{item.content}</ActorMarkdown></div>
-      <p className="request-closes">Closes when <bdi>{actorName(item.closes.actorId)}</bdi> marks it done</p>
+      <p className="request-closes">Anyone who can edit the board can mark this done.</p>
       <details className="task-action-disclosure request-evidence" onToggle={event => {
         // Closing forgets what was read, so reopening shows the task as it is now, never an earlier reading.
         const opened = event.currentTarget.open
@@ -122,7 +122,7 @@ export default function RequestEntry({ entry: item, actorName, canMarkDone, disa
         </section>
         <button type="button" className="quiet-button" onClick={event => onOpenTask(event.currentTarget)}>Open full task</button>
       </details>
-      {canMarkDone && <button type="button" disabled={disabled} aria-label={`Mark to-do ${short} done`} onClick={onMarkDone}>Mark done</button>}
+      <button type="button" disabled={disabled} aria-label={`Mark to-do ${short} done`} onClick={onMarkDone}>Mark done</button>
     </li>
   )
 }

@@ -153,7 +153,7 @@ describe('shared workspace operations', () => {
       const completionPeer = await create(left)
       const { commentId } = receipts[0].result
       await command(left, 'todo.complete', { commentId }, 'reviewer')
-      await command(completionPeer, 'todo.complete', { commentId }, 'reviewer')
+      await command(completionPeer, 'todo.complete', { commentId }, 'bob')
       await late.execute(request)
       left.handle.merge(late.handle)
       left.handle.merge(completionPeer.handle)
@@ -162,7 +162,12 @@ describe('shared workspace operations', () => {
       assert.equal(context.task.state, 'open')
       assert.equal(context.comments.length, 1)
       assert.equal(context.mentions.length, 1)
-      assert.equal(context.comments[0].todo.completion.actorId, 'reviewer')
+      const { todo } = context.comments[0]
+      assert.equal(todo.assignee, 'reviewer')
+      assert.deepEqual(todo.completions.map(done => done.actorId).sort(), ['bob', 'reviewer'])
+      assert.deepEqual(todo.completion, todo.completions[0])
+      assert.equal(context.history.filter(event => event.type === 'todo.complete').length, 2)
+      await assert.rejects(command(reopened, 'todo.complete', { commentId }, 'alice'), { code: 'ALREADY_COMPLETED' })
       assert.equal(context.history.filter(event => event.requestId === request.operationId).length, 1)
       assert.equal((await reopened.execute(request)).replayed, true)
     })

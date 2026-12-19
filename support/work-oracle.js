@@ -26,6 +26,6 @@ export function boardTodos(doc, assignee) {
   const id = resolveActor(doc, assignee).id
   return Object.values(doc.comments).filter(comment => comment.todo?.assignee === id && !comment.todo.completion)
     .map(comment => ({ ...comment, title: doc.tasks[comment.taskId]?.title, taskState: doc.tasks[comment.taskId]?.state,
-      closes: { actorId: id, operation: 'todo.complete' } }))
+      closes: { operation: 'todo.complete' } }))
     .sort((a, b) => a.timestamp.localeCompare(b.timestamp) || a.id.localeCompare(b.id))
 }
