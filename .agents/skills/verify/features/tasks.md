@@ -17,6 +17,17 @@ CLI exposes `task create`, `show`, `update`, and `comment`; mutations need
 different payload fails with `OPERATION_ID_REUSED`; without the flag every
 invocation gets a fresh ID, so an unflagged retry is not deduplicated.
 
+Use **Pick up** beside a mention and **Follow up on this pickup** for notes
+and stepping back. Run `mentions session`, `mentions pick-up`, `mentions note`,
+`mentions step-back` and `mentions pickups` with the public reference and
+retry the same operation. Check all independent starts, public notes, signing
+machines, unchanged delivery and open to-dos. In `test/ui-conflicts.test.js`
+observe one pickup online, partition two devices of one Actor, restart both
+offline and compare their histories after reconnect for Scout and a human.
+`test/client-cli.test.js` covers two agent sessions on one machine.
+`test/workspace-operations.test.js` covers stale restore, deletion and reads.
+`test/client-local-admission.test.js` covers revoked access.
+
 Use `todo add`, `todos`, and `todo complete` to assign, find and finish a review
 in the original discussion. Check one item and one mention after a retry. Have another
 Actor complete it. Check the original requester and recipient, the actual

@@ -824,6 +824,15 @@ nav label {
   background: var(--accent);
   pointer-events: none;
 }
+.mention-pickups, .pickup-entry {
+  margin-block-start: .75rem;
+  overflow-wrap: anywhere;
+}
+.pickup-entry details { margin-block-start: .375rem; }
+.pickup-entry summary { cursor: pointer; color: var(--muted); }
+.pickup-entry textarea { display: block; width: 100%; min-height: 4rem; }
+.pickup-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-block-start: .5rem; }
+
 .comment-head {
   display: flex;
   flex-wrap: wrap;

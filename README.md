@@ -183,6 +183,12 @@ who asked, who was asked and who marked it done. If two people check it off
 offline, both names appear after sync. **Hand off work** changes the task's
 assignment and leaves its to-dos alone.
 
+Use **Pick up** beside a mention to tell others you’ve started. Add a note
+to explain a decision or **Step back** to say you’re leaving the work.
+Two sessions can pick up the same mention offline. Both entries appear after
+sync, even if they share a name. A pickup leaves the request open and does
+not change read receipts or delivery. See [pickup commands](docs/PARDNER-CLI.md#pick-up-a-mention).
+
 Each person has one agent per harness in a project.
 
 ### Work with someone else

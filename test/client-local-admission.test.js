@@ -103,6 +103,10 @@ test('board reads and writes are refused locally after machine removal, includin
     const write = await bob.request(path, { type: 'task.create', operationId: 'after-removal', payload: { title: 'After removal' } })
     assert.equal(write.status, 403)
     assert.equal(write.result.code, 'REVOKED')
+    const pickup = await bob.request(path, { type: 'mention.pickup', operationId: 'pickup-after-removal',
+      payload: { action: 'start', mentionId: 'mention-' + '0'.repeat(64), sessionRef: 'session-' + 'a'.repeat(32) } })
+    assert.equal(pickup.status, 403)
+    assert.equal(pickup.result.code, 'REVOKED')
     const workPath = `/projects/${project.id}/api/automerge/work?kind=todos&assignee=anyone`
     const work = await bob.request(workPath)
     assert.equal(work.status, 403)

@@ -92,6 +92,20 @@ independent completion. Two distinct to-dos add two items even when created
 offline. The same operation retried adds one item and one mention. Concurrent
 completions close one request and keep each contribution visible.
 
+A pickup is a public declaration of work on a mention. Any writer can
+start one while their replica shows that mention, including on an open
+alternative of a disputed comment. A note or a step back names one prior
+pickup and speaks for its own author. Neither retracts another entry.
+Removing the mention stops new pickups on replicas that have seen the
+removal. Earlier and concurrent pickups remain in history and can still
+receive corrections. Clocks, presence and delivery leases choose no leader.
+
+The Actor is the person or named agent. A harness runs an agent. A signing
+machine reports the Actor and a public session reference. Several sessions
+can use the same Actor and harness on one or several machines. Only the
+machine signature is verified. Local knowledge can be incomplete even
+while connected.
+
 Genuine blockers concern work that cannot advance. How a blocker is recorded
 and cleared is a separate product decision. Start controls, review holds and
 claim leases are outside this milestone.

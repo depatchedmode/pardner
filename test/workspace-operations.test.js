@@ -139,6 +139,42 @@ describe('shared workspace operations', () => {
     })
   })
 
+  it('keeps independent pickups from a stale restore, even after the mention was deleted', async () => {
+    await withWorkspaces(async (left, create) => {
+      const taskId = await createTask(left)
+      const added = await command(left, 'comment.add', { taskId, text: 'Can @builder and @bob investigate?' })
+      const { commentId, mentionIds: [mentionId, other] } = added.result
+      const stale = await create(left)
+      const payload = { action: 'start', mentionId, sessionRef: 'session-' + 'a'.repeat(32) }
+      const start = (workspace, key, extra = {}) => command(workspace, 'mention.pickup', { ...payload, ...extra }, 'builder', key)
+      const { result: { pickupId } } = await start(left, 'original')
+      assert.equal(left.taskContext(taskId, 'builder').unreadCount, 1)
+      await command(left, 'read.mark', { taskId, comments: [{ commentId, revisionId: added.operationId }] }, 'bob')
+      assert.equal(left.taskContext(taskId, 'bob').unreadCount, 0)
+      assert.equal(left.taskContext(taskId, 'builder').unreadCount, 1)
+      for (const extra of [{ sessionRef: 'private-provider-id' }, { machineId: 'another' }, { actorId: 'alice' },
+        { pickupId }, { action: 'note', pickupId, note: ' ' }, { action: 'step-back', pickupId, mentionId: other }]) {
+        await assert.rejects(start(left, randomUUID(), extra), { code: 'INVALID_ARGUMENT' })
+      }
+      await assert.rejects(start(left, 'missing', { mentionId: 'mention-' + '0'.repeat(64) }), { code: 'NOT_FOUND' })
+      await command(left, 'comment.delete', { commentId, expectedRevisions: [added.operationId] })
+      await assert.rejects(start(left, 'too-late'), /no longer active/)
+      assert.equal((await start(left, 'original')).replayed, true)
+      await start(stale, 'original')
+      await start(stale, 'parallel', { sessionRef: 'session-' + 'b'.repeat(32) })
+      left.handle.merge(stale.handle)
+      const restored = await create(left)
+      await command(restored, 'mention.pickup', { ...payload, action: 'note', pickupId, note: 'We compared the results' }, 'alice')
+      await start(restored, 'withdraw', { action: 'step-back', pickupId })
+      const context = restored.taskContext(taskId)
+      assert.equal(context.mentions.length, 0)
+      const history = context.history.filter(event => event.type === 'mention.pickup')
+      assert.deepEqual(history.map(event => event.payload.action).sort(), ['note', 'start', 'start', 'step-back'])
+      assert.equal(history.find(event => event.payload.action === 'note').actorId, 'alice')
+      assert.equal((await start(restored, 'original')).replayed, true)
+    })
+  })
+
   it('converges retries of an assigned to-do, including a late retry after completion', async () => {
     await withWorkspaces(async (left, create) => {
       const taskId = await createTask(left)
@@ -586,6 +622,7 @@ describe('plain string storage', () => {
       const veinId = (await run('vein.create', { title: 'Vein', goalId })).result.veinId
       await run('vein.create', { title: 'Inline', goal: { title: 'Inline goal' } })
       const added = await run('comment.add', { taskId, text: 'Hello @builder' })
+      await run('mention.pickup', { action: 'start', mentionId: added.result.mentionIds[0], sessionRef: 'session-' + 'a'.repeat(32) })
       const commentId = added.result.commentId
       const peer = await create(workspace)
       for (const [kind, id] of [['task', taskId], ['goal', goalId], ['vein', veinId]]) {
