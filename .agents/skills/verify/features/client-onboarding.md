@@ -124,7 +124,9 @@ permissions. Both engines must run; a missing backend or browser is a failure.
 
 Use separate disposable client directories for Alice and Bob, plus explicit
 Greek-named fixture agents. Preserve existing user installations. The intended
-exercise covers private local bootstrap, project creation, human invitation,
+exercise checks that a reused sign-in link gets a refusal, the existing session
+still works and the address bar is clear after replay. It covers private local
+bootstrap, project creation, human invitation,
 recipient identity, local replica setup, save propagation, offline reopen,
 project switching and Actor profiles. Record fixture reports separately from
 actual worker contributions. Inspect screenshots and state readback together;
