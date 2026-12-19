@@ -50,6 +50,7 @@ export function everyOperation(start = board({ actors: false }).doc) {
   const task = step({ type: 'task.create', payload: { title: 'Every operation', description: 'From the fixture', tags: ['one'] } }).result.taskId
   const revisions = field => taskState(doc, task).revisions[field]
   const todo = step({ type: 'todo.add', payload: { taskId: task, to: 'alice', text: 'Check the result' } })
+  step({ type: 'mention.pickup', payload: { action: 'start', mentionId: todo.result.mentionIds[0], sessionRef: 'session-' + 'a'.repeat(32) } })
   step({ type: 'todo.complete', payload: { commentId: todo.result.commentId } })
   step({ type: 'task.update', payload: { taskId: task, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: revisions('outcome') } } })
   step({ type: 'task.resolve', payload: { taskId: task, field: 'priority', value: 'p1', expectedRevisions: revisions('priority') } })
@@ -105,6 +106,7 @@ export async function everyOperationVia({ execute, doc, register, actorId, recip
   const task = (await step('task.create', { title: 'Every operation', description: 'Through the service', tags: ['one'] })).taskId
   const revisions = field => taskState(doc(), task).revisions[field]
   const todo = await step('todo.add', { taskId: task, to: actorId, text: 'Check the result' })
+  await step('mention.pickup', { action: 'start', mentionId: todo.mentionIds[0], sessionRef: 'session-' + 'a'.repeat(32) })
   await step('todo.complete', { commentId: todo.commentId })
   await step('task.update', { taskId: task, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: revisions('outcome') } })
   await step('task.resolve', { taskId: task, field: 'priority', value: 'p1', expectedRevisions: revisions('priority') })

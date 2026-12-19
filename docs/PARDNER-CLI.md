@@ -430,6 +430,34 @@ Tasks, veins and goals share `completed`, `dead-end` and `abandoned`. Use
 `--outcome none` to reopen a record. Veins and goals derive `open` or `ended`,
 which their list commands accept with `--state`.
 
+## Pick up a mention
+
+Use the mention ID from `show TASK` or `mentions pending`. Run
+`pardner mentions session` once per project and working session. Keep the
+returned `sessionRef` locally and pass it as REF. The browser creates one
+for each open project session. Use a fresh reference after a reload.
+Keep provider session IDs, credentials and private details out of these
+commands. References and notes are visible to everyone in the project.
+
+```sh
+pardner mentions pickups MENTION
+pardner mentions pick-up MENTION --session-ref REF --operation-id start-001
+pardner mentions note MENTION --pickup ID --session-ref REF --message 'I will check startup.' --operation-id split-001
+pardner mentions step-back MENTION --pickup ID --session-ref REF --operation-id leave-001
+```
+
+Supply your usual Actor credentials. Use the start receipt’s `result.pickupId`
+for ID. Use a fresh operation ID for each declaration and repeat the same ID
+and arguments after a lost reply. An optional `--message` on a start or step
+back can explain why. Notes can be up to 2,000 characters.
+
+`mentions pickups` lists local activity across Actors, optionally filtered by
+MENTION or `--task TASK`. Check the signer line and review flags separately
+from the reported session. Each independent start stays visible. You can add
+a public correction even after the original comment is deleted. A pickup
+does not mark anything read, reserve work, acknowledge delivery or complete
+a to-do. Automated delivery still uses the hub’s leases.
+
 ## Wait for a mention or a task comment
 
 `pardner wait` holds a connection to the local service until a matching record

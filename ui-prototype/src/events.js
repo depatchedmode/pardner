@@ -233,6 +233,15 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
     case 'todo.add':
       say(' assigned ', todo(event.comment?.commentId), ' on ', task(event.taskId), ...(payload.to ? [' to ', actorPart(lookups.actors, payload.to)] : []))
       break
+    case 'mention.pickup': {
+      const verb = payload.action === 'start' ? ' picked up a mention for ' : payload.action === 'step-back'
+        ? ' stepped back from a pickup for ' : ' added a note to a pickup for '
+      say(verb, actorPart(lookups.actors, payload.toActorId), ' on ', task(event.taskId))
+      const short = id => typeof id === 'string' ? id.slice(-10) : 'unknown'
+      detail = `Pickup ${short(payload.pickupId)} · Mention ${short(payload.mentionId)} · Reported session ${short(payload.sessionRef)}`
+      excerpt = typeof payload.note === 'string' ? payload.note : null
+      break
+    }
     case 'todo.complete':
       say(' completed ', todo(payload.commentId), ...(payload.assignee ? [' for ', actorPart(lookups.actors, payload.assignee)] : []),
         ' on ', task(event.taskId))

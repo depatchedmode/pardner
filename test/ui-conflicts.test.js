@@ -21,6 +21,96 @@ async function taskIfPresent(person, taskId) {
   }
 }
 
+for (const engine of [chromium, webkit]) {
+  it(`shows non-exclusive pickups and corrections in the discussion (${engine.name()})`, { timeout: 90000 }, async () => {
+    await withClientReplicas(engine, { humans: ['Alice', 'Bob'] }, async ({ people: [alice, bob], newPage, eventually }) => {
+      const { result: { taskId } } = await alice.operate('task.create', { title: 'Investigate a slow sync' })
+      await alice.operate('todo.add', { taskId, to: bob.actorId, text: 'Review the timings' })
+      const page = await newPage()
+      await alice.open(page)
+      await page.getByRole('button', { name: /Investigate a slow sync/ }).click()
+      const group = page.getByRole('region', { name: 'Pickups for Bob' })
+      await group.getByRole('button', { name: 'Pick up for Bob' }).click()
+      await group.getByText(/Alice picked up a mention for Bob/).waitFor()
+      await group.getByText(/Signed by/).waitFor()
+      await group.getByText('Follow up on this pickup').click()
+      const note = group.getByLabel('Public note')
+      await note.fill('I’ll check startup. Bob will check reconnection.')
+      await group.getByRole('button', { name: 'Add note' }).click()
+      await group.getByText(/Bob will check reconnection/).waitFor()
+      await group.getByRole('button', { name: 'Step back' }).click()
+      await group.getByText(/Alice stepped back/).waitFor()
+      assert.equal(await group.getByText(/Reported session/).count(), 3)
+      assert.equal(await group.getByRole('button', { name: 'Pick up for Bob' }).isEnabled(), true)
+      await eventually(async () => (await taskIfPresent(bob, taskId))?.history.filter(item => item.type === 'mention.pickup').length === 3)
+      assert.equal((await bob.task(taskId)).comments[0].todo.completion, null)
+      if (process.env.PARDNER_TODO_SCREENSHOTS) {
+        await page.setViewportSize({ width: 1440, height: 1400 })
+        await note.focus()
+        await group.evaluate(element => element.scrollIntoView({ block: 'center' }))
+        await group.screenshot({ path: `${process.env.PARDNER_TODO_SCREENSHOTS}/pickup-${engine.name()}.png` })
+      }
+    })
+  })
+}
+
+for (const agent of [true, false]) {
+  it(`keeps both offline pickups by ${agent ? 'Scout' : 'one human'} after two devices restart and reconnect`, { timeout: 90000 }, async () => {
+    await withClientReplicas(chromium, { humans: ['Alice', { name: 'Alice', device: true }, { name: 'Alice', device: true }],
+      setupAgent: { name: 'Scout' } }, async ({ people: [host, one, two], project, eventually, partition, restartReplicas, settled }) => {
+      const devices = [one, two]
+      const grant = person => person.call(`/projects/${project.id}/agent-grant`, {})
+      const actorId = agent ? (await grant(one)).actorId : one.actorId
+      assert.equal(agent ? (await grant(two)).actorId : two.actorId, actorId)
+      if (agent) assert.equal((await one.doc()).actors[actorId].displayName, 'Scout')
+      const { result: { taskId } } = await host.operate('task.create', { title: 'Review on two devices' })
+      const ask = async text => (await host.operate('todo.add', { taskId, to: actorId, text })).result.mentionIds[0]
+      const online = await ask('Observe the first pickup')
+      const offline = await ask('Compare two approaches')
+      await eventually(async () => await settled() && (await taskIfPresent(one, taskId))?.mentions.length === 2 && (await taskIfPresent(two, taskId))?.mentions.length === 2)
+      const sessions = new Map(devices.map(person => [person, 'session-' + crypto.randomUUID().replaceAll('-', '')]))
+      const declare = async (person, mentionId, extra = {}) => {
+        const sessionRef = sessions.get(person)
+        const payload = { sessionRef, mentionId, action: 'start', ...extra }
+        if (!agent) return person.operate('mention.pickup', payload)
+        const { token } = await grant(person)
+        const request = { operationId: crypto.randomUUID(), type: 'mention.pickup', payload }
+        if (mentionId === online) {
+          const refused = await person.call(person.api + '/operations', { ...request, actorId: person.actorId }, { token, expected: 403 })
+          assert.equal(refused.code, 'ACTOR_MISMATCH')
+        }
+        return person.call(person.api + '/operations', request, { token })
+      }
+      const rows = async (person, id) => (await person.doc()).activity.filter(entry => entry.shows?.type === 'mention.pickup' && entry.shows.payload.mentionId === id)
+      await declare(one, online)
+      await eventually(async () => (await rows(two, online)).length === 1 && await settled())
+      let starts
+      await partition(async () => {
+        starts = await Promise.all(devices.map(person => declare(person, offline)))
+        assert.ok(starts.every(item => item.savedLocally && item.syncPending))
+        assert.notEqual(starts[0].operationId, starts[1].operationId)
+        await restartReplicas()
+        for (const [index, person] of devices.entries()) {
+          const local = (await person.task(taskId)).history.filter(item => item.payload.mentionId === offline)
+          assert.deepEqual(local.map(item => item.operationId), [starts[index].operationId])
+        }
+      }, async () => (await rows(one, offline)).length === 2 && (await rows(two, offline)).length === 2)
+      const pickupId = starts[0].result.pickupId
+      await declare(two, offline, { action: 'note', pickupId, note: 'Split the investigation' })
+      await eventually(async () => (await rows(one, offline)).length === 3 && (await rows(two, offline)).length === 3 && await settled())
+      for (const person of devices) {
+        const entries = await rows(person, offline)
+        assert.ok(entries.every(entry => entry.actorId === actorId && !entry.review && entry.changes[0].state === 'signed'))
+        assert.deepEqual(new Set(entries.map(entry => entry.changes[0].machineId)), new Set(devices.map(device => device.client.registry.machineKey.machineId)))
+        assert.equal(new Set(entries.map(entry => entry.shows.payload.sessionRef)).size, 2)
+        assert.ok(entries.some(entry => entry.shows.payload.note === 'Split the investigation' && entry.shows.payload.pickupId === pickupId))
+        assert.ok((await person.task(taskId)).comments.every(item => !item.todo.completion))
+      }
+      assert.deepEqual((await rows(one, offline)).map(item => item.key).sort(), (await rows(two, offline)).map(item => item.key).sort())
+    })
+  })
+}
+
 it('retries a replica task context that is missing until sync delivers it', { timeout: 90000 }, async () => {
   // Hold the hub down after create so the first context read on the other replica is NOT_FOUND;
   // convergence still requires the task to appear within eventually's existing deadline.

@@ -177,7 +177,7 @@ export async function withClientReplicas(engine, options, body) {
   try {
     const entries = humans.map(entry => typeof entry === 'string' ? { name: entry } : entry)
     const hubEntry = entries[0]
-    let hubPerson = await participant(join(root, 'hub'), hubEntry.name, { runtimeOptions: hubRuntimeOptions })
+    let hubPerson = await participant(join(root, 'hub'), hubEntry.name, { runtimeOptions: hubRuntimeOptions, setupAgent: options?.setupAgent })
     await hubPerson.call('/identity', { name: hubEntry.name, email: email(hubEntry.name), operationId: 'identity' })
     const { project } = await hubPerson.call('/projects', { name: projectName, operationId: 'create' })
     await registerActors(hubPerson, project, actors)

@@ -197,6 +197,22 @@ test('an agent Actor runs coordination commands through the client proxy with --
         assert.deepEqual(ids(filtered), ids(all.filter(entry => entry.actorId === project.actorId)))
       }
     }
+    const mentionId = mention.result.mentionIds[0]
+    const pickups = (...args) => pardner(['mentions', ...args, '--token-file', grantFile])
+    const { sessionRef } = await pickups('session')
+    const second = (await pickups('session')).sessionRef
+    assert.notEqual(sessionRef, second)
+    const args = ['pick-up', mentionId, '--session-ref', sessionRef, '--operation-id', 'scout-pickup']
+    const { result: { pickupId } } = await pickups(...args)
+    assert.equal((await pickups(...args)).replayed, true)
+    await pickups('pick-up', mentionId, '--session-ref', second)
+    await pickups('note', mentionId, '--pickup', pickupId, '--session-ref', second, '--message', 'I will check the network')
+    await pickups('step-back', mentionId, '--pickup', pickupId, '--session-ref', sessionRef)
+    const history = (await pickups('pickups', mentionId, '--task', taskId)).pickups
+    assert.deepEqual(history.map(row => row.payload.action).sort(), ['note', 'start', 'start', 'step-back'])
+    assert.equal(new Set(history.map(row => row.signers[0].machineId)).size, 1)
+    assert.ok(history.every(row => row.actorId === grant.actorId && row.signers[0].state === 'signed' && !row.review))
+    assert.deepEqual(new Set(history.map(row => row.payload.sessionRef)), new Set([sessionRef, second]))
     const pending = await pardner(['mentions', 'pending', '--token-file', grantFile])
     assert.equal(pending.mentions.length, 1)
     const claim = await pardner(['mentions', 'claim-next', '--request-id', 'claim', '--token-file', grantFile])

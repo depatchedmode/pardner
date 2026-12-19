@@ -61,6 +61,18 @@ function everyRequest() {
   })
 }
 
+test('a pickup cannot redirect the reported recipient by changing its result', () => {
+  const { before, request, origin } = everyRequest().find(step => step.request.type === 'mention.pickup')
+  const { event, writes } = realWrites(before, request, origin)
+  const recipient = event.result.toActorId
+  event.result.toActorId = 'somebody-else'
+  const { doc, hash } = written(before, event, writes)
+  const entry = entryOf(doc, hash)
+  assert.equal(entry.flags.mismatch, true)
+  assert.equal(entry.review, true)
+  assert.equal(entry.shows.payload.toActorId, recipient)
+})
+
 test('each operation type’s writes, written by a client as the real write path makes them, match its entry exactly', () => {
   const requests = everyRequest()
   assert.deepEqual([...new Set(requests.map(({ request }) => request.type))].sort(), [...OPERATION_TYPES].sort())

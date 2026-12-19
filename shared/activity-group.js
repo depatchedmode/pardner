@@ -2,7 +2,7 @@ const changedWork = event => (Array.isArray(event.changes) ? event.changes : [])
 
 export function eventGroup(event) {
   const type = String(event?.type ?? '')
-  if (['task.handoff', 'todo.add', 'todo.complete'].includes(type)) return 'work'
+  if (['task.handoff', 'todo.add', 'todo.complete', 'mention.pickup'].includes(type)) return 'work'
   if (['task.update', 'task.resolve', 'task.merge', 'vein.update', 'vein.resolve', 'goal.update', 'goal.resolve'].includes(type) && changedWork(event)) return 'work'
   if (type.startsWith('comment.')) return 'comments'
   if (['task.link-commit', 'task.branch', 'task.merge'].includes(type)) return 'commits'

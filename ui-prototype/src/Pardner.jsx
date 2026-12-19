@@ -139,6 +139,10 @@ const SAVED_REQUEST_ACTIONS = table({
 })
 /** A saved request in words: what it asks for, on which record as the board names it now, and for whom. */
 function savedRequestText({ type, payload }, doc, actors) {
+  if (type === 'mention.pickup') {
+    const action = payload.action === 'start' ? 'Pick up' : payload.action === 'note' ? 'Add a note to' : 'Step back from'
+    return `${action} mention ${payload.mentionId.slice(-10)} · Reported session ${payload.sessionRef.slice(-10)}`
+  }
   const record = type === 'task.create' ? payload
     : payload.goalId ? doc.goals[payload.goalId] : payload.veinId ? doc.veins[payload.veinId]
       : doc.tasks[payload.taskId ?? doc.comments[payload.commentId]?.taskId]
@@ -148,8 +152,8 @@ function savedRequestText({ type, payload }, doc, actors) {
 /** The words a person typed into a saved request, labelled as the form that took them labels them. */
 function savedRequestWords({ type, payload }) {
   const typed = type === 'task.update' ? payload.updates
-    : ['task.create', 'comment.add', 'todo.add', 'task.handoff'].includes(type) ? payload : {}
-  return [['title', 'Title'], ['description', 'Description'], ['text', type === 'todo.add' ? 'To-do' : 'Comment'], ['message', 'Handoff message']]
+    : ['task.create', 'comment.add', 'todo.add', 'task.handoff', 'mention.pickup'].includes(type) ? payload : {}
+  return [['title', 'Title'], ['description', 'Description'], ['text', type === 'todo.add' ? 'To-do' : 'Comment'], ['message', 'Handoff message'], ['note', 'Pickup note']]
     .filter(([key]) => typeof typed?.[key] === 'string' && typed[key].trim())
     .map(([key, label]) => ({ label: `${label} you sent`, text: typed[key] }))
 }
@@ -381,6 +385,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const client = useMemo(() => createConnection(config), [config])
   // The session prop changes every render (presence, header); callbacks read it through this ref.
   const sessionRef = useRef(session)
+  const [pickupSession] = useState(() => 'session-' + createOperationId().replaceAll('-', ''))
   // The project grants control to people on this computer.
   const canControl = Boolean(session.canControl)
   sessionRef.current = session
@@ -1246,6 +1251,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
       {selected && (
         <TaskPanel key={`${selected}:${actor}`} label="Task details" modal={fullWidth} onClose={closeDetails} notice={unkeptNotice}>
           <TaskDetail
+            pickupSession={pickupSession}
             taskId={selected}
             message={commentDrafts.get(selected) ?? ''}
             onMessageChange={text => updateCommentDraft(selected, text)}
@@ -1662,7 +1668,31 @@ function IssueLinks({ taskId, issues, canWrite, submit, notice }) {
   )
 }
 
+function PickupEntry({ row, lookups, taskId, canWrite, submit, sessionRef }) {
+  const [note, setNote] = useState('')
+  const { payload, operationId } = row.entry.shows
+  const follow = async action => {
+    const receipt = await submit('mention.pickup', { action, mentionId: payload.mentionId, sessionRef, pickupId: operationId,
+      ...(note.trim() ? { note } : {}) })
+    if (receipt) setNote('')
+  }
+  return <div className="pickup-entry">
+    <EventRow event={row} lookups={lookups} within={taskId} formatTime={when => when.toLocaleString()} />
+    {payload.action === 'start' && <details>
+      <summary>Follow up on this pickup</summary>
+      <label>Public note
+        <textarea maxLength={2000} disabled={!canWrite} value={note} onChange={event => setNote(event.target.value)} />
+      </label>
+      <div className="pickup-actions">
+        <button disabled={!canWrite || !note.trim()} onClick={() => follow('note')}>Add note</button>
+        <button disabled={!canWrite} onClick={() => follow('step-back')}>Step back</button>
+      </div>
+    </details>}
+  </div>
+}
+
 function TaskDetail({
+  pickupSession,
   taskId,
   message,
   onMessageChange,
@@ -1797,6 +1827,8 @@ function TaskDetail({
   }, [taskId, actor, heads, lookups.activityVersion, request, contextAttempt])
   const taskActivity = useActivityPages(request, { query: new URLSearchParams({ subject: taskId, omit: 'comment.add', limit: ACTIVITY_PAGE, order: 'chronological' }).toString(),
     version: lookups.activityVersion, active: Boolean(context) })
+  const pickups = useActivityPages(request, { query: new URLSearchParams({ subject: taskId, type: 'mention.pickup', limit: ACTIVITY_PAGE, order: 'chronological' }).toString(),
+    version: lookups.activityVersion, active: Boolean(context) })
   const panelHeading = (
     <div className="panel-heading task-panel-heading">
       <h2 className={context ? 'task-title' : undefined} tabIndex={0} ref={heading} onKeyDown={event => {
@@ -1840,6 +1872,10 @@ function TaskDetail({
   // History is the task's Activity entries, each derived from the change that wrote it, newest first.
   const historyRows = sortEvents(activityRows({ activity: taskActivity.entries, attribution: lookups.attribution }))
   const canWrite = Boolean(actor) && !busy
+  const pickupRows = activityRows({ activity: pickups.entries, attribution: lookups.attribution }).filter(row => row.type === 'mention.pickup')
+  const pickupEntry = row => <PickupEntry key={row.operationId} row={row} lookups={lookups} taskId={taskId}
+    canWrite={canWrite} submit={submit} sessionRef={pickupSession} />
+  const inactivePickups = pickupRows.filter(row => !context.mentions.some(mention => mention.id === row.entry.shows.payload.mentionId))
   const newCount = actor ? comments.filter(comment => isNewComment(comment, actor)).length : 0
   // Lowercase handle -> "Name · kind" for Actors a comment actually notified.
   const deliveredFor = (commentId) => new Map(context.mentions
@@ -2242,9 +2278,22 @@ function TaskDetail({
                   ))}
                 </div>
               )}
+              {context.mentions.filter(mention => mention.commentId === comment.id).map(mention => (
+                <section key={mention.id} className="mention-pickups" aria-label={`Pickups for ${actorName(actors, mention.toActorId)}`}>
+                  <button className="quiet-button" disabled={!canWrite} onClick={() => submit('mention.pickup', {
+                    action: 'start', sessionRef: pickupSession, mentionId: mention.id,
+                  })}>Pick up for <bdi>{actorName(actors, mention.toActorId)}</bdi></button>
+                  <p className="muted small">Others can still pick this up. Only the machine signature is verified.</p>
+                  {pickupRows.filter(row => row.entry.shows.payload.mentionId === mention.id).map(pickupEntry)}
+                </section>
+              ))}
             </article>
           )
         })}
+        {inactivePickups.length > 0 && <section><h4>Pickups on earlier mentions</h4>{inactivePickups.map(pickupEntry)}</section>}
+        {pickups.failure && <div role="alert">{pickups.failure.message} <button onClick={pickups.retry}>Reload pickups</button></div>}
+        {(pickups.loading || pickups.refreshing) && <p role="status">Reading pickups…</p>}
+        {pickups.cursor && <button disabled={pickups.loadingOlder} onClick={() => pickups.older()}>Show older pickups</button>}
       </section>
       <div className="task-supporting">
         {session.canControl && <TaskAgentRuns request={request} actors={actors} taskId={taskId} actor={actor} />}
