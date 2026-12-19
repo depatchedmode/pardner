@@ -115,7 +115,7 @@ test('each value an operation takes from the board then is checked against the b
     'the previous value of a field': [{ type: 'task.update', payload: { taskId, updates: { priority: 'p1' }, expectedRevisions: { priority: revisions(taskId, 'priority') } } },
       ({ event }) => { event.changes[0].old = 'p3' }],
     'the bookkeeping a branch field carries over': [{ type: 'task.update', payload: { taskId: branchId, updates: { priority: 'p0' }, expectedRevisions: { priority: revisions(branchId, 'priority') } } },
-      ({ writes }) => { for (const write of writes) if (write.map === 'taskFields') delete write.value.branchBaseIds }],
+      ({ writes }) => { for (const write of writes) if (write.map === 'threadFields') delete write.value.branchBaseIds }],
     'the link alternatives a link retires': [{ type: 'task.link-vein', payload: { taskId, veinId } },
       ({ writes }) => writes.splice(writes.findIndex(write => write.map === 'supersededRevisions'), 1)],
     'the branch status revisions a merge retires': [{ type: 'task.merge', payload: { branchId, expectedRevisions: { title: revisions(taskId, 'title') } } },
@@ -127,11 +127,11 @@ test('each value an operation takes from the board then is checked against the b
         for (const write of writes) if (write.map === 'commentBodies') write.value.mentionedActorIds = []
       }],
     'the Actor a handle named': [{ type: 'task.update', payload: { taskId, updates: { assignee: 'bob' }, expectedRevisions: { assignee: revisions(taskId, 'assignee') } } },
-      ({ event, writes }) => { event.changes[0].new = 'builder'; for (const write of writes) if (write.map === 'taskFields') write.value.value = 'builder' }],
+      ({ event, writes }) => { event.changes[0].new = 'builder'; for (const write of writes) if (write.map === 'threadFields') write.value.value = 'builder' }],
     'the parent fields a branch copies': [{ type: 'task.branch', payload: { taskId, name: 'second' } },
       ({ writes }) => {
         // A base of its own (the parent's unchanged base is already on the board), whose key is its digest, followed by every field.
-        const fields = writes.filter(write => write.map === 'taskFields')
+        const fields = writes.filter(write => write.map === 'threadFields')
         const copied = { ...Object.fromEntries(fields.map(write => [write.key.split(':').at(-1), write.value.value])), title: 'Not the parent’s title' }
         const id = digest(canonical(copied))
         for (let index = writes.length - 1; index >= 0; index--) if (writes[index].map === 'branchBases') writes.splice(index, 1)

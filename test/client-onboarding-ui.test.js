@@ -262,7 +262,7 @@ for (const engine of [chromium, webkit]) it(`signs in, starts and joins projects
     const grant = new URL(openUrl).hash.slice('#grant='.length)
     await page.goto(openUrl)
     await page.getByRole('button', { name: 'Continue as Alice' }).waitFor()
-    assert.equal(new URL(page.url()).hash, '')
+    assert.equal(Boolean(new URL(page.url()).hash), false, 'opening clears the sign-in fragment')
     const stored = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))
     assert.equal(stored.includes(grant), false)
     assert.equal(await page.getByLabel('Email').inputValue(), 'alice@example.test', 'identity defaults come from Git')
@@ -283,10 +283,17 @@ for (const engine of [chromium, webkit]) it(`signs in, starts and joins projects
     await page.getByRole('button', { name: 'Alpha, agent, offline. Open People' }).waitFor()
     assert.equal(await page.getByRole('combobox', { name: 'Actor', exact: true }).count(), 0, 'there is no author picker')
 
-    // The used link is replay-safe: this browser stays signed in.
-    await page.goto(openUrl)
+    // On a fragment-only navigation the switcher is already visible. Wait for the actual
+    // replay and session check before inspecting the URL. Never print the fragment on failure.
+    const [replay, session] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/bootstrap') && response.request().method() === 'POST'),
+      page.waitForResponse(response => new URL(response.url()).pathname === `${CLIENT_API}/session`),
+      page.goto(openUrl),
+    ])
+    assert.equal(replay.status(), 401)
+    assert.equal(session.status(), 200)
     await switcher.waitFor()
-    assert.equal(new URL(page.url()).hash, '')
+    assert.equal(Boolean(new URL(page.url()).hash), false, 'reopening clears the used sign-in fragment')
 
     await page.getByRole('button', { name: 'New task' }).click()
     await page.getByLabel('Title').fill('Draft isolation')

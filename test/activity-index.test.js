@@ -373,15 +373,15 @@ it('retains the published cut and warnings when a replacement cut fails to write
     })
     runtime.boardChange(doc => {
       doc.commentBodies[commentId].value = new ImmutableString('Edited without an event')
-      delete doc.goals
+      delete doc.branchBases
     })
     await runtime.repo.flush([runtime.docHandle.documentId])
     await ready(runtime)
     const before = runtime.getDoc({ paged: true })
     assert.ok(before.attribution.comments[commentId]?.changedBy.length)
-    const goalWriters = doc => doc.unreadable.find(item => item.kind === 'root' && item.id === 'goals')?.writers
-    assert.ok(goalWriters(before)?.length)
-    same(goalWriters(before), goalWriters(runtime.getDoc()), 'a missing root includes its writers')
+    const rootWriters = doc => doc.unreadable.find(item => item.kind === 'root' && item.id === 'branchBases')?.writers
+    assert.ok(rootWriters(before)?.length)
+    same(rootWriters(before), rootWriters(runtime.getDoc()), 'a missing root includes its writers')
 
     runtime.indexedAuthorshipMemo = null
     const index = runtime.activityIndex
@@ -402,8 +402,8 @@ it('retains the published cut and warnings when a replacement cut fails to write
       index.discardPublished()
       const lostCut = runtime.getDoc({ paged: true })
       assert.equal(lostCut.attribution.authorshipStatus, 'stale')
-      same(goalWriters(lostCut), goalWriters(before))
-      assert.equal(lostCut.unreadable.find(item => item.id === 'goals').authorshipStatus, 'stale')
+      same(rootWriters(lostCut), rootWriters(before))
+      assert.equal(lostCut.unreadable.find(item => item.id === 'branchBases').authorshipStatus, 'stale')
       assert.equal(lostCut.attribution.summary.review, before.attribution.summary.review)
       assert.equal(lostCut.attribution.summary.waiting, before.attribution.summary.waiting)
       same(lostCut.attribution.comments[commentId], before.attribution.comments[commentId])
@@ -414,8 +414,8 @@ it('retains the published cut and warnings when a replacement cut fails to write
       assert.equal(cold.attribution.authorshipStatus, 'unknown')
       assert.equal(cold.attribution.summary.review, null)
       assert.equal(cold.attribution.comments, undefined)
-      assert.equal(goalWriters(cold), null)
-      assert.equal(cold.unreadable.find(item => item.id === 'goals').authorshipStatus, 'unknown')
+      assert.equal(rootWriters(cold), null)
+      assert.equal(cold.unreadable.find(item => item.id === 'branchBases').authorshipStatus, 'unknown')
     } finally { index.write = write }
     await ready(runtime)
     const fresh = runtime.getDoc({ paged: true })

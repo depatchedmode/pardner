@@ -295,3 +295,43 @@ it('the acceptance gate compares, by change hash, what each change wrote and who
 })
 
 const canonicalView = (expected, snapshot) => JSON.stringify(expected.stableAttribution(snapshot))
+
+it('isolates consecutive seeds, records resources and stops at the first failed worker', async t => {
+  const { runSeeds } = await import('../support/acceptance/runner.js')
+  const { candidateFingerprint } = await import('../support/acceptance/candidate.js')
+  const { mkdir, writeFile, readdir } = await import('node:fs/promises')
+  const root = await mkdtemp(join(tmpdir(), 'pardner-seed-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const worker = join(root, 'worker.mjs')
+  await writeFile(worker, `
+    import { writeFile } from 'node:fs/promises'
+    const seed = Number(process.argv[process.argv.indexOf('--seed') + 1])
+    const output = process.argv[process.argv.indexOf('--output') + 1]
+    if (seed === 3) process.exit(17)
+    await writeFile(output + '/seed-' + seed + '/result.json', JSON.stringify({ seed, scenarioPassed: true }))
+  `)
+  const candidate = await candidateFingerprint()
+  const output = join(root, 'pass')
+  await mkdir(output)
+  const read = async path => JSON.parse(await readFile(join(root, path), 'utf8'))
+  await runSeeds({ output, firstSeed: 1, repeat: 2, worker, candidate })
+  const summary = await read('pass/summary.json')
+  assert.deepEqual(summary.reports.map(item => item.seed), [1, 2])
+  assert.equal(summary.candidateSha256, candidate.sha256)
+  const one = await read('pass/seed-1/resources.json')
+  const two = await read('pass/seed-2/resources.json')
+  assert.notEqual(one.workerPid, two.workerPid)
+  for (const record of [one, two]) {
+    assert.deepEqual(record.orphans, [])
+    assert.deepEqual(record.survivors, [])
+    for (const sample of [record.before, record.after]) {
+      assert.ok(sample.syncMs >= 0 && sample.coordinatorRssBytes > 0 && sample.totalBytes > 0)
+      assert.equal(sample.loadAverage.length, 3)
+    }
+  }
+  const failed = join(root, 'fail')
+  await mkdir(failed)
+  await assert.rejects(runSeeds({ output: failed, firstSeed: 3, repeat: 2, worker, candidate }), /Seed 3 failed/)
+  assert.equal((await read('fail/seed-3/resources.json')).exitCode, 17)
+  assert.deepEqual((await readdir(failed)).sort(), ['candidate.json', 'seed-3'])
+})

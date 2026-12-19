@@ -1991,11 +1991,17 @@ for (const engine of [chromium, webkit]) it(`reconciles a retried edit and keeps
       await panelRetry.press('Enter')
       await panelRetry.and(page.locator('[aria-disabled="true"]')).waitFor()
       assert.ok(await panelRetry.evaluate(node => node === document.activeElement), 'Retry keeps focus during the request')
+      await panel.evaluate(node => {
+        node.addEventListener('focusin', event => {
+          if (event.target.matches('h2')) node.dataset.headingFocused = 'yes'
+        }, { once: true })
+      })
       await page.keyboard.press('Enter')
     } finally { release() }
     await panel.getByRole('heading', { name: 'Saved through retry', exact: true }).waitFor()
     await title.waitFor({ state: 'detached' })
     await page.waitForFunction(() => document.activeElement?.textContent.trim() === 'Task actions')
+    assert.equal(await panel.getAttribute('data-heading-focused'), null, 'focus did not detour through the panel heading')
     assert.equal(attempts.length, 2)
     assert.deepEqual(attempts[0], attempts[1])
     assert.equal((await task(taskId)).task.title, 'Saved through retry')
