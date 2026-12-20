@@ -47,6 +47,17 @@ describe('ackStep', () => {
     assert.deepEqual(actions, [{ type: 'request', heads: BOARD }])
   })
 
+  it('without a signature document, needs and checks only the board heads, and records no signature heads', () => {
+    let step = begin({ signatureHeads: null })
+    step = ackStep(step.state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD } })
+    assert.deepEqual(step.actions, [{ type: 'check', hubHeads: BOARD }])
+    // The runtime has no signature document to check, so what it reports for one decides nothing.
+    step = ackStep(step.state, { type: 'held', heads: BOARD, board: true, signatures: false })
+    assert.deepEqual(step.actions, [{ type: 'persist' }])
+    step = ackStep(step.state, { type: 'persisted', current: true, removed: false, heads: BOARD, signatureHeads: null })
+    assert.deepEqual(step.actions, [{ type: 'record', heads: BOARD, signatureHeads: null }, { type: 'done', clearError: true }])
+  })
+
   it('records the requested heads after the hub acknowledges and both saves complete', () => {
     let step = begin()
     step = ackStep(step.state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD, hubSignatureHeads: SIGNED } })
@@ -102,12 +113,33 @@ describe('ackStep', () => {
   })
 
   it('refuses an acknowledgement without the hub heads of both documents', () => {
-    assert.throws(() => ackStep(begin().state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD } }),
-      { message: 'Invalid hub persistence acknowledgement' })
+    for (const receipt of [{ hubHeads: BOARD }, { hubSignatureHeads: SIGNED }, { hubHeads: BOARD, hubSignatureHeads: 'x' }]) {
+      assert.throws(() => ackStep(begin().state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, ...receipt } }),
+        { message: 'Invalid hub persistence acknowledgement' }, JSON.stringify(receipt))
+    }
   })
 
-  it('refuses events out of order', () => {
-    assert.throws(() => ackStep(ACK_IDLE, { type: 'persisted', current: true, removed: false, heads: BOARD }), { code: 'ACK_STEP_ORDER' })
+  it('refuses every event outside its own phase', () => {
+    const events = {
+      begin: { type: 'begin', heads: BOARD, signatureHeads: SIGNED, savedLocally: false, signaturesUnwritten: false },
+      saved: { type: 'saved' },
+      receipt: { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD, hubSignatureHeads: SIGNED } },
+      held: { type: 'held', heads: BOARD, board: true, signatures: true },
+      persisted: { type: 'persisted', current: true, removed: false, heads: BOARD, signatureHeads: SIGNED },
+    }
+    // Each phase and the one event it accepts, reached by the round that saves first.
+    const phases = [['idle', 'begin']]
+    let state = ACK_IDLE
+    for (const type of ['begin', 'saved', 'receipt', 'held']) {
+      state = ackStep(state, events[type]).state
+      phases.push([state.phase, { idle: 'begin', saving: 'saved', requesting: 'receipt', checking: 'held', confirming: 'persisted' }[state.phase], state])
+    }
+    for (const [phase, accepted, at = ACK_IDLE] of phases) {
+      for (const type of Object.keys(events).filter(type => type !== accepted)) {
+        assert.throws(() => ackStep(at, events[type]), { code: 'ACK_STEP_ORDER' }, `${type} in ${phase}`)
+      }
+    }
+    assert.throws(() => ackStep({ phase: 'done' }, events.begin), { code: 'ACK_STEP_ORDER' })
   })
 
   it('retries soon only after a clean round that was asked to run again', () => {
