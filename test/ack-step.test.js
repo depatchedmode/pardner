@@ -91,6 +91,7 @@ describe('ackStep', () => {
     // Unlike at the receipt, a removal seen after the second save clears the error, as before the split.
     assert.deepEqual(persisted({ removed: true }), [{ type: 'done', clearError: true }])
     assert.deepEqual(persisted({ heads: [head(3)] }), [{ type: 'done', clearError: true }])
+    assert.deepEqual(persisted({ removed: true, heads: [head(3)] }), [{ type: 'done', clearError: true }])
     // A signature written since does not stop the record, and is not recorded.
     assert.deepEqual(persisted({ signatureHeads: [head(4)] }), [{ type: 'record', heads: BOARD, signatureHeads: SIGNED }, { type: 'done', clearError: true }])
   })
