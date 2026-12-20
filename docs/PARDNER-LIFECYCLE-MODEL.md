@@ -88,7 +88,7 @@ and one WebSocket upgrade. Each request records its connection (`none`, `active`
 | `ListenerClosed` | yes | `server.close` callbacks settle (`listenersClosed`) | fires once no connection is active, idle or upgraded; one listener stands for the HTTP and WebSocket listeners, which `stop()` closes together with `Promise.allSettled` |
 | `StoreCloseBegin` | yes | `await this.store.close()` after `listenersClosed`; `closeResources`: `abort()`, `await workspace.queue`, a pending hub-state write settles, `repo.shutdown()` drops every pending idle-compaction timer and then sets `closing` | `workspace.queue` is already drained because every operation arrives through a drained listener. The upstream `Repo.shutdown()` flush is a no-op once `closing` is set, so the model does not persist anything here. No timer remains to queue a job afterwards |
 | `StoreCloseComplete` | yes | `await this.persistenceQueue`, then `lease.close()` and `closed = true` in `finally` | the queue drains before ownership is released; an idle compaction still queued drains as a no-op, since `compactDocument` returns once `closing` is set |
-| `ReplicaReceive` | yes | `ackStep`'s `held` case: first guard `getHeads(doc) == requestedHeads && hasHeads(doc, hubHeads)`, with the facts read by `synchronizeAcknowledgement`; errors only set `acknowledgementError`, which the socket never writes | the response is consumed atomically up to the guard: the runtime has no `await` between the reply and the enqueued flush; the local flush that follows is a separate step |
+| `ReplicaReceive` | yes | `ackStep`'s `held` case: first guard `getHeads(doc) == requestedHeads && hasHeads(doc, hubHeads)`, with the facts read by `synchronizeAcknowledgement`; errors only set `acknowledgementError`, which the socket never writes | the response is consumed atomically up to the guard: the runtime has no `await` between the reply and its call to the second `repo.flush`; `DurableRepo.flush` enqueues the save only after awaiting the repo's readiness, so the local flush that follows is a separate step |
 | `ReplicaAckCommit` | yes | `ackStep`'s `persisted` case: second guard after the local flush, then a `record` action with the requested snapshot that the runtime assigns to `acknowledgedHeads` | the guard and the assignment are synchronous; the recorded value is the requested snapshot, never the current heads |
 
 What the model does not contain: Automerge merge semantics (heads are counters),
@@ -1323,9 +1323,11 @@ Behavior is unchanged: the same heads are captured in the same step, the same
 two flushes and one request run in the same order, the session, route and
 removal checks follow the reply and the second flush as before, and
 `hasHeads` on the board runs only while its heads have not moved. The loop
-awaits only the two flushes and the request, so the reply through the enqueued
-second flush, and that flush through the assignment, each remain one
-synchronous step.
+awaits only the two flushes and the request, so the reply through the call to
+the second flush, and the end of that flush through the assignment, each remain
+one synchronous step. `DurableRepo.flush` itself awaits the repo's readiness
+before it enqueues the save, so the save is not enqueued in the reply's step;
+the model already treats the local flush as a separate step.
 
 Re-reviewed `ReplicaSendAck`, `ReplicaReceive` and `ReplicaAckCommit`. Their
 guards, effects and atomicity notes are unchanged; their anchors now name the

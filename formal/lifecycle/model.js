@@ -373,7 +373,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
   each('ack', (request, index) => action(`ReplicaReceive(${request.id})`, {
     fair: true,
     maps: [
-      { file: RUNTIME, anchor: "event = { type: 'receipt', receipt, ...observe() }", note: 'the runtime reports the reply with the session and removal facts, then performs ackStep’s check and persist actions in the same synchronous step: no await between the reply and the enqueued flush' },
+      { file: RUNTIME, anchor: "event = { type: 'receipt', receipt, ...observe() }", note: 'the runtime reports the reply with the session and removal facts, then performs ackStep’s check and persist actions in the same synchronous step: no await between the reply and the call to the second flush, which enqueues its save after awaiting the repo’s readiness' },
       { file: RUNTIME, anchor: "event = { type: 'held', heads, board: sameHeads(heads, requestedHeads) && hasHeads(doc, action.hubHeads), signatures: signaturesHeld }", note: 'the current board heads and whether this replica holds the hub’s reported heads for both documents' },
       { file: ACK_STEP, anchor: 'if (sameHeads(event.heads, state.heads) && event.board && signaturesHeld) {', note: 'first guard, before the local flush; the hub’s reported heads must be held for both documents' },
       { file: RUNTIME, anchor: 'if (!this.stopController.signal.aborted) this.acknowledgementError = error.message', note: 'requests with a rejected reply, including a bad response signature, do not advance acknowledged heads' },
