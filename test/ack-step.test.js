@@ -89,10 +89,16 @@ describe('ackStep', () => {
     }
   })
 
-  it('keeps the last error when the hub session changed or this machine was removed', () => {
+  it('keeps the last error when the hub session changed or this machine was removed, whatever the reply holds', () => {
+    // The session and removal are checked before the reply is read, so a refusal, a malformed acknowledgement or no
+    // reply at all ends the round the same way.
+    const replies = [{ acknowledged: true, hubHeads: BOARD, hubSignatureHeads: SIGNED }, { acknowledged: false },
+      { acknowledged: true }, { acknowledged: true, hubHeads: BOARD }, { acknowledged: true, hubHeads: 'x', hubSignatureHeads: SIGNED }, null]
     for (const facts of [{ current: false, removed: false }, { current: true, removed: true }]) {
-      const step = ackStep(begin().state, { type: 'receipt', ...facts, receipt: { acknowledged: true, hubHeads: BOARD, hubSignatureHeads: SIGNED } })
-      assert.deepEqual(step.actions, [{ type: 'done', clearError: false }])
+      for (const receipt of replies) {
+        const step = ackStep(begin().state, { type: 'receipt', ...facts, receipt })
+        assert.deepEqual(step.actions, [{ type: 'done', clearError: false }], JSON.stringify({ facts, receipt }))
+      }
     }
   })
 
@@ -139,7 +145,20 @@ describe('ackStep', () => {
         assert.throws(() => ackStep(at, events[type]), { code: 'ACK_STEP_ORDER' }, `${type} in ${phase}`)
       }
     }
-    assert.throws(() => ackStep({ phase: 'done' }, events.begin), { code: 'ACK_STEP_ORDER' })
+    // The state each way a round ends returns refuses every event, a new begin included: a round is never reused.
+    const ends = {
+      'stale session at the receipt': ackStep(begin().state, { ...events.receipt, current: false }),
+      'not acknowledged': ackStep(begin().state, { ...events.receipt, receipt: { acknowledged: false } }),
+      'not held': ackStep(checking().state, { ...events.held, board: false }),
+      'stale after the save': ackStep(confirming().state, { ...events.persisted, current: false }),
+      recorded: ackStep(confirming().state, events.persisted),
+    }
+    for (const [name, end] of Object.entries(ends)) {
+      assert.equal(end.actions.at(-1).type, 'done', name)
+      for (const type of Object.keys(events)) {
+        assert.throws(() => ackStep(end.state, events[type]), { code: 'ACK_STEP_ORDER' }, `${type} after ${name}`)
+      }
+    }
   })
 
   it('retries soon only after a clean round that was asked to run again', () => {
@@ -276,7 +295,9 @@ describe('ackStep over seeded rounds', () => {
           try {
             step = ackStep(step.state, event)
           } catch (error) {
+            // Only an acknowledgement from the current session, to a machine still enrolled, is read at all.
             assert.equal(error.message, 'Invalid hub persistence acknowledgement')
+            assert.ok(event.type === 'receipt' && event.current && !event.removed, 'a stale or removed reply is never read')
             totals.thrown += 1
             break
           }

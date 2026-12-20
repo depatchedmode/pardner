@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { change, clone, from, getHeads } from '@automerge/automerge'
+import { applyChanges, change, clone, from, getAllChanges, getHeads, init, merge } from '@automerge/automerge'
 import { WorkspaceRuntime } from '../lib/workspace-runtime.js'
 import { DurableRepo } from '../lib/durable-repo.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
@@ -18,16 +18,27 @@ import { sameHeads } from '../lib/heads.js'
 // barrier is checked against a real DurableRepo on disk, with writes that can be held back or made to fail. The real
 // hub path is covered by the delayed-acknowledgement test in test/workspace-runtime.test.js.
 
-const ACTOR = { replica: 'aa'.repeat(16), signer: 'bb'.repeat(16), other: 'cc'.repeat(16) }
+const ACTOR = { replica: 'aa'.repeat(16), signer: 'bb'.repeat(16), other: 'cc'.repeat(16), fork: 'dd'.repeat(16) }
 const DOCUMENTS = ['board', 'signatures']
 const edit = doc => change(doc, d => { d.n += 1 })
 const ticks = async (count = 5) => { for (let i = 0; i < count; i++) await new Promise(resolve => setImmediate(resolve)) }
 
 /**
+ * The hub's copy of `local` with a change made concurrently with this replica's last one, so the hub holds two heads
+ * and this replica only the first of them, as `heads` lists them.
+ */
+function forkedOnHub(local, hubCopy) {
+  const [base] = applyChanges(init(ACTOR.fork), getAllChanges(local).slice(0, 1))
+  const doc = merge(hubCopy, edit(base))
+  const held = getHeads(local)
+  return { doc, heads: [...held, ...getHeads(doc).filter(hash => !held.includes(hash))] }
+}
+
+/**
  * The runtime fields synchronizeAcknowledgement reads, around `board()` and `signatures()` (null without a signature
  * document) and a `repo`. The hub holds what both documents held when asked: `hooks.request(runtime, hub)` runs while
  * the request is in flight and may move the documents, the hub's copies, the session, the route or membership, set
- * `hub.ack = false` or `hub.fail`, or replace the heads the hub reports. Every run starts with a prior acknowledgement
+ * `hub.ack = false` or `hub.fail`, replace the heads the hub reports, or replace its whole reply with `hub.reply`. Every run starts with a prior acknowledgement
  * error, so a test sees whether it is kept. `log` records the calls made; `events` records status emitted and rounds
  * scheduled, in order.
  */
@@ -47,6 +58,7 @@ function runtimeOver({ board, signatures, documents, repo, savedLocally, hooks, 
       const hub = { board: clone(board(), ACTOR.other), signatures: signatures() && clone(signatures(), ACTOR.other), ack: true, fail: null }
       await hooks.request?.(runtime, hub)
       if (hub.fail) throw new Error(hub.fail)
+      if ('reply' in hub) return hub.reply
       if (!hub.ack) return { acknowledged: false }
       return { acknowledged: true, hubHeads: hub.hubHeads ?? getHeads(hub.board),
         ...(hub.signatures ? { hubSignatureHeads: hub.hubSignatureHeads ?? getHeads(hub.signatures) } : {}) }
@@ -68,8 +80,11 @@ function runtimeOver({ board, signatures, documents, repo, savedLocally, hooks, 
   return { runtime, log, bodies, events }
 }
 
-/** An outbox of `count` signatures; its flush writes them into the signature document unless `stuck`. */
-function outboxOf(count, writeSignature, log, stuck = false) {
+/**
+ * An outbox of `count` signatures; its flush writes them into the signature document unless `stuck`, then calls
+ * `afterFlush(outbox)`.
+ */
+function outboxOf(count, writeSignature, log, stuck = false, afterFlush = () => {}) {
   return {
     outbox: count,
     get unwritten() { return this.outbox > 0 },
@@ -77,14 +92,16 @@ function outboxOf(count, writeSignature, log, stuck = false) {
     flushOutbox() {
       log.push('outbox')
       for (; this.outbox > 0 && !stuck; this.outbox -= 1) writeSignature()
+      afterFlush(this)
     },
   }
 }
 
 /**
  * The runtime over plain documents and a stand-in repo whose `flush` records what it is given. `hooks.firstSave` and
- * `hooks.persist(runtime, docs)` run during the save before the request and the save after it. `signed: false` leaves
- * out the signature document and attribution, as for a workspace without one.
+ * `hooks.persist(runtime, docs)` run during the save before the request and the save after it, and
+ * `hooks.afterOutbox(outbox, docs)` as the outbox flush returns. `signed: false` leaves out the signature document and
+ * attribution, as for a workspace without one.
  */
 function standIn({ hooks = {}, outbox = 0, stuck = false, saved = { board: true, signatures: true }, signed = true } = {}) {
   const docs = { board: edit(from({ n: 0 }, ACTOR.replica)), signatures: signed ? edit(from({ n: 0 }, ACTOR.signer)) : null }
@@ -101,7 +118,7 @@ function standIn({ hooks = {}, outbox = 0, stuck = false, saved = { board: true,
   const writeSignature = () => { docs.signatures = edit(docs.signatures) }
   const built = runtimeOver({ board: () => docs.board, signatures: () => docs.signatures, documents: signed ? DOCUMENTS : ['board'], repo,
     savedLocally: () => saved, hooks: { request: (runtime, hub) => hooks.request?.(runtime, docs, hub) },
-    attribution: signed ? outboxOf(outbox, writeSignature, log, stuck) : null, log })
+    attribution: signed ? outboxOf(outbox, writeSignature, log, stuck, attribution => hooks.afterOutbox?.(attribution, docs)) : null, log })
   const { runtime } = built
   const requested = { board: getHeads(docs.board), signatures: signed ? getHeads(docs.signatures) : null }
   return { ...built, docs, flushed, requested }
@@ -201,6 +218,21 @@ it('asks about the heads captured before the first save, not changes made during
   assert.deepEqual(board.runtime.acknowledgedHeads, [])
 })
 
+it('captures the heads in the step that flushed the outbox, before a change made in the next microtask', async () => {
+  // A change to both documents, with its signature still unwritten, arrives one microtask after the outbox flush
+  // returns. The heads were captured, and the unwritten check made, before it: the round asks about the earlier pair.
+  for (const saved of [{ board: true, signatures: true }, { board: false, signatures: true }]) {
+    const { runtime, bodies, requested } = standIn({ saved, hooks: { afterOutbox: (outbox, docs) => queueMicrotask(() => {
+      docs.board = edit(docs.board)
+      docs.signatures = edit(docs.signatures)
+      outbox.outbox += 1
+    }) } })
+    await runtime.synchronizeAcknowledgement()
+    assert.deepEqual(bodies, [{ workspaceId: 'workspace', heads: requested.board, signatureHeads: requested.signatures }], JSON.stringify(saved))
+    assert.equal(runtime.acknowledgementError, null, JSON.stringify(saved))
+  }
+})
+
 it('asks nothing while a signature is unwritten after the outbox flush', async () => {
   const { runtime, log } = standIn({ outbox: 1, stuck: true })
   await runtime.synchronizeAcknowledgement()
@@ -242,6 +274,18 @@ it('keeps the last error and records nothing when this machine is removed while 
   assert.equal(runtime.acknowledgementError, 'prior failure')
 })
 
+it('keeps the last error when the session changes or this machine is removed while the hub answers, whatever it answers', async () => {
+  const replies = [{ acknowledged: false }, { acknowledged: true }, { acknowledged: true, hubHeads: 'x' }, null]
+  for (const [name, during] of [['session', runtime => { runtime.hubSession = { id: 2 } }], ['removal', runtime => { runtime.removed = true }]]) {
+    for (const reply of replies) {
+      const { runtime } = standIn({ hooks: { request: (runtime, docs, hub) => { during(runtime); hub.reply = reply } } })
+      await runtime.synchronizeAcknowledgement()
+      assert.equal(runtime.acknowledgementError, 'prior failure', `${name}, ${JSON.stringify(reply)}`)
+      assert.deepEqual(runtime.acknowledgedHeads, [], `${name}, ${JSON.stringify(reply)}`)
+    }
+  }
+})
+
 it('keeps the last error, without checking the route, when the hub session changes during the second save', async () => {
   const { runtime, log } = standIn({ hooks: { persist: runtime => { runtime.hubSession = { id: 2 }; runtime.routeRetired = true } } })
   await runtime.synchronizeAcknowledgement()
@@ -275,6 +319,22 @@ it('records nothing while this replica lacks board or signature heads the hub ho
     assert.deepEqual(runtime.acknowledgedHeads, [], key)
     assert.equal(runtime.acknowledgementError, null, key)
     assert.equal(runtime.lastSyncedAt, null, key)
+  }
+})
+
+it('records nothing while this replica lacks one of several concurrent heads the hub holds', async () => {
+  for (const [key, reported] of [['board', 'hubHeads'], ['signatures', 'hubSignatureHeads']]) {
+    const forks = []
+    const { runtime } = standIn({ hooks: { request: (_, docs, hub) => {
+      const forked = forkedOnHub(docs[key], hub[key])
+      forks.push(forked)
+      hub[key] = forked.doc
+      hub[reported] = forked.heads
+    } } })
+    await runtime.synchronizeAcknowledgement()
+    assert.equal(forks[0].heads.length, 2, key)
+    assert.deepEqual(runtime.acknowledgedHeads, [], key)
+    assert.equal(runtime.status().syncPending, true, key)
   }
 })
 
