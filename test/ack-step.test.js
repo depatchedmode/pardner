@@ -22,6 +22,14 @@ function begin(overrides = {}) {
   return ackStep(ACK_IDLE, { type: 'begin', heads: BOARD, signatureHeads: SIGNED, savedLocally: true, signaturesUnwritten: false, ...overrides })
 }
 
+function checking() {
+  return ackStep(begin().state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD, hubSignatureHeads: SIGNED } })
+}
+
+function confirming() {
+  return ackStep(checking().state, { type: 'held', heads: BOARD, board: true, signatures: true })
+}
+
 describe('ackStep', () => {
   it('asks for nothing while a signature is unwritten', () => {
     assert.throws(() => begin({ signaturesUnwritten: true }), { code: 'SIGNATURES_UNWRITTEN' })
@@ -56,11 +64,35 @@ describe('ackStep', () => {
     assert.deepEqual(step.actions, [{ type: 'done', clearError: true }])
   })
 
+  it('checks the heads the hub reported, which may be newer than the ones asked about', () => {
+    const hubHeads = [head(5)]
+    const hubSignatureHeads = [head(6)]
+    const step = ackStep(begin().state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads, hubSignatureHeads } })
+    assert.deepEqual(step.actions, [{ type: 'check', hubHeads, hubSignatureHeads }])
+  })
+
+  it('records nothing while this replica lacks the board or signature heads the hub reported', () => {
+    for (const held of [{ board: false, signatures: true }, { board: true, signatures: false }]) {
+      const step = ackStep(checking().state, { type: 'held', heads: BOARD, ...held })
+      assert.deepEqual(step.actions, [{ type: 'done', clearError: true }])
+    }
+  })
+
   it('keeps the last error when the hub session changed or this machine was removed', () => {
     for (const facts of [{ current: false, removed: false }, { current: true, removed: true }]) {
       const step = ackStep(begin().state, { type: 'receipt', ...facts, receipt: { acknowledged: true, hubHeads: BOARD, hubSignatureHeads: SIGNED } })
       assert.deepEqual(step.actions, [{ type: 'done', clearError: false }])
     }
+  })
+
+  it('after the second save, keeps the last error on a changed session and records nothing on a removal or a moved board', () => {
+    const persisted = facts => ackStep(confirming().state, { type: 'persisted', current: true, removed: false, heads: BOARD, signatureHeads: SIGNED, ...facts }).actions
+    assert.deepEqual(persisted({ current: false }), [{ type: 'done', clearError: false }])
+    // Unlike at the receipt, a removal seen after the second save clears the error, as before the split.
+    assert.deepEqual(persisted({ removed: true }), [{ type: 'done', clearError: true }])
+    assert.deepEqual(persisted({ heads: [head(3)] }), [{ type: 'done', clearError: true }])
+    // A signature written since does not stop the record, and is not recorded.
+    assert.deepEqual(persisted({ signatureHeads: [head(4)] }), [{ type: 'record', heads: BOARD, signatureHeads: SIGNED }, { type: 'done', clearError: true }])
   })
 
   it('clears the error, records nothing, when the hub does not hold the heads yet', () => {
@@ -86,15 +118,19 @@ describe('ackStep', () => {
 })
 
 // A small world for the seeded rounds. The board and signature document are lists of edits whose heads are their last
-// edit; the hub holds some prefix of each. Between any two steps the replica may edit, the hub may persist more, the
-// hub session may change and this machine may be removed (it rejoins with a new session at the next round). The driver answers each action from that world, as
+// edit; the hub holds some prefix of each, and may report one edit of either that this replica has not received. Between
+// any two steps the replica may edit, the hub may persist more, the hub session may change and this machine may be
+// removed (it rejoins with a new session at the next round). The driver answers each action from that world, as
 // WorkspaceRuntime does, and the checks below hold for every seed.
 function world(rand) {
   const w = { board: 1, signed: 1, saved: { board: 1, signed: 1 }, hub: { board: 0, signed: 0 }, session: 1, removed: false }
   const heads = n => (n ? [head(n)] : [])
+  // hasHeads over linear histories: a document holds the heads of any edit up to its own last one.
+  const holds = (n, hubHeads) => hubHeads.every(h => parseInt(h, 16) <= n)
   return {
     w,
     heads,
+    holds,
     jitter() {
       const roll = rand()
       if (roll < 0.15) w.board += 1
@@ -108,12 +144,14 @@ function world(rand) {
 }
 
 describe('ackStep over seeded rounds', () => {
+  // Outcomes are counted over every seed: one seed's rounds need not reach them all.
+  const totals = { recorded: 0, refused: 0, stale: 0, thrown: 0, keptError: 0 }
+  let seedsRun = 0
   for (let seed = 1; seed <= SEEDS; seed++) {
     it(`seed ${seed}: records only requested heads the hub holds and nothing newer than begin`, () => {
       const rand = random(seed)
-      const { w, heads, jitter, save } = world(rand)
+      const { w, heads, holds, jitter, save } = world(rand)
       let acknowledged = { board: 0, signed: 0 }
-      const counts = { recorded: 0, refused: 0, stale: 0, thrown: 0 }
       for (let round = 0; round < ROUNDS; round++) {
         if (rand() < 0.3) jitter()
         if (w.removed) { w.removed = false; w.session += 1 }
@@ -122,8 +160,11 @@ describe('ackStep over seeded rounds', () => {
         const unwritten = rand() < 0.05
         const unsaved = w.saved.board !== w.board || w.saved.signed !== w.signed
         let session = null
-        let reported = 0
+        let receipt = null
+        let reported = { board: 0, signed: 0 }
         let heldAtCheck = false
+        let boardAtSave = null
+        let last = null
         let enrolled = true
         let step
         try {
@@ -131,7 +172,7 @@ describe('ackStep over seeded rounds', () => {
         } catch (error) {
           assert.equal(error.code, 'SIGNATURES_UNWRITTEN')
           assert.ok(unwritten)
-          counts.thrown += 1
+          totals.thrown += 1
           continue
         }
         const trace = []
@@ -141,7 +182,15 @@ describe('ackStep over seeded rounds', () => {
           let event = null
           for (const action of step.actions) {
             trace.push(action.type)
-            if (action.type === 'done') { finished = action; break }
+            if (action.type === 'done') {
+              // The last error stays only when the hub session changed, or when this machine was removed by the time the
+              // hub answered; a removal seen after the second save clears it, as before the split.
+              const keep = (last.type === 'receipt' && (!last.current || last.removed)) || (last.type === 'persisted' && !last.current)
+              assert.equal(action.clearError, !keep, `clearError after ${last.type}`)
+              if (keep) totals.keptError += 1
+              finished = action
+              break
+            }
             if (rand() < 0.35) jitter()
             if (action.type === 'record') {
               // AckedHeadsPersisted: the snapshot asked about, still current, and held by the hub.
@@ -149,12 +198,13 @@ describe('ackStep over seeded rounds', () => {
               assert.deepEqual(action.signatureHeads, heads(captured.signed))
               assert.ok(w.hub.board >= captured.board && w.hub.signed >= captured.signed, 'the hub holds what is recorded')
               assert.equal(trace.at(-2), 'persist', 'a local save precedes the record')
+              assert.equal(boardAtSave, captured.board, 'the board had not moved by the second save')
               // And this replica already had every change the hub reported holding, so nothing on the hub is missing here.
               assert.ok(heldAtCheck, 'the replica holds the heads the hub reported')
               // Only for the hub session that answered, and only while this machine is still enrolled.
               assert.ok(enrolled, 'the same session answered and confirmed, and this machine was not removed')
               acknowledged = { ...captured }
-              counts.recorded += 1
+              totals.recorded += 1
             } else if (action.type === 'save') {
               save()
               event = { type: 'saved' }
@@ -164,41 +214,50 @@ describe('ackStep over seeded rounds', () => {
               session = w.session
               // An honest hub acknowledges only heads it holds, and reports its own heads, which may include a change
               // from another machine this replica has not received yet. Now and then its answer is malformed.
-              const holds = w.hub.board >= captured.board && w.hub.signed >= captured.signed
-              reported = w.hub.board + (rand() < 0.2 ? 1 : 0)
-              const receipt = !holds ? { acknowledged: false }
-                : rand() < 0.05 ? { acknowledged: true, hubHeads: heads(reported) }
-                  : { acknowledged: true, hubHeads: heads(reported), hubSignatureHeads: heads(w.hub.signed) }
+              const persisted = w.hub.board >= captured.board && w.hub.signed >= captured.signed
+              reported = { board: w.hub.board + (rand() < 0.2 ? 1 : 0), signed: w.hub.signed + (rand() < 0.2 ? 1 : 0) }
+              receipt = !persisted ? { acknowledged: false }
+                : rand() < 0.05 ? { acknowledged: true, hubHeads: heads(reported.board) }
+                  : { acknowledged: true, hubHeads: heads(reported.board), hubSignatureHeads: heads(reported.signed) }
               if (rand() < 0.35) jitter()
               const current = session === w.session
               enrolled = current && !w.removed
               event = { type: 'receipt', receipt, current, removed: current && w.removed }
             } else if (action.type === 'check') {
-              // hasHeads: this replica holds the hub's reported heads; histories are linear here.
-              heldAtCheck = reported <= w.board && w.hub.signed <= w.signed
-              event = { type: 'held', heads: heads(w.board), board: reported <= w.board, signatures: w.hub.signed <= w.signed }
+              // The step asks about the heads the hub reported, and the driver answers for those heads, as the runtime does.
+              assert.deepEqual(action.hubHeads, receipt.hubHeads)
+              assert.deepEqual(action.hubSignatureHeads, receipt.hubSignatureHeads)
+              heldAtCheck = reported.board <= w.board && reported.signed <= w.signed
+              event = { type: 'held', heads: heads(w.board), board: w.board === captured.board && holds(w.board, action.hubHeads), signatures: holds(w.signed, action.hubSignatureHeads) }
             } else if (action.type === 'persist') {
               save()
               if (rand() < 0.35) jitter()
               const current = session === w.session
               enrolled &&= current && !w.removed
+              boardAtSave = w.board
               event = { type: 'persisted', current, removed: current && w.removed, heads: heads(w.board), signatureHeads: heads(w.signed) }
             }
           }
           if (finished) break
+          last = event
           try {
             step = ackStep(step.state, event)
           } catch (error) {
             assert.equal(error.message, 'Invalid hub persistence acknowledgement')
-            counts.thrown += 1
+            totals.thrown += 1
             break
           }
         }
-        if (finished && !trace.includes('record')) counts[trace.includes('persist') ? 'stale' : 'refused'] += 1
+        if (finished && !trace.includes('record')) totals[trace.includes('persist') ? 'stale' : 'refused'] += 1
         // syncPending is false only when the acknowledged heads are the current ones; they never run ahead of the hub.
         assert.ok(w.hub.board >= acknowledged.board && w.hub.signed >= acknowledged.signed)
       }
-      assert.ok(counts.recorded > 0 && counts.refused > 0, `seed ${seed} reaches both outcomes: ${JSON.stringify(counts)}`)
+      seedsRun += 1
     })
   }
+
+  it('the seeded rounds reach every outcome', t => {
+    if (seedsRun < SEEDS) return t.skip('only some seeds ran')
+    for (const [outcome, count] of Object.entries(totals)) assert.ok(count > 0, `no round reached ${outcome}: ${JSON.stringify(totals)}`)
+  })
 })
