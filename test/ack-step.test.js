@@ -45,7 +45,7 @@ describe('ackStep', () => {
     assert.deepEqual(step.actions, [{ type: 'check', hubHeads: BOARD, hubSignatureHeads: SIGNED }])
     step = ackStep(step.state, { type: 'held', heads: BOARD, board: true, signatures: true })
     assert.deepEqual(step.actions, [{ type: 'persist' }])
-    step = ackStep(step.state, { type: 'persisted', current: true, removed: false, heads: BOARD })
+    step = ackStep(step.state, { type: 'persisted', current: true, removed: false, heads: BOARD, signatureHeads: SIGNED })
     assert.deepEqual(step.actions, [{ type: 'record', heads: BOARD, signatureHeads: SIGNED }, { type: 'done', clearError: true }])
   })
 
@@ -182,7 +182,7 @@ describe('ackStep over seeded rounds', () => {
               if (rand() < 0.35) jitter()
               const current = session === w.session
               enrolled &&= current && !w.removed
-              event = { type: 'persisted', current, removed: current && w.removed, heads: heads(w.board) }
+              event = { type: 'persisted', current, removed: current && w.removed, heads: heads(w.board), signatureHeads: heads(w.signed) }
             }
           }
           if (finished) break

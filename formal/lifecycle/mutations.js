@@ -84,7 +84,7 @@ export const MUTATIONS = [
       return { state: { ...state, phase: 'confirming' }, actions: [{ type: 'persist' }] }
     case 'persisted':
       expect('confirming')
-      return done(true, [{ type: 'record', heads: event.heads, signatureHeads: state.signatureHeads }])`,
+      return done(true, [{ type: 'record', heads: event.heads, signatureHeads: event.signatureHeads }])`,
     check: { file: RUNTIME_TESTS, pattern: 'does not let a delayed hub acknowledgement clear newer local work' },
   },
   {

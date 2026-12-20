@@ -395,7 +395,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     maps: [
       { file: ACK_STEP, anchor: 'if (!event.removed && sameHeads(event.heads, state.heads)) {', note: 'second guard after the local flush; while still enrolled, records the requested snapshot rather than current heads' },
       { file: ACK_STEP, anchor: "return done(true, [{ type: 'record', heads: state.heads, signatureHeads: state.signatureHeads }])", note: 'the signature document’s requested snapshot likewise, never its current heads' },
-      { file: RUNTIME, anchor: "event = { type: 'persisted', ...observe(), heads: getHeads(this.workspace.handle.doc()) }", note: 'the facts after the flush are read, ackStep decides and the runtime assigns in one synchronous step' },
+      { file: RUNTIME, anchor: "event = { type: 'persisted', ...observe(), heads: getHeads(this.workspace.handle.doc()), signatureHeads: signatures ? getHeads(signatures.doc()) : null }", note: 'the facts after the flush are read, ackStep decides and the runtime assigns in one synchronous step' },
       { file: RUNTIME, anchor: 'this.acknowledgedHeads = action.heads\n            if (signatures) this.acknowledgedSignatureHeads = action.signatureHeads', note: 'the record action assigns exactly the snapshot ackStep returns' },
     ],
     apply: state => {
