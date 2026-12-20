@@ -31,6 +31,7 @@ const SERVER = 'automerge-sync-server.js'
 const RUNTIME = 'lib/workspace-runtime.js'
 const WORKSPACE = 'lib/workspace.js'
 const REPO = 'lib/durable-repo.js'
+const ACK_STEP = 'lib/ack-step.js'
 
 export const within = (heads, doc) => heads.r <= doc.r && heads.h <= doc.h
 export const sameHeads = (a, b) => a.r === b.r && a.h === b.h
@@ -162,7 +163,8 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
   action('ReplicaSendAck', {
     fair: false,
     maps: [
-      { file: RUNTIME, anchor: "requireValue(!this.attribution.unwritten, 'This machine’s newest signatures are not yet in the signature document', 'SIGNATURES_UNWRITTEN')", note: 'pending signatures are first written into the signature document (a local change that only advances its heads); while one is unwritten no request is sent, which this unfair action already allows' },
+      { file: RUNTIME, anchor: "if (this.attribution) this.attribution.guard('outbox', () => this.attribution.flushOutbox())", note: 'pending signatures are first written into the signature document (a local change that only advances its heads)' },
+      { file: ACK_STEP, anchor: "requireValue(!event.signaturesUnwritten, 'This machine’s newest signatures are not yet in the signature document', 'SIGNATURES_UNWRITTEN')", note: 'ackStep’s begin refuses while a signature is unwritten, so no request is sent, which this unfair action already allows' },
       { file: RUNTIME, anchor: 'const requestedHeads = getHeads(this.workspace.handle.doc())', note: 'the board and signature heads are captured as one pair in the step that found the outbox empty, before the local flush; a change made during that flush is in neither' },
       { file: RUNTIME, anchor: 'const receipt = await this.requestHub(AUTOMERGE_PATHS.syncAck, {', note: 'local removal or a suspended hub route can suppress this optional request' },
     ],
@@ -371,7 +373,9 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
   each('ack', (request, index) => action(`ReplicaReceive(${request.id})`, {
     fair: true,
     maps: [
-      { file: RUNTIME, anchor: 'if (sameHeads(getHeads(doc), requestedHeads) && hasHeads(doc, receipt.hubHeads) && signaturesHeld) {', note: 'first guard, before the local flush; the hub’s reported heads must be held for both documents' },
+      { file: RUNTIME, anchor: "event = { type: 'receipt', receipt, ...observe() }", note: 'the runtime reports the reply with the session and removal facts, then performs ackStep’s check and persist actions in the same synchronous step: no await between the reply and the enqueued flush' },
+      { file: RUNTIME, anchor: "event = { type: 'held', heads, board: sameHeads(heads, requestedHeads) && hasHeads(doc, action.hubHeads), signatures: signaturesHeld }", note: 'the current board heads and whether this replica holds the hub’s reported heads for both documents' },
+      { file: ACK_STEP, anchor: 'if (sameHeads(event.heads, state.heads) && event.board && signaturesHeld) {', note: 'first guard, before the local flush; the hub’s reported heads must be held for both documents' },
       { file: RUNTIME, anchor: 'if (!this.stopController.signal.aborted) this.acknowledgementError = error.message', note: 'requests with a rejected reply, including a bad response signature, do not advance acknowledged heads' },
     ],
     apply: state => {
@@ -389,8 +393,10 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
   each('ack', (request, index) => action(`ReplicaAckCommit(${request.id})`, {
     fair: true,
     maps: [
-      { file: RUNTIME, anchor: 'if (!this.localRemoval() && sameHeads(getHeads(this.workspace.handle.doc()), requestedHeads)) {\n            this.acknowledgedHeads = requestedHeads', note: 'second guard after the local flush; while still enrolled, records the requested snapshot rather than current heads' },
-      { file: RUNTIME, anchor: 'if (signatures) this.acknowledgedSignatureHeads = requestedSignatureHeads', note: 'the signature document’s requested snapshot likewise, never its current heads' },
+      { file: ACK_STEP, anchor: 'if (!event.removed && sameHeads(event.heads, state.heads)) {', note: 'second guard after the local flush; while still enrolled, records the requested snapshot rather than current heads' },
+      { file: ACK_STEP, anchor: "return done(true, [{ type: 'record', heads: state.heads, signatureHeads: state.signatureHeads }])", note: 'the signature document’s requested snapshot likewise, never its current heads' },
+      { file: RUNTIME, anchor: "event = { type: 'persisted', ...observe(), heads: getHeads(this.workspace.handle.doc()) }", note: 'the facts after the flush are read, ackStep decides and the runtime assigns in one synchronous step' },
+      { file: RUNTIME, anchor: 'this.acknowledgedHeads = action.heads\n            if (signatures) this.acknowledgedSignatureHeads = action.signatureHeads', note: 'the record action assigns exactly the snapshot ackStep returns' },
     ],
     apply: state => {
       if (state.done || state.inflight?.req !== index || state.inflight.phase !== 'flushing') return []

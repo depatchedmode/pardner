@@ -76,7 +76,7 @@ and one WebSocket upgrade. Each request records its connection (`none`, `active`
 | `ReplicaEdit` | no | `Workspace.execute` on the replica | the replica's own local-save barrier is the same `apply()` path as `Handle(op)`; it is folded into one step on the replica side |
 | `SyncUp` | no | native sync delivers a replica edit; `DurableRepo` patches `storage.saveDoc` into a throttled `background()` save; `background()` drops the save once `closing` | the hub document gains one edit atomically; consecutive pending background saves coalesce because `persistDocument` reads the current document when it runs. Allowed while the store is open, which over-approximates the real cut at `client.terminate()` |
 | `SyncDown` | no | native sync delivers a hub operation to the replica | atomic |
-| `ReplicaSendAck` | no | `synchronizeAcknowledgement`: `requestedHeads = getHeads(doc)` then `POST /automerge/sync-ack` | the requested heads are snapshotted before the request; the request then arrives through `Arrive(ack)` |
+| `ReplicaSendAck` | no | `synchronizeAcknowledgement`: `requestedHeads = getHeads(doc)`, then `ackStep`'s `begin` (`lib/ack-step.js`) asks for the local save and the request, then `POST /automerge/sync-ack` | the requested heads are snapshotted before the request; the request then arrives through `Arrive(ack)` |
 | `StopBegin` | no | `stop()`: `this.stopping = true`, `server.close()` on every listener, `client.terminate()` on WebSocket clients | all synchronous before the first `await`; `server.close()` closes connections that are idle at that moment |
 | `IdleConnectionEnds` | no | client closes a keep-alive socket, or Node's `keepAliveTimeout` fires | neither is assumed to happen (unfair), so the model cannot rely on the 5 s timeout |
 | `Handle(op)` | yes | `WorkspaceRuntime.execute` (refuses after `stopController.abort()`), `Workspace.apply`: `handle.change`, then `repo.flush` enqueued. The hub's membership record gate (`WorkspaceRuntime.addRecords`, `POST /automerge/membership/records`) is the same kind of request: it joins the operation queue, saves the records to the record store, makes one `handle.change` and answers after `repo.flush` | the change and the flush enqueue are one step; `STORAGE_FAILED` is the failure outcome of the flush |
@@ -88,8 +88,8 @@ and one WebSocket upgrade. Each request records its connection (`none`, `active`
 | `ListenerClosed` | yes | `server.close` callbacks settle (`listenersClosed`) | fires once no connection is active, idle or upgraded; one listener stands for the HTTP and WebSocket listeners, which `stop()` closes together with `Promise.allSettled` |
 | `StoreCloseBegin` | yes | `await this.store.close()` after `listenersClosed`; `closeResources`: `abort()`, `await workspace.queue`, a pending hub-state write settles, `repo.shutdown()` drops every pending idle-compaction timer and then sets `closing` | `workspace.queue` is already drained because every operation arrives through a drained listener. The upstream `Repo.shutdown()` flush is a no-op once `closing` is set, so the model does not persist anything here. No timer remains to queue a job afterwards |
 | `StoreCloseComplete` | yes | `await this.persistenceQueue`, then `lease.close()` and `closed = true` in `finally` | the queue drains before ownership is released; an idle compaction still queued drains as a no-op, since `compactDocument` returns once `closing` is set |
-| `ReplicaReceive` | yes | `synchronizeAcknowledgement`: first guard `getHeads(doc) == requestedHeads && hasHeads(doc, hubHeads)`; errors only set `acknowledgementError`, which the socket never writes | the response is consumed atomically up to the guard; the local flush that follows is a separate step |
-| `ReplicaAckCommit` | yes | second guard after the local flush; `acknowledgedHeads = requestedHeads` | the guard and the assignment are synchronous; the recorded value is the requested snapshot, never the current heads |
+| `ReplicaReceive` | yes | `ackStep`'s `held` case: first guard `getHeads(doc) == requestedHeads && hasHeads(doc, hubHeads)`, with the facts read by `synchronizeAcknowledgement`; errors only set `acknowledgementError`, which the socket never writes | the response is consumed atomically up to the guard: the runtime has no `await` between the reply and the enqueued flush; the local flush that follows is a separate step |
+| `ReplicaAckCommit` | yes | `ackStep`'s `persisted` case: second guard after the local flush, then a `record` action with the requested snapshot that the runtime assigns to `acknowledgedHeads` | the guard and the assignment are synchronous; the recorded value is the requested snapshot, never the current heads |
 
 What the model does not contain: Automerge merge semantics (heads are counters),
 the replica's own storage, the delivery ledger, ticket minting,
@@ -182,7 +182,7 @@ hashes were identical before and after; every copy was restored and removed.
 | `apply()` returns `savedLocally` without awaiting the flush | `lib/workspace.js` | caught: receipt test failed | reported | counterexample on `ReceiptAfterBarrier` |
 | `acknowledge()` responds without awaiting the flush | `lib/workspace.js` | caught: acknowledgement test failed | reported | counterexample on `ReceiptAfterBarrier` |
 | `acknowledge()` skips the `hasHeads` check | `lib/workspace.js` | caught: unknown-heads test failed | reported | counterexample on `ReceiptAfterBarrier` |
-| `synchronizeAcknowledgement` records current heads without the guards | `lib/workspace-runtime.js` | caught: delayed-acknowledgement test failed | reported | counterexample on `AckedHeadsPersisted` |
+| `synchronizeAcknowledgement` records current heads without the guards (since the pure acknowledgement step, `ackStep` in `lib/ack-step.js`) | `lib/workspace-runtime.js`, now `lib/ack-step.js` | caught: delayed-acknowledgement test failed | reported | counterexample on `AckedHeadsPersisted` |
 | stopping middleware removed | `automerge-sync-server.js` | caught: pipelined 503 test failed | reported | counterexample on `NoAdmissionWhileStopping` |
 | `stop()` closes the store before the listeners drain | `automerge-sync-server.js` | caught: a write ran with the store closed | reported | counterexample on `StorageAvailableWhileAdmitted` |
 | `closeResources` releases the lease before draining | `lib/workspace-runtime.js` | caught: a queued save finished without the lease | reported | counterexample on `StorageAvailableWhileAdmitted` |
@@ -1312,3 +1312,30 @@ and signature review still covers every field register map. Re-reviewed
 `Respond`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive` and
 `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant, witness or
 mutation text changed.
+
+## Pure acknowledgement step mapping review
+
+The mapping adds `lib/ack-step.js`. The replica's acknowledgement decisions moved
+out of `synchronizeAcknowledgement` into `ackStep(state, event)`, a pure function
+that returns the next state and the actions to perform; the runtime performs
+them (save, request, check, persist, record) and feeds back what it observed.
+Behavior is unchanged: the same heads are captured in the same step, the same
+two flushes and one request run in the same order, the session, route and
+removal checks follow the reply and the second flush as before, and
+`hasHeads` on the board runs only while its heads have not moved. The loop
+awaits only the two flushes and the request, so the reply through the enqueued
+second flush, and that flush through the assignment, each remain one
+synchronous step.
+
+Re-reviewed `ReplicaSendAck`, `ReplicaReceive` and `ReplicaAckCommit`. Their
+guards, effects and atomicity notes are unchanged; their anchors now name the
+guards in `lib/ack-step.js` and the runtime lines that read the facts and assign
+the record. `ReplicaSendAck` gains an anchor for the outbox flush, which stays in
+the runtime. The other actions listed by the drift check (`ReplicaEdit`,
+`SyncDown`, `Handle`, `BackgroundEnqueue`, `StoreCloseBegin`,
+`StoreCloseComplete`) map code outside `synchronizeAcknowledgement` that did not
+change. The `stale-ack-accepted` source mutation now mutates `lib/ack-step.js`;
+its `find` text had not matched `lib/workspace-runtime.js` since the hub route
+checks (#256) were added, so the runner would have refused it. No invariant,
+witness or model mutation changed. `test/ack-step.test.js` drives `ackStep`
+directly over seeded rounds and checks `AckedHeadsPersisted` in its own world.
