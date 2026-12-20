@@ -1315,7 +1315,7 @@ mutation text changed.
 
 ## Pure acknowledgement step mapping review
 
-The mapping adds `lib/ack-step.js`. The replica's acknowledgement decisions moved
+The mapping records source revision `215275a4710958d56026218c875d58776a0b69f2` and adds `lib/ack-step.js`. The replica's acknowledgement decisions moved
 out of `synchronizeAcknowledgement` into `ackStep(state, event)`, a pure function
 that returns the next state and the actions to perform; the runtime performs
 them (save, request, check, persist, record) and feeds back what it observed.
