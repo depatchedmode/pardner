@@ -119,7 +119,11 @@ describe('ackStep', () => {
   })
 
   it('refuses an acknowledgement without the hub heads of both documents', () => {
-    for (const receipt of [{ hubHeads: BOARD }, { hubSignatureHeads: SIGNED }, { hubHeads: BOARD, hubSignatureHeads: 'x' }]) {
+    // Missing, or present but not a list of heads.
+    const receipts = [{ hubHeads: BOARD }, { hubSignatureHeads: SIGNED }, { hubHeads: BOARD, hubSignatureHeads: 'x' },
+      ...['', 'x', null, {}].map(hubHeads => ({ hubHeads, hubSignatureHeads: SIGNED })),
+      ...[null, {}].map(hubSignatureHeads => ({ hubHeads: BOARD, hubSignatureHeads }))]
+    for (const receipt of receipts) {
       assert.throws(() => ackStep(begin().state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, ...receipt } }),
         { message: 'Invalid hub persistence acknowledgement' }, JSON.stringify(receipt))
     }
@@ -133,6 +137,11 @@ describe('ackStep', () => {
       held: { type: 'held', heads: BOARD, board: true, signatures: true },
       persisted: { type: 'persisted', current: true, removed: false, heads: BOARD, signatureHeads: SIGNED },
     }
+    // A reply or a save seen from a stale session, or after a removal, is refused outside its phase too.
+    for (const type of ['receipt', 'persisted']) {
+      events[`${type} from a stale session`] = { ...events[type], current: false }
+      events[`${type} after a removal`] = { ...events[type], removed: true }
+    }
     // Each phase and the one event it accepts, reached by the round that saves first.
     const phases = [['idle', 'begin']]
     let state = ACK_IDLE
@@ -141,9 +150,10 @@ describe('ackStep', () => {
       phases.push([state.phase, { idle: 'begin', saving: 'saved', requesting: 'receipt', checking: 'held', confirming: 'persisted' }[state.phase], state])
     }
     for (const [phase, accepted, at = ACK_IDLE] of phases) {
-      for (const type of Object.keys(events).filter(type => type !== accepted)) {
+      for (const type of Object.keys(events).filter(type => events[type].type !== accepted)) {
         assert.throws(() => ackStep(at, events[type]), { code: 'ACK_STEP_ORDER' }, `${type} in ${phase}`)
       }
+      assert.throws(() => ackStep(at, { type: 'acked' }), TypeError, `an unknown event in ${phase}`)
     }
     // The state each way a round ends returns refuses every event, a new begin included: a round is never reused.
     const ends = {
@@ -158,6 +168,7 @@ describe('ackStep', () => {
       for (const type of Object.keys(events)) {
         assert.throws(() => ackStep(end.state, events[type]), { code: 'ACK_STEP_ORDER' }, `${type} after ${name}`)
       }
+      assert.throws(() => ackStep(end.state, { type: 'acked' }), TypeError, `an unknown event after ${name}`)
     }
   })
 
