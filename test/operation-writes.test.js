@@ -115,3 +115,18 @@ test('the exempt fields are few, each said with why', () => {
   assert.ok(EXEMPT.length <= 10)
   for (const line of EXEMPT) assert.match(line, /:/)
 })
+
+test('Activity compares the verdict reason to its register and reads the reason actually written', () => {
+  const { before, request, origin } = everyRequest().find(step => step.request.type === 'task.update')
+  request.payload.reason = 'No improvement'
+  const { event, writes } = realWrites(before, request, origin)
+  const read = () => {
+    const { doc, hash } = written(before, event, writes)
+    return entryOf(doc, hash)
+  }
+  assert.ok(!read().flags.mismatch)
+  writes.find(write => write.map === 'threadFields').value.reason = 'Different'
+  const altered = read()
+  assert.equal(altered.flags.mismatch, true)
+  assert.equal(altered.shows.changes[0].reason, 'Different')
+})

@@ -67,3 +67,10 @@ when relevant (the full Node suite includes it). The acceptance scenario's task
 outcome conflict does not establish goal/vein conflict behavior. Run
 `test/ui-record-conflicts.test.js` to exercise goal and vein resolution through
 the browser.
+
+For an authored verdict reason, use `--reason` with an outcome update or
+resolution. `test/pardner-cli-workflow.test.js` checks all three record kinds,
+Activity and history across reopening. `test/workspace-operations.test.js`
+checks concurrent reasons, explicit resolution, retry and branch merging.
+`test/operation-writes.test.js` checks a mismatch between the stated reason
+and the outcome revision.

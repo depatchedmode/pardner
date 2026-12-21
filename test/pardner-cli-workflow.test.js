@@ -200,11 +200,59 @@ it('accepts the options advertised by help, aliases, wrapper flags and Git passt
     const words = [command === '[up]' ? 'up' : command]
     if (action && /^[a-z]/.test(action)) words.push(action.split('|')[0])
     for (const [, key] of line.matchAll(/--([a-z-]+)/g)) {
-      assert.doesNotThrow(() => parseArguments([...words, '--' + key, 'example']), line)
+      const verdict = key !== 'reason' ? [] : words.includes('resolve') ? ['--field', 'outcome', '--value', 'completed'] : ['--outcome', 'completed']
+      assert.doesNotThrow(() => parseArguments([...words, ...verdict, '--' + key, 'example']), line)
     }
   }
   for (const example of ['up --harness codex --name Alpha', 'trace list --limit 50', 'agents register A --display-name Alpha',
     '--token-file grant mentions session', 'timeline --agent Alice', 'commit --actor Alice -- -m message --amend']) {
     assert.doesNotThrow(() => parseArguments(example.split(' ')), example)
+  }
+})
+
+it('shows task, vein and goal reasons with each verdict and retains their history after reopening', { timeout: 60000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-verdict-'))
+  const service = await startCliService(directory)
+  const run = async (...args) => {
+    const output = await cli(directory, [...args, '--actor', 'alice'])
+    assert.equal(output.code, 0, output.stdout + output.stderr)
+    return output.result
+  }
+  try {
+    await run('actors', 'register', 'alice', '--handle', 'alice', '--kind', 'human')
+    const { veinId, goalId } = (await run('vein', 'create', '--title', 'Cache', '--goal', 'Reduce latency')).result
+    const { taskId } = (await run('task', 'create', '--title', 'Measure', '--vein', veinId)).result
+    for (const [kind, id] of [['task', taskId], ['vein', veinId], ['goal', goalId]]) {
+      const prefix = kind === 'task' ? [] : [kind]
+      const show = () => run(...prefix, 'show', id)
+      const initial = await show()
+      const reason = `No improvement for ${kind}.\nP95 was unchanged.`
+      const update = [...prefix, 'update', id, '--outcome', 'dead-end', '--reason', reason, '--revisions', JSON.stringify(initial.revisions)]
+      const receipt = await run(...update)
+      const ended = await show()
+      assert.equal(ended[kind].outcomeReason, reason)
+      const entry = ended.history.find(event => event.operationId === receipt.operationId)
+      assert.equal(entry.payload.reason, reason)
+      assert.equal(entry.changes.find(change => change.field === 'outcome').reason, reason)
+      const activity = (await run('activity')).activity.find(item => item.operationId === receipt.operationId)
+      assert.ok(!activity.flags.mismatch)
+      assert.equal(activity.changes[0].reason, reason)
+      await run(...prefix, 'resolve', id, '--field', 'outcome', '--value', 'completed', '--reason', 'Verified',
+        '--revisions', JSON.stringify(ended.revisions.outcome))
+      const resolved = await show()
+      assert.equal(resolved[kind].outcomeReason, 'Verified')
+      await run(...prefix, 'update', id, '--outcome', 'none', '--revisions', JSON.stringify(resolved.revisions))
+      const reopened = await show()
+      assert.equal(reopened[kind].outcomeReason, undefined)
+      assert.equal(reopened.history.find(event => event.operationId === receipt.operationId).payload.reason, reason)
+    }
+    for (const args of [['update', taskId, '--title', 'New'], ['vein', 'update', veinId, '--outcome', 'none'],
+      ['goal', 'resolve', goalId, '--field', 'title', '--value', 'New']]) {
+      const { result } = await cli(directory, [...args, '--reason', 'Unused'])
+      assert.match(result.error.message, /--reason/)
+    }
+  } finally {
+    await service.stop()
+    await rm(directory, { recursive: true, force: true })
   }
 })

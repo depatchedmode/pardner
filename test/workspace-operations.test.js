@@ -7,6 +7,7 @@ import fs, { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getLastLocalChange, save } from '@automerge/automerge'
+import { deriveAll } from '../lib/change-log.js'
 import { DurableRepo } from '../lib/durable-repo.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { Workspace, createWorkspaceData } from '../lib/workspace.js'
@@ -675,5 +676,60 @@ describe('plain string storage', () => {
       assertOrdinary(reopened.snapshot())
       assertOrdinary(reopened.taskContext(taskId))
     })
+  })
+})
+
+it('keeps each concurrent verdict and reason together across merge, retry, resolution and reopen', async () => {
+  await withWorkspaces(async (left, create) => {
+    const taskId = await createTask(left)
+    const { veinId, goalId } = (await command(left, 'vein.create', { title: 'Cache', goal: { title: 'Speed' } })).result
+    const right = await create(left)
+    for (const [kind, id] of [['task', taskId], ['vein', veinId], ['goal', goalId]]) {
+      const context = workspace => workspace[kind + 'Context'](id)
+      const target = { [kind + 'Id']: id }
+      const expectedRevisions = context(left).revisions
+      const a = { ...target, updates: { outcome: 'dead-end' }, reason: 'No improvement', expectedRevisions }
+      const b = { ...target, updates: { outcome: 'completed' }, reason: 'Faster on mobile', expectedRevisions }
+      await command(left, kind + '.update', a, 'alice', kind)
+      assert.equal((await command(left, kind + '.update', a, 'alice', kind)).replayed, true)
+      await assert.rejects(command(left, kind + '.update', { ...a, reason: 'Different' }, 'alice', kind), { code: 'OPERATION_ID_REUSED' })
+      await command(right, kind + '.update', b, 'bob')
+      left.handle.merge(right.handle)
+      const merged = context(left)
+      const alternatives = merged.conflicts.outcome
+      assert.deepEqual(alternatives.map(item => [item.actorId, item.value, item.reason]).sort(),
+        [['alice', 'dead-end', a.reason], ['bob', 'completed', b.reason]])
+      assert.equal(merged[kind].outcomeReason, alternatives.find(item => item.value === merged[kind].outcome).reason)
+      await assert.rejects(command(left, kind + '.update', { ...a, expectedRevisions: merged.revisions }), { code: 'CONFLICT_REQUIRES_RESOLUTION' })
+      await command(left, kind + '.resolve', { ...target, field: 'outcome', value: 'completed', reason: 'Mobile was the target',
+        expectedRevisions: merged.revisions.outcome })
+      right.handle.merge(left.handle)
+      const after = context(await create(right))
+      assert.deepEqual(after.conflicts, {})
+      assert.equal(after[kind].outcomeReason, 'Mobile was the target')
+      assert.deepEqual(after.history.filter(event => event.type === kind + '.update').map(event => event.payload.reason).sort(),
+        [a.reason, b.reason].sort())
+      for (const invalid of [{ updates: { outcome: null } }, { reason: '  ' }, { reason: 3 }, { updates: { title: 'New' } }]) {
+        await assert.rejects(command(left, kind + '.update', { ...a, expectedRevisions: after.revisions, ...invalid }), { code: 'INVALID_ARGUMENT' })
+      }
+      await command(left, kind + '.update', { ...target, updates: { outcome: 'abandoned' }, expectedRevisions: after.revisions })
+      assert.equal(context(left)[kind].outcomeReason, undefined)
+    }
+  })
+})
+
+it('copies verdicts when branching and treats a reason correction as an outcome edit on merge', async () => {
+  await withWorkspaces(async workspace => {
+    const taskId = await createTask(workspace)
+    const verdict = (id, reason) => command(workspace, 'task.update', { ...updatePayload(workspace, id, { outcome: 'completed' }), reason })
+    await verdict(taskId, 'Passed')
+    const { branchId } = (await command(workspace, 'task.branch', { taskId, name: 'Review' })).result
+    assert.equal(workspace.taskContext(branchId).task.outcomeReason, 'Passed')
+    await verdict(branchId, 'Passed on both platforms')
+    await command(workspace, 'task.merge', { branchId, expectedRevisions: workspace.taskContext(taskId).revisions })
+    assert.equal(workspace.taskContext(taskId).task.outcomeReason, 'Passed on both platforms')
+    const entries = [...deriveAll(workspace.handle.doc()).values()].filter(entry => entry.kind === 'operation')
+    assert.ok(entries.some(entry => entry.event.type === 'task.merge'))
+    for (const entry of entries) assert.equal(entry.mismatch, undefined, JSON.stringify(entry.mismatch))
   })
 })
