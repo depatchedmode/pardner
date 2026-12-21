@@ -4,6 +4,11 @@ The default service and executable now use the schema 8 workspace. Human and
 agent Actors author through the same local HTTP operations. See the
 [implementation evidence](PARDNER-EVIDENCE.md) for tested candidates and limitations.
 
+The CLI rejects unsupported options by name with `INVALID_ARGUMENT` before
+sending a change. For example, `--message` belongs to commands such as
+`todo add` and `handoff`. To add a comment, use `pardner comment TASK TEXT`.
+Use `--` to pass Git options through `pardner commit`.
+
 ## Open the local UI
 
 People open Pardner with `pardner` (or `pardner up`). It uses the

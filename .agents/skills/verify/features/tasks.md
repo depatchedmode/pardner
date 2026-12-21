@@ -209,3 +209,8 @@ and replay of the same delete operation. `ui-conflicts.test.js` exercises real
 concurrent comment edits in Chromium and WebKit: a non-author sees
 disabled **Keep this comment** controls with an author-only reason, while the
 author can resolve. Browser Edit/Delete controls are absent.
+
+In `test/pardner-cli-workflow.test.js`, check that an unsupported option is
+named before connecting, and that help examples, aliases, wrapper credentials
+and Git passthrough still parse. `test/client-cli.test.js` checks that an
+unsupported port flag fails before the client connection check.

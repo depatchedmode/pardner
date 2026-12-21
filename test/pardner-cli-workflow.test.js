@@ -173,3 +173,38 @@ it('shows the --actor that registers the first Actor and keeps unknown authors u
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+it('names unsupported options before a connection or write, including flags valid on other commands', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-options-'))
+  try {
+    for (const [command, option] of [
+      ['task create --title Work', '--reason'], ['task create --title Work', '--evidence'], ['task create --title Work', '--message'],
+      ['update TASK --title Work', '--message'], ['vein update VEIN --outcome dead-end', '--message'],
+      ['goal show GOAL', '--outcome'], ['todo complete COMMENT', '--to'], ['client status', '--project'],
+      ['mentions pending', '--operation-id'], ['trace show HASH', '--limit'], ['tasks', '--on'],
+    ]) {
+      const { code, result } = await cli(directory, [...command.split(' '), option, 'value'])
+      assert.equal(code, 1)
+      assert.equal(result.error.code, 'INVALID_ARGUMENT')
+      assert.ok(result.error.message.includes(option), result.error.message)
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('accepts the options advertised by help, aliases, wrapper flags and Git passthrough', async () => {
+  const { HELP, parseArguments } = await import('../lib/cli.js')
+  for (const line of HELP.split('\n').filter(line => line.startsWith('pardner '))) {
+    const [, command, action] = line.split(' ')
+    const words = [command === '[up]' ? 'up' : command]
+    if (action && /^[a-z]/.test(action)) words.push(action.split('|')[0])
+    for (const [, key] of line.matchAll(/--([a-z-]+)/g)) {
+      assert.doesNotThrow(() => parseArguments([...words, '--' + key, 'example']), line)
+    }
+  }
+  for (const example of ['up --harness codex --name Alpha', 'trace list --limit 50', 'agents register A --display-name Alpha',
+    '--token-file grant mentions session', 'timeline --agent Alice', 'commit --actor Alice -- -m message --amend']) {
+    assert.doesNotThrow(() => parseArguments(example.split(' ')), example)
+  }
+})
