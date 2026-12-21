@@ -62,15 +62,16 @@ function pages(workspace, query, limit) {
 
 /** The read paged at several sizes and in one page; each equals `expected`, read at the board version `version`. */
 function assertSameAs(workspace, query, expected, version) {
+  const key = query.kind === 'todos' ? 'todos' : 'tasks'
   for (const limit of [1, 2, expected.length + 1]) {
     const read = pages(workspace, query, limit)
     assert.ok(read.every(page => page.boardVersion === version), 'every page is read at the version of the full read')
     assert.deepEqual(read.map(page => page.page.complete), read.map((_, index) => index === read.length - 1))
-    assert.ok(read.every(page => page[query.kind].length <= limit))
-    assert.deepEqual(read.flatMap(page => page[query.kind]), expected, `${JSON.stringify(query)} in pages of ${limit}`)
+    assert.ok(read.every(page => page[key].length <= limit))
+    assert.deepEqual(read.flatMap(page => page[key]), expected, `${JSON.stringify(query)} in pages of ${limit}`)
   }
   const all = work(workspace, { ...query, limit: 'all' })
-  assert.deepEqual(all[query.kind], expected)
+  assert.deepEqual(all[key], expected)
   assert.deepEqual([all.page.limit, all.page.complete, all.page.cursor], [null, true, null])
 }
 
@@ -294,6 +295,117 @@ describe('scoped work read', () => {
       for (const limit of ['0', '1001', 'many', '-1']) refused({ kind: 'tasks', assignee: 'builder', limit }, 'INVALID_ARGUMENT')
       refused({ kind: 'todos', assignee: 'builder', state: 'open' }, 'INVALID_ARGUMENT')
       refused({ kind: 'veins', assignee: 'builder' }, 'INVALID_ARGUMENT')
+      refused({ kind: 'open', assignee: 'builder' }, 'INVALID_ARGUMENT')
+      refused({ kind: 'open', state: 'open' }, 'INVALID_ARGUMENT')
+      refused({ kind: 'open', outcome: 'none' }, 'INVALID_ARGUMENT')
+      refused({ kind: 'tasks', assignee: 'builder', goal: `goal-${'0'.repeat(24)}` }, 'INVALID_ARGUMENT')
+      refused({ kind: 'todos', assignee: 'builder', goal: `goal-${'0'.repeat(24)}` }, 'INVALID_ARGUMENT')
+      for (const goal of ['Ship it', `goal-${'0'.repeat(24)}`, 'constructor', '']) refused({ kind: 'open', goal }, 'NOT_FOUND')
+      for (const vein of ['Edge caching', `vein-${'0'.repeat(24)}`, 'constructor', '']) refused({ kind: 'open', vein }, 'NOT_FOUND')
+    })
+  })
+
+  it('lists open unassigned tasks in compact rows, excludes assignee conflicts, and narrows by goal or vein', { timeout: 60000 }, async () => {
+    await withWorkspaces(async (left, create) => {
+      const { result: { veinId: veinA, goalId: goalA } } = await command(left, 'vein.create', { title: 'Vein A', goal: { title: 'Goal A' } })
+      const { result: { veinId: veinB } } = await command(left, 'vein.create', { title: 'Vein B', goalId: goalA })
+      const { result: { veinId: veinC, goalId: goalB } } = await command(left, 'vein.create', { title: 'Vein C', goal: { title: 'Goal B' } })
+      const { result: { veinId: movedVein } } = await command(left, 'vein.create', { title: 'Moved vein', goalId: goalA })
+      const { result: { goalId: emptyGoal } } = await command(left, 'goal.create', { title: 'Empty goal' })
+
+      const task = async (title, extra = {}) => (await command(left, 'task.create', { title, ...extra })).result.taskId
+      const openA = await task('Open in A', { veinIds: [veinA], description: 'Long description omitted from compact rows'.repeat(20) })
+      const openBoth = await task('Open in A and B', { veinIds: [veinA, veinB] })
+      const openC = await task('Open in C', { veinIds: [veinC] })
+      const openUnlinked = await task('Open unlinked')
+      const openMoved = await task('Open in moved vein', { veinIds: [movedVein] })
+      const assigned = await task('Already assigned', { assignee: 'builder', veinIds: [veinA] })
+      const ended = await task('Already ended', { veinIds: [veinA] })
+      await command(left, 'task.update', updates(left, ended, { outcome: 'completed' }))
+      // Re-opened after being unassigned cleanly: should appear.
+      const released = await task('Released cleanly', { assignee: 'builder', veinIds: [veinB] })
+      await command(left, 'task.update', updates(left, released, { assignee: null }))
+
+      // Tasks that will acquire concurrent conflicts on assignee or outcome.
+      const nullVsActor1 = await task('Null vs actor 1', { assignee: 'alice', veinIds: [veinA] })
+      const nullVsActor2 = await task('Null vs actor 2', { assignee: 'alice', veinIds: [veinA] })
+      const nullVsNull = await task('Concurrent unassign', { assignee: 'alice', veinIds: [veinA] })
+      const actorVsActor = await task('Actor vs actor', { assignee: 'alice', veinIds: [veinA] })
+      const outcomeConflict = await task('Outcome conflict', { veinIds: [veinA] })
+      const resolvedNull = await task('Resolved back to unassigned', { assignee: 'alice', veinIds: [veinA] })
+
+      const right = await create(left)
+      // Two opposite orderings guarantee one has `null` as Automerge's selected alternative and one has `builder`.
+      await command(left, 'task.update', updates(left, nullVsActor1, { assignee: null }))
+      await command(right, 'task.update', updates(right, nullVsActor1, { assignee: 'builder' }))
+      await command(left, 'task.update', updates(left, nullVsActor2, { assignee: 'builder' }))
+      await command(right, 'task.update', updates(right, nullVsActor2, { assignee: null }))
+      await command(left, 'task.update', updates(left, nullVsNull, { assignee: null }))
+      await command(right, 'task.update', updates(right, nullVsNull, { assignee: null }))
+      await command(left, 'task.update', updates(left, actorVsActor, { assignee: 'builder' }))
+      await command(right, 'task.update', updates(right, actorVsActor, { assignee: 'reviewer' }))
+      await command(left, 'task.update', updates(left, outcomeConflict, { outcome: 'completed' }))
+      await command(right, 'task.update', updates(right, outcomeConflict, { outcome: null }))
+      await command(left, 'task.update', updates(left, resolvedNull, { assignee: null }))
+      await command(right, 'task.update', updates(right, resolvedNull, { assignee: 'builder' }))
+      // Move `movedVein` concurrently onto goalB while left keeps goalA (actually update left to goalA or goalB vs right).
+      const movedRev = left.veinContext(movedVein).revisions.goalId
+      await command(left, 'vein.update', { veinId: movedVein, updates: { goalId: goalA }, expectedRevisions: { goalId: movedRev } })
+      await command(right, 'vein.update', { veinId: movedVein, updates: { goalId: goalB }, expectedRevisions: { goalId: movedRev } })
+
+      left.handle.merge(right.handle)
+      // Resolve `resolvedNull` explicitly to null so it becomes eligible again.
+      const resolvedRevs = left.taskContext(resolvedNull).revisions.assignee
+      await command(left, 'task.resolve', { taskId: resolvedNull, field: 'assignee', value: null, expectedRevisions: resolvedRevs })
+
+      const snapshot = wire(left.snapshot())
+      const version = encodeBoardVersion(snapshot)
+      // Confirm our test actually produced a conflict where Automerge selected `null`.
+      assert.ok([nullVsActor1, nullVsActor2].some(id => snapshot.tasks[id].assignee === null && snapshot.tasks[id].conflicts.assignee.length === 2),
+        'at least one [null, builder] conflict selects null')
+      assert.equal(snapshot.tasks[nullVsNull].assignee, null)
+      assert.equal(snapshot.tasks[nullVsNull].conflicts.assignee.length, 2)
+
+      const compact = task => ({ id: task.id, title: task.title, veinIds: task.veinIds, state: task.state })
+      const expectedIds = ids => Object.values(snapshot.tasks).filter(item => ids.includes(item.id)).map(compact)
+
+      const allOpenIds = [openA, openBoth, openC, openUnlinked, openMoved, released, resolvedNull]
+      const goalAIds = [openA, openBoth, openMoved, released, resolvedNull]
+      const goalBIds = [openC, openMoved]
+      const veinAIds = [openA, openBoth, resolvedNull]
+      assertSameAs(left, { kind: 'open' }, expectedIds(allOpenIds), version)
+      assertSameAs(left, { kind: 'open', goal: goalA }, expectedIds(goalAIds), version)
+      assertSameAs(left, { kind: 'open', goal: goalB }, expectedIds(goalBIds), version)
+      assertSameAs(left, { kind: 'open', vein: veinA }, expectedIds(veinAIds), version)
+      assertSameAs(left, { kind: 'open', goal: goalA, vein: veinB }, expectedIds([openBoth, released]), version)
+      assertSameAs(left, { kind: 'open', goal: goalB, vein: veinA }, [], version)
+      assertSameAs(left, { kind: 'open', goal: emptyGoal }, [], version)
+
+      const result = work(left, { kind: 'open', goal: goalA, limit: 'all' })
+      assert.equal(result.page.index, 'none')
+      for (const row of result.tasks) {
+        assert.deepEqual(Object.keys(row).sort(), ['id', 'state', 'title', 'veinIds'])
+        assert.equal(row.state, 'open')
+      }
+      assert.equal(result.tasks.filter(row => row.id === openBoth).length, 1, 'a task in two veins of one goal is listed once')
+      for (const excluded of [assigned, ended, nullVsActor1, nullVsActor2, nullVsNull, actorVsActor, outcomeConflict]) {
+        assert.ok(!work(left, { kind: 'open', limit: 'all' }).tasks.some(row => row.id === excluded), `excluded: ${excluded}`)
+      }
+
+      // Cursor is bound to the query filters and board version.
+      const firstPage = work(left, { kind: 'open', goal: goalA, limit: '1' })
+      assert.throws(() => readWork(left, { kind: 'open', goal: goalB, limit: '1', cursor: firstPage.page.cursor }), { code: 'INVALID_CURSOR' })
+      assert.throws(() => readWork(left, { kind: 'open', limit: '1', cursor: firstPage.page.cursor }), { code: 'INVALID_CURSOR' })
+      assert.throws(() => readWork(left, { kind: 'open', goal: emptyGoal, limit: '1', cursor: firstPage.page.cursor }), { code: 'INVALID_CURSOR' })
+      const headsBefore = getHeads(left.handle.doc())
+      work(left, { kind: 'open', goal: goalA })
+      assert.deepEqual(getHeads(left.handle.doc()), headsBefore, 'open work read writes nothing')
+
+      // Unreadable assignee register is excluded and noted in unreadable.
+      left.handle.change(doc => { doc.threadFields[`${openUnlinked}:assignee`] = 'corrupt' })
+      const withCorrupt = work(left, { kind: 'open', limit: 'all' })
+      assert.ok(!withCorrupt.tasks.some(row => row.id === openUnlinked))
+      assert.ok(withCorrupt.unreadable.some(item => item.id === openUnlinked && item.field === 'assignee'))
     })
   })
 })

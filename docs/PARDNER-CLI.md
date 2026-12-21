@@ -308,10 +308,16 @@ its task's `taskState` (`open` or `ended`) and `closes` with just the closing
 operation (`todo.complete`). **My to-dos** in the browser lists the same to-dos,
 one entry each, by the same ID and in the same order.
 
-`tasks --assignee ACTOR` and `todos` read only that Actor's work. The local
-service finds the Actor's tasks or open to-dos without building the full board
-read and returns them with the same fields and in the same order. A page holds
-100 matches; `--limit N` sets 1 to 1000. While `page.complete` is false, pass
+`tasks --assignee ACTOR`, `todos`, and `open-work` read only matching work. The
+local service finds matching tasks or open to-dos without building the full board
+read. `tasks --assignee` and `todos` return items with the same fields and in the
+same order as the full board read. `open-work [--goal GOAL] [--vein VEIN]` lists
+open tasks with no assignee in compact rows (`id`, `title`, `veinIds`, `state`) so
+an agent can find unclaimed work knowing only a goal ID (or vein ID, or neither for
+the whole board). A task whose `assignee` is in conflict — including a concurrent
+assignment and clear — or unreadable is excluded until resolved with `resolve`. A
+vein with conflicting `goalId` values matches each of its goals. A page holds 100
+matches; `--limit N` sets 1 to 1000. While `page.complete` is false, pass
 `page.cursor` to `--cursor` with the same filters to read the next page. Every
 page of one read belongs to the board version of its first page. If the board
 changes between pages, the next page fails with `BOARD_CHANGED`, whose

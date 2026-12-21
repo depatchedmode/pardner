@@ -218,11 +218,18 @@ test('an agent Actor runs coordination commands through the client proxy with --
     const claim = await pardner(['mentions', 'claim-next', '--request-id', 'claim', '--token-file', grantFile])
     assert.equal(claim.claimed, true)
     assert.equal((await pardner(['mentions', 'ack', claim.mention.id, '--claim-token', claim.claimToken, '--token-file', grantFile])).acknowledged, true)
-    // The agent's tasks and to-dos come from the scoped read through the proxy, as filtering the full board gives them.
+    // The agent's tasks, open work, and to-dos come from the scoped read through the proxy.
+    const { result: { veinId: workVeinId, goalId: workGoalId } } = await api(`/projects/${project.id}/api/automerge/operations`,
+      { type: 'vein.create', operationId: 'work-vein', payload: { title: 'Work vein', goal: { title: 'Work goal' } } })
+    const { result: { taskId: openTaskId } } = await api(`/projects/${project.id}/api/automerge/operations`,
+      { type: 'task.create', operationId: 'open-task', payload: { title: 'Unassigned goal task', veinIds: [workVeinId] } })
     await pardner(['task', 'create', '--title', 'Assigned to the agent', '--assignee', handle, '--token-file', grantFile])
     await api(`/projects/${project.id}/api/automerge/operations`, { type: 'todo.add', operationId: 'agent-todo', payload: { taskId, to: grant.actorId, text: 'Check the build' } })
     const agentRead = path => fetch(`${grant.apiBase}${path}`, { headers: { Authorization: `Bearer ${grant.token}` } })
     const { doc } = await (await agentRead('/automerge/doc')).json()
+    const openWork = await pardner(['open-work', '--goal', workGoalId, '--token-file', grantFile], { PARDNER_ACTOR: undefined })
+    assert.deepEqual(openWork.tasks, [{ id: openTaskId, title: 'Unassigned goal task', veinIds: [workVeinId], state: 'open' }])
+    assert.equal(openWork.page.complete, true)
     const tasks = await pardner(['tasks', '--assignee', handle, '--token-file', grantFile])
     assert.deepEqual(tasks.tasks.map(task => task.title), ['Assigned to the agent'])
     assert.deepEqual(tasks.tasks, boardTasks(doc, { assignee: grant.actorId }))
