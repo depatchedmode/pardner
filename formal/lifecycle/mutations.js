@@ -33,6 +33,7 @@ const SERVER = 'automerge-sync-server.js'
 const RUNTIME = 'lib/workspace-runtime.js'
 const WORKSPACE = 'lib/workspace.js'
 const REPO = 'lib/durable-repo.js'
+const ACK_STEP = 'lib/ack-step.js'
 const CONFORMANCE = 'test/lifecycle-conformance.test.js'
 const RUNTIME_TESTS = 'test/workspace-runtime.test.js'
 
@@ -59,29 +60,31 @@ export const MUTATIONS = [
     check: { file: CONFORMANCE, pattern: 'does not acknowledge heads the hub does not hold' },
   },
   {
-    name: 'stale-ack-accepted', property: 'AckedHeadsPersisted', file: RUNTIME,
-    description: 'synchronizeAcknowledgement records the current heads without the requested-heads guards',
-    find: `      if (receipt.acknowledged) {
-        const doc = this.workspace.handle.doc()
-        requireValue(Array.isArray(receipt.hubHeads) && (!signatures || Array.isArray(receipt.hubSignatureHeads)), 'Invalid hub persistence acknowledgement')
-        const signaturesHeld = !signatures || hasHeads(signatures.doc(), receipt.hubSignatureHeads)
-        if (sameHeads(getHeads(doc), requestedHeads) && hasHeads(doc, receipt.hubHeads) && signaturesHeld) {
-          await this.repo.flush(this.workspace.documents())
-          if (!this.localRemoval() && sameHeads(getHeads(this.workspace.handle.doc()), requestedHeads)) {
-            this.acknowledgedHeads = requestedHeads
-            // The requested snapshot, never the current heads: a signature written since stays unacknowledged.
-            if (signatures) this.acknowledgedSignatureHeads = requestedSignatureHeads
-            this.lastSyncedAt = new Date().toISOString()
-          }
-        }
-      }`,
-    replace: `      if (receipt.acknowledged) {
-        requireValue(Array.isArray(receipt.hubHeads), 'Invalid hub persistence acknowledgement')
-        await this.repo.flush(this.workspace.documents())
-        this.acknowledgedHeads = getHeads(this.workspace.handle.doc())
-        if (signatures) this.acknowledgedSignatureHeads = getHeads(signatures.doc())
-        this.lastSyncedAt = new Date().toISOString()
-      }`,
+    name: 'stale-ack-accepted', property: 'AckedHeadsPersisted', file: ACK_STEP,
+    description: 'ackStep records the current heads without the requested-heads guards',
+    find: `    case 'held': {
+      expect('checking')
+      const signaturesHeld = state.signatureHeads === null || event.signatures
+      if (sameHeads(event.heads, state.heads) && event.board && signaturesHeld) {
+        return { state: { ...state, phase: 'confirming' }, actions: [{ type: 'persist' }] }
+      }
+      return done(true)
+    }
+    case 'persisted': {
+      expect('confirming')
+      if (!event.current) return done(false)
+      if (!event.removed && sameHeads(event.heads, state.heads)) {
+        // The requested snapshot, never the current heads: a signature written since stays unacknowledged.
+        return done(true, [{ type: 'record', heads: state.heads, signatureHeads: state.signatureHeads }])
+      }
+      return done(true)
+    }`,
+    replace: `    case 'held':
+      expect('checking')
+      return { state: { ...state, phase: 'confirming' }, actions: [{ type: 'persist' }] }
+    case 'persisted':
+      expect('confirming')
+      return done(true, [{ type: 'record', heads: event.heads, signatureHeads: event.signatureHeads }])`,
     check: { file: RUNTIME_TESTS, pattern: 'does not let a delayed hub acknowledgement clear newer local work' },
   },
   {
