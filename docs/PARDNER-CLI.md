@@ -438,6 +438,13 @@ which their list commands accept with `--state`.
 
 ### Explain a verdict
 
+**Update every machine in the project before using `--reason`.** Older
+versions such as `94dd69ae` read the outcome and keep the reason in the
+Activity payload, but they don't recognize the reason on the outcome
+revision. They flag even an accurate entry with `flags.mismatch: true` and
+`review: true` and may show the same outcome on both sides of the warning.
+Check the entry on an updated machine before drawing conclusions.
+
 On a task, vein or goal, `update --outcome` and `resolve --field outcome --value`
 accept an optional `--reason TEXT` when giving a verdict. Use the same revision
 checks as for an outcome alone. A blank reason, a reason on another field, or
