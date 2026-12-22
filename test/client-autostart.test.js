@@ -221,3 +221,15 @@ test('a slow login item gets 60 seconds and stays loaded, but an exit or changed
     assert.ok(now < 15000)
   }
 })
+
+test('up opens an existing ordinary client without silently switching owners', { timeout: 60000 }, async t => {
+  const { home, data, system, up, calls, connection } = await fixture(t)
+  await installForFirstStart(data, system)
+  await runClientCommand('up', { data, 'output-file': join(home, 'ordinary.txt') }, null, { platform: 'linux' })
+  const before = await connection()
+  const opened = await up()
+  assert.equal(opened.launchIssued, true)
+  assert.match(opened.warnings[0].message, /outside the login item.*autostart on/)
+  assert.equal((await connection()).pid, before.pid)
+  assert.ok(!calls.includes('bootstrap') && !calls.includes('bootout'))
+})

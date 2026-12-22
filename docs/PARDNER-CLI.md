@@ -38,6 +38,8 @@ pardner client autostart off
 - `on` installs a per-user login item, handing over the client if running.
   Repeat it from another checkout or Node to switch. `up` warns about a
   different checkout or Node and leaves the item pointing where it was.
+  If an ordinary client already serves this directory, `up` opens its board
+  and warns that the login item does not supervise it.
 - `status` reports whether the item is installed on disk, loaded in this
   login session and running with a PID. It names the checkout, Node and log.
   `clientRunning` reports whether the client answers, even outside launchd.
