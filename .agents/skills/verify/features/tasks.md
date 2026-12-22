@@ -214,3 +214,8 @@ In `test/pardner-cli-workflow.test.js`, check that an unsupported option is
 named before connecting, and that help examples, aliases, wrapper credentials
 and Git passthrough still parse. `test/client-cli.test.js` checks that an
 unsupported port flag fails before the client connection check.
+
+The help test calls the per-command validator directly with an unsupported
+option for every command and action in HELP, including entries without flags
+and every alternative listed with a vertical bar. A missing option list must
+fail this test.

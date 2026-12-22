@@ -195,13 +195,20 @@ it('names unsupported options before a connection or write, including flags vali
 
 it('accepts the options advertised by help, aliases, wrapper flags and Git passthrough', async () => {
   const { HELP, parseArguments } = await import('../lib/cli.js')
+  const { checkOptions } = await import('../lib/cli-options.js')
   for (const line of HELP.split('\n').filter(line => line.startsWith('pardner '))) {
     const [, command, action] = line.split(' ')
-    const words = [command === '[up]' ? 'up' : command]
-    if (action && /^[a-z]/.test(action)) words.push(action.split('|')[0])
-    for (const [, key] of line.matchAll(/--([a-z-]+)/g)) {
-      const verdict = key !== 'reason' ? [] : words.includes('resolve') ? ['--field', 'outcome', '--value', 'completed'] : ['--outcome', 'completed']
-      assert.doesNotThrow(() => parseArguments([...words, ...verdict, '--' + key, 'example']), line)
+    const actions = action && /^[a-z]/.test(action) ? action.split('|') : [null]
+    for (const name of actions) {
+      const words = [command === '[up]' ? 'up' : command]
+      if (name) words.push(name)
+      // Bypass the global parser. An absent command table would silently accept this probe.
+      assert.throws(() => checkOptions(words, { 'unsupported-probe': true }, []), /Unsupported option .*--unsupported-probe/,
+        `Missing option list for ${words.join(' ')}`)
+      for (const [, key] of line.matchAll(/--([a-z-]+)/g)) {
+        const verdict = key !== 'reason' ? [] : words.includes('resolve') ? ['--field', 'outcome', '--value', 'completed'] : ['--outcome', 'completed']
+        assert.doesNotThrow(() => parseArguments([...words, ...verdict, '--' + key, 'example']), line)
+      }
     }
   }
   for (const example of ['up --harness codex --name Alpha', 'trace list --limit 50', 'agents register A --display-name Alpha',
