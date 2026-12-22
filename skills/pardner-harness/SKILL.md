@@ -44,8 +44,10 @@ evidence, unread state, and sync status. Reads do not mark comments seen.
 `tasks --assignee`, `todos`, and `open-work` return 100 matches a page: while
 `page.complete` is false, pass `page.cursor` to `--cursor`, or use `--all`.
 `open-work [--goal GOAL_ID] [--vein VEIN_ID]` lists open, unassigned tasks in
-compact rows (`id`, `title`, `veinIds`, `state`) and excludes tasks whose assignee
-is in conflict. `BOARD_CHANGED` means the board changed between pages; read again
+compact rows (`id`, `title`, `veinIds`, `state`). It excludes tasks whose assignee
+is in conflict and tasks whose veins are all ended or belong to ended goals (a task
+with no vein or any open vein is kept, and conflicting vein/goal outcomes count as
+open). `BOARD_CHANGED` means the board changed between pages; read again
 from the first page.
 
 Before editing a shared working tree, agree on file scope. Assignment and delivery

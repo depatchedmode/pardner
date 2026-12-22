@@ -9,7 +9,7 @@ import { DurableRepo } from '../lib/durable-repo.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { Workspace, createWorkspaceData } from '../lib/workspace.js'
 import { encodeBoardVersion } from '../lib/board-version.js'
-import { WORK_PAGE_SIZE, readWork } from '../lib/work-read.js'
+import { WORK_PAGE_SIZE, isOpenWork, readWork } from '../lib/work-read.js'
 import { testGenesis } from '../support/genesis.js'
 import { board, run } from '../support/activity-fixture.js'
 import { plain, taskState } from '../lib/workspace-schema.js'
@@ -406,6 +406,64 @@ describe('scoped work read', () => {
       const withCorrupt = work(left, { kind: 'open', limit: 'all' })
       assert.ok(!withCorrupt.tasks.some(row => row.id === openUnlinked))
       assert.ok(withCorrupt.unreadable.some(item => item.id === openUnlinked && item.field === 'assignee'))
+    })
+  })
+
+  it('skips tasks whose veins are all ended or in ended goals, keeps unsettled conflicts and unlinked tasks, and exports isOpenWork', { timeout: 60000 }, async () => {
+    await withWorkspaces(async (left, create) => {
+      const { result: { veinId: openVein, goalId: openGoal } } = await command(left, 'vein.create', { title: 'Open vein', goal: { title: 'Open goal' } })
+      const { result: { veinId: deadVein } } = await command(left, 'vein.create', { title: 'Dead-end vein', goalId: openGoal })
+      const { result: { veinId: veinInEndedGoal, goalId: endedGoal } } = await command(left, 'vein.create', { title: 'Vein in ended goal', goal: { title: 'Ended goal' } })
+      const { result: { veinId: conflictingVeinNull } } = await command(left, 'vein.create', { title: 'Conflicting vein (null vs dead-end)', goalId: openGoal })
+      const { result: { veinId: conflictingVeinBoth } } = await command(left, 'vein.create', { title: 'Conflicting vein (completed vs dead-end)', goalId: openGoal })
+      const { result: { veinId: veinInConflictingGoal, goalId: conflictingGoal } } = await command(left, 'vein.create', { title: 'Vein in conflicting goal', goal: { title: 'Conflicting goal' } })
+
+      const task = async (title, extra = {}) => (await command(left, 'task.create', { title, ...extra })).result.taskId
+      const onDeadVein = await task('Leftover on dead-end vein', { veinIds: [deadVein] })
+      const onEndedGoal = await task('Leftover on ended goal', { veinIds: [veinInEndedGoal] })
+      const onDeadAndEndedGoal = await task('On dead vein and ended-goal vein', { veinIds: [deadVein, veinInEndedGoal] })
+      const onDeadAndOpen = await task('Shared with an open vein', { veinIds: [deadVein, openVein] })
+      const unlinked = await task('No vein')
+      const onConflictNull = await task('On unsettled vein (null vs dead-end)', { veinIds: [conflictingVeinNull] })
+      const onConflictBoth = await task('On unsettled vein (completed vs dead-end)', { veinIds: [conflictingVeinBoth] })
+      const onConflictGoal = await task('On unsettled goal', { veinIds: [veinInConflictingGoal] })
+
+      // Settle deadVein and endedGoal cleanly.
+      await command(left, 'vein.update', { veinId: deadVein, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: left.veinContext(deadVein).revisions.outcome } })
+      await command(left, 'goal.update', { goalId: endedGoal, updates: { outcome: 'completed' }, expectedRevisions: { outcome: left.goalContext(endedGoal).revisions.outcome } })
+
+      // Create concurrent outcome conflicts on two veins and one goal.
+      const right = await create(left)
+      const revVeinNull = left.veinContext(conflictingVeinNull).revisions.outcome
+      await command(left, 'vein.update', { veinId: conflictingVeinNull, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: revVeinNull } })
+      await command(right, 'vein.update', { veinId: conflictingVeinNull, updates: { outcome: null }, expectedRevisions: { outcome: revVeinNull } })
+      const revVeinBoth = left.veinContext(conflictingVeinBoth).revisions.outcome
+      await command(left, 'vein.update', { veinId: conflictingVeinBoth, updates: { outcome: 'completed' }, expectedRevisions: { outcome: revVeinBoth } })
+      await command(right, 'vein.update', { veinId: conflictingVeinBoth, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: revVeinBoth } })
+      const revGoal = left.goalContext(conflictingGoal).revisions.outcome
+      await command(left, 'goal.update', { goalId: conflictingGoal, updates: { outcome: 'completed' }, expectedRevisions: { outcome: revGoal } })
+      await command(right, 'goal.update', { goalId: conflictingGoal, updates: { outcome: null }, expectedRevisions: { outcome: revGoal } })
+      left.handle.merge(right.handle)
+
+      const kept = [onDeadAndOpen, unlinked, onConflictNull, onConflictBoth, onConflictGoal]
+      const skipped = [onDeadVein, onEndedGoal, onDeadAndEndedGoal]
+      const allOpen = work(left, { kind: 'open', limit: 'all' }).tasks.map(row => row.id)
+      assert.deepEqual([...allOpen].sort(), [...kept].sort())
+      assert.deepEqual(work(left, { kind: 'open', goal: endedGoal, limit: 'all' }).tasks, [])
+      assert.deepEqual(work(left, { kind: 'open', vein: deadVein, limit: 'all' }).tasks.map(row => row.id), [onDeadAndOpen])
+      assert.deepEqual(work(left, { kind: 'open', goal: openGoal, limit: 'all' }).tasks.map(row => row.id).sort(),
+        [onDeadAndOpen, onConflictNull, onConflictBoth].sort())
+      assert.deepEqual(work(left, { kind: 'open', goal: conflictingGoal, limit: 'all' }).tasks.map(row => row.id), [onConflictGoal])
+
+      // Exported eligibility rule matches readWork directly, both bare and scoped.
+      const { view } = left.readable()
+      for (const id of kept) assert.equal(isOpenWork(view, id), true, `expected eligible: ${id}`)
+      for (const id of skipped) assert.equal(isOpenWork(view, id), false, `expected ineligible: ${id}`)
+      assert.equal(isOpenWork(view, onDeadAndOpen, { goal: openGoal }), true)
+      assert.equal(isOpenWork(view, unlinked, { goal: openGoal }), false)
+      assert.equal(isOpenWork(view, onDeadVein, { goal: openGoal }), false)
+      assert.equal(isOpenWork(view, onEndedGoal, { goal: endedGoal }), false)
+      assert.equal(isOpenWork(view, `task-${'0'.repeat(24)}`), false)
     })
   })
 })

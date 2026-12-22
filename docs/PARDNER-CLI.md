@@ -316,6 +316,9 @@ open tasks with no assignee in compact rows (`id`, `title`, `veinIds`, `state`) 
 an agent can find unclaimed work knowing only a goal ID (or vein ID, or neither for
 the whole board). A task whose `assignee` is in conflict — including a concurrent
 assignment and clear — or unreadable is excluded until resolved with `resolve`. A
+task whose veins are all ended (or belong to ended goals) is skipped; a task with
+no vein or at least one open vein in an open goal is kept, and a vein or goal with
+conflicting outcomes counts as open because nobody has settled it. A
 vein with conflicting `goalId` values matches each of its goals. A page holds 100
 matches; `--limit N` sets 1 to 1000. While `page.complete` is false, pass
 `page.cursor` to `--cursor` with the same filters to read the next page. Every

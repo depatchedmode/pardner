@@ -287,8 +287,11 @@ it('lists open unassigned work compactly by goal or vein with paging and shrinks
     assert.equal((await fail(['open-work', '--goal', goalId, '--cursor', page1.page.cursor], null)).code, 'BOARD_CHANGED')
     assert.equal((await fail(['open-work', '--goal', `goal-${'0'.repeat(24)}`], null)).code, 'NOT_FOUND')
     assert.equal((await fail(['open-work', '--vein', `vein-${'0'.repeat(24)}`], null)).code, 'NOT_FOUND')
-    assert.equal((await fail(['open-work', '--assignee', 'builder'], null)).code, 'INVALID_ARGUMENT')
-    assert.equal((await fail(['open-work', '--state', 'open'], null)).code, 'INVALID_ARGUMENT')
+    for (const bad of [['--assignee', 'builder'], ['--state', 'open'], ['--outcome', 'none'], ['--reason', 'nope'], ['--title', 'nope']]) {
+      const refused = await fail(['open-work', ...bad], null)
+      assert.equal(refused.code, 'INVALID_ARGUMENT', bad.join(' '))
+      assert.match(refused.message, /Unsupported option for open-work/)
+    }
     assert.equal((await fail(['open-work', '--all', '--limit', '10'], null)).code, 'INVALID_ARGUMENT')
   })
 })
