@@ -66,7 +66,7 @@ const groups = [
   },
   {
     name: 'cli', scripts: ['test:cli'],
-    files: names('bin/pardner.js lib/cli.js lib/cli-errors.js lib/cli-trace.js lib/agent-trace.js lib/github-remote.js lib/local-connection.js support/cli-resources.js'),
+    files: names('bin/pardner.js lib/cli.js lib/cli-options.js lib/cli-errors.js lib/cli-trace.js lib/agent-trace.js lib/github-remote.js lib/local-connection.js support/cli-resources.js'),
   },
   {
     name: 'loopback', scripts: ['test:runtime'], files: ['lib/loopback.js'],

@@ -714,9 +714,12 @@ test('pardner up --http-port reaches this client when the saved port answers wit
     assert.match(status.message, /not this Pardner client/)
     const blocked = await pardnerFailure(['up', '--data', directory, '--output-file', join(directory, 'blocked.txt')])
     assert.equal(blocked.code, 'PORT_IN_USE')
-    // A command that does not start a client still reports the clash when --http-port is present.
-    const identity = await pardnerFailure(['client', 'identity', '--data', directory, '--http-port', '9', '--name', 'Ada', '--email', 'ada@example.test'])
-    assert.equal(identity.code, 'PORT_IN_USE')
+    // Only commands that start a client can choose another port.
+    const identity = ['client', 'identity', '--data', directory, '--name', 'Ada', '--email', 'ada@example.test']
+    const unsupported = await pardnerFailure([...identity, '--http-port', '9'])
+    assert.equal(unsupported.code, 'INVALID_ARGUMENT')
+    assert.match(unsupported.message, /--http-port/)
+    assert.equal((await pardnerFailure(identity)).code, 'PORT_IN_USE')
     assert.ok(requests.every(([method, url]) => method === 'HEAD' && url === '/pardner/client/v1/session'))
     await assert.rejects(stat(join(directory, 'client.log')), { code: 'ENOENT' })
     await assert.rejects(stat(join(directory, 'blocked.txt')), { code: 'ENOENT' })

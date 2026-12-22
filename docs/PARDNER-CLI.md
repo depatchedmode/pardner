@@ -4,6 +4,11 @@ The default service and executable now use the schema 8 workspace. Human and
 agent Actors author through the same local HTTP operations. See the
 [implementation evidence](PARDNER-EVIDENCE.md) for tested candidates and limitations.
 
+The CLI rejects unsupported options by name with `INVALID_ARGUMENT` before
+sending a change. For example, `--message` belongs to commands such as
+`todo add` and `handoff`. To add a comment, use `pardner comment TASK TEXT`.
+Use `--` to pass Git options through `pardner commit`.
+
 ## Open the local UI
 
 People open Pardner with `pardner` (or `pardner up`). It uses the
@@ -422,13 +427,43 @@ vein has an outcome in every current alternative, `vein show` and `veins`
 report `readyForVerdict`. A person then records the vein's own outcome.
 
 ```sh
-pardner vein update VEIN --outcome completed --revisions '{"outcome":["OBSERVED_REVISION"]}' --actor alice
-pardner goal update GOAL --outcome completed --revisions '{"outcome":["OBSERVED_REVISION"]}' --actor alice
+pardner update TASK --outcome completed --reason 'Measured p95 at 140 ms' --revisions '{"outcome":["OBSERVED_REVISION"]}' --actor builder
+pardner vein update VEIN --outcome completed --reason 'The cache met the latency target' --revisions '{"outcome":["OBSERVED_REVISION"]}' --actor alice
+pardner goal update GOAL --outcome completed --reason 'Both regions met the target' --revisions '{"outcome":["OBSERVED_REVISION"]}' --actor alice
 ```
 
 Tasks, veins and goals share `completed`, `dead-end` and `abandoned`. Use
 `--outcome none` to reopen a record. Veins and goals derive `open` or `ended`,
 which their list commands accept with `--state`.
+
+### Explain a verdict
+
+**Update every machine in the project before using `--reason`.** Older
+versions such as `94dd69ae` read the outcome and keep the reason in the
+Activity payload, but they don't recognize the reason on the outcome
+revision. They flag even an accurate entry with `flags.mismatch: true` and
+`review: true` and may show the same outcome on both sides of the warning.
+Check the entry on an updated machine before drawing conclusions.
+
+On a task, vein or goal, `update --outcome` and `resolve --field outcome --value`
+accept an optional `--reason TEXT` when giving a verdict. Use the same revision
+checks as for an outcome alone. A blank reason, a reason on another field, or
+a reason when reopening is refused. To correct a reason, write the outcome
+again with its current revision and the corrected text.
+
+`show`, `vein show` and `goal show` include `outcomeReason` on the record when
+present. Each entry in `conflicts.outcome` carries its own `value`, `actorId`
+and optional `reason`. Resolve with all the observed revisions and supply the
+reason you want to keep, for example:
+
+```sh
+pardner vein resolve VEIN --field outcome --value completed --reason 'Verified on both replicas' --revisions '["REVISION_A","REVISION_B"]' --actor alice
+```
+
+Reopening or writing a verdict without a reason clears the current reason.
+Earlier verdicts remain in `history` with the reason on the outcome change.
+The local operation API takes `reason` alongside `updates` or alongside
+`field` and `value` in the payload. Reuse the same reason for a retry.
 
 ## Pick up a mention
 

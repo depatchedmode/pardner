@@ -115,3 +115,25 @@ test('the exempt fields are few, each said with why', () => {
   assert.ok(EXEMPT.length <= 10)
   for (const line of EXEMPT) assert.match(line, /:/)
 })
+
+test('Activity compares the verdict reason to its register and reads the reason actually written', () => {
+  const { before, request, origin } = everyRequest().find(step => step.request.type === 'task.update')
+  const withoutReason = realWrites(before, request, origin)
+  request.payload.reason = 'No improvement'
+  const { event, writes } = realWrites(before, request, origin)
+  const read = (operation = { event, writes }) => {
+    const { doc, hash } = written(before, operation.event, operation.writes)
+    return entryOf(doc, hash)
+  }
+  assert.ok(!read().flags.mismatch)
+  const outcome = writes.find(write => write.map === 'threadFields').value
+  outcome.reason = 'Different'
+  const altered = read()
+  assert.equal(altered.flags.mismatch, true)
+  assert.equal(altered.shows.changes[0].reason, 'Different')
+  assert.match(altered.changes[0].mismatch[0].text, /verdict reason .*“No improvement”, but the change wrote “Different”/)
+  delete outcome.reason
+  assert.match(read().changes[0].mismatch[0].text, /verdict reason .*“No improvement”, but the change wrote no reason/)
+  withoutReason.writes.find(write => write.map === 'threadFields').value.reason = 'Unexpected'
+  assert.match(read(withoutReason).changes[0].mismatch[0].text, /verdict reason .*no reason, but the change wrote “Unexpected”/)
+})

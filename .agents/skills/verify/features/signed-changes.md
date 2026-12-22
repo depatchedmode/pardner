@@ -146,3 +146,7 @@ gate.
   replacements and write differences, refuses an entry whose writes differ even when
   every replica agrees, and refuses a missing machine ID, an altered entry or
   anything listed for review.
+
+When the outcome matches but the verdict reason differs, the Activity warning
+names the claimed and written reasons. The verdict test in
+`test/operation-writes.test.js` also checks missing and unexpected reasons.

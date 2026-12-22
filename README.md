@@ -343,7 +343,7 @@ and `reviewer`. In a client project, replace `--actor NAME` with
 | Link an existing GitHub issue | `pardner issue link TASK owner/repo#77 --actor alice` |
 | Start a vein toward a new or existing goal | `pardner vein create --title TEXT --goal 'GOAL_ID or new goal title' --actor alice` |
 | Add a task to a vein | `pardner vein add VEIN TASK --actor builder` |
-| Record a vein's verdict | `pardner vein update VEIN --outcome completed --revisions JSON --actor alice` |
+| Record a vein's [verdict and reason](docs/PARDNER-CLI.md#explain-a-verdict) | `pardner vein update VEIN --outcome completed --reason 'Met the target' --revisions JSON --actor alice` |
 | Goals and their veins | `pardner goals --json`, `pardner goal show GOAL --json` |
 
 A few rules keep concurrent work safe:
