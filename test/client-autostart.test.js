@@ -197,3 +197,27 @@ test('setup leaves first up free to save flags and subsequent up warns about dif
   assert.equal((await connection()).settings.worktree, home)
   assert.equal(calls.filter(c => c === 'bootstrap').length, 2)
 })
+
+test('a slow login item gets 60 seconds and stays loaded, but an exit or changed PID fails early', async t => {
+  const { system, manage, up, item } = await fixture(t)
+  let now = 0, loaded = false, mode = 'slow'
+  system.now = () => now
+  system.pause = async ms => { now += ms }
+  system.control = async command => {
+    if (command === 'bootstrap') { loaded = true; return }
+    if (command === 'bootout') { loaded = false; return }
+    assert.equal(command, 'print')
+    if (!loaded) throw Object.assign(new Error('not loaded'), { code: 113 })
+    if (mode === 'exit' && now > 1000) return { stdout: 'last exit code = 0\n' }
+    return { stdout: 'pid = ' + (mode === 'restart' && now > 1000 ? 444 : 333) }
+  }
+  await assert.rejects(manage('on'), { code: 'CLIENT_STARTING', message: /still starting.*pardner up again/ })
+  assert.equal(now, 60000)
+  assert.ok(loaded)
+  await stat(item.path)
+  for (mode of ['exit', 'restart']) {
+    now = 0
+    await assert.rejects(up(), { code: 'CLIENT_START_FAILED', message: /exited or restarted/ })
+    assert.ok(now < 15000)
+  }
+})

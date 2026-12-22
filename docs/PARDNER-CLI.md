@@ -49,6 +49,10 @@ pardner client autostart off
 - `off` removes the item. A running client continues as an ordinary
   background service. A stopped client stays stopped.
 
+Pardner waits up to 60 seconds for a login item with a stable PID to answer.
+If it still reports `CLIENT_STARTING`, the process is left running. Try
+`pardner up` again. If the job exits or restarts before answering, check its log.
+
 The login item logs to `~/Library/Logs/app.pardner.client.log` for the default
 directory. Other directories get their own log. See [the hub guide](PARDNER-HUB-SERVICE.md#macos-launchd)
 for limitations and Linux service instructions.
