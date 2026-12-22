@@ -331,6 +331,7 @@ and `reviewer`. In a client project, replace `--actor NAME` with
 | Task | Command |
 | --- | --- |
 | Open work | `pardner tasks --assignee builder --state open --json` |
+| Unassigned open work | `pardner open-work --goal GOAL --json` |
 | Complete context | `pardner show TASK --actor builder --json` |
 | Attributed progress | `pardner comment TASK 'Progress and evidence' --actor builder` |
 | Request review | `pardner todo add TASK --to reviewer --message TEXT --actor builder` |
@@ -394,6 +395,7 @@ contract.
 
   ```sh
   pardner tasks --assignee "$PARDNER_ACTOR" --json
+  pardner open-work --goal GOAL_ID --json
   pardner show TASK_ID --actor "$PARDNER_ACTOR" --json
   pardner mentions claim-next --actor "$PARDNER_ACTOR" --request-id ID
   ```

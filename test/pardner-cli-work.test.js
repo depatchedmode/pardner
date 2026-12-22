@@ -223,3 +223,89 @@ it('reads issue links without the operation index when it cannot be used, says s
     assert.equal(snapshots, 2)
   })
 })
+
+it('lists open unassigned work compactly by goal or vein with paging and shrinks 100+ task responses', { timeout: 120000 }, async () => {
+  await withService(async ({ run, fail, board, create }) => {
+    const { result: { veinId: veinA, goalId } } = await run(['vein', 'create', '--title', 'Crew work', '--goal', 'Make Pardner useful to a crew'])
+    const { result: { veinId: veinB } } = await run(['vein', 'create', '--title', 'Follow-up work', '--goal', goalId])
+    const { result: { veinId: otherVein } } = await run(['vein', 'create', '--title', 'Other work', '--goal', 'Unrelated goal'])
+    const description = 'Detailed task background, acceptance criteria, and reproduction notes for realistic payload sizing. '.repeat(8)
+
+    const goalTaskIds = []
+    for (let index = 0; index < 105; index++) {
+      const vein = index < 60 ? veinA : veinB
+      const { result: { taskId } } = await run(['task', 'create', '--title', `Open item ${index}`, '--description', description, '--vein', vein])
+      goalTaskIds.push(taskId)
+    }
+    // Add assigned, ended, and other-goal tasks that must not appear in the goal's open unassigned list.
+    await create('Assigned in goal', 'builder', ['--vein', veinA])
+    const endedId = (await run(['task', 'create', '--title', 'Ended in goal', '--vein', veinA])).result.taskId
+    const endedRevs = (await run(['show', endedId])).revisions
+    await run(['update', endedId, '--outcome', 'completed', '--revisions', JSON.stringify({ outcome: endedRevs.outcome })])
+    const otherId = (await run(['task', 'create', '--title', 'Open in other goal', '--vein', otherVein])).result.taskId
+
+    // An agent knowing only the goal ID (no --actor, no vein ID) can read pages of open unassigned work.
+    const page1 = await run(['open-work', '--goal', goalId], null)
+    assert.equal(page1.tasks.length, 100)
+    assert.equal(page1.page.limit, 100)
+    assert.equal(page1.page.complete, false)
+    assert.equal(page1.page.index, 'none')
+    assert.ok(page1.page.cursor)
+    const page2 = await run(['open-work', '--goal', goalId, '--cursor', page1.page.cursor], null)
+    assert.equal(page2.tasks.length, 5)
+    assert.equal(page2.page.complete, true)
+    assert.equal(page2.page.cursor, null)
+    assert.equal(page2.boardVersion, page1.boardVersion)
+
+    const allGoal = await run(['open-work', '--goal', goalId, '--all'], null)
+    assert.deepEqual(allGoal.tasks, [...page1.tasks, ...page2.tasks])
+    assert.deepEqual(allGoal.tasks.map(row => row.id).sort(), [...goalTaskIds].sort())
+    assert.ok(allGoal.tasks.every(row => Object.keys(row).sort().join(',') === 'id,state,title,veinIds' && row.state === 'open'))
+
+    // Narrow to one vein, or read the whole board.
+    const veinPages = await pagesOf(run, ['open-work', '--vein', veinB], 20, null)
+    assert.equal(veinPages.length, 3)
+    assert.equal(veinPages.flatMap(page => page.tasks).length, 45)
+    const wholeBoard = await run(['open-work', '--all'], null)
+    assert.equal(wholeBoard.tasks.length, 106)
+    assert.ok(wholeBoard.tasks.some(row => row.id === otherId))
+
+    // Existing `tasks --state open` keeps full task objects; compare serialized JSON sizes before vs after.
+    const fullOpen = await run(['tasks', '--state', 'open'], null)
+    const doc = await board()
+    assert.equal(fullOpen.tasks.length, Object.values(doc.tasks).filter(task => task.state === 'open').length)
+    assert.ok(fullOpen.tasks.some(task => task.description === description && task.revisions))
+    const beforeBytes = Buffer.byteLength(JSON.stringify(fullOpen), 'utf8')
+    const afterAllBytes = Buffer.byteLength(JSON.stringify(allGoal), 'utf8')
+    const afterPageBytes = Buffer.byteLength(JSON.stringify(page1), 'utf8')
+    assert.ok(beforeBytes > 100_000, `expected full tasks response > 100 KB, got ${beforeBytes}`)
+    assert.ok(afterAllBytes < beforeBytes / 5, `expected compact response (${afterAllBytes}) to be < 20% of full (${beforeBytes})`)
+    assert.ok(afterPageBytes < beforeBytes / 5, `expected compact page (${afterPageBytes}) to be < 20% of full (${beforeBytes})`)
+
+    // Board change invalidates cursor; bad arguments and unknown references fail cleanly.
+    await run(['task', 'create', '--title', 'Arrived later', '--vein', veinA])
+    assert.equal((await fail(['open-work', '--goal', goalId, '--cursor', page1.page.cursor], null)).code, 'BOARD_CHANGED')
+    assert.equal((await fail(['open-work', '--goal', `goal-${'0'.repeat(24)}`], null)).code, 'NOT_FOUND')
+    assert.equal((await fail(['open-work', '--vein', `vein-${'0'.repeat(24)}`], null)).code, 'NOT_FOUND')
+    for (const bad of [['--assignee', 'builder'], ['--state', 'open'], ['--outcome', 'none'], ['--reason', 'nope'], ['--title', 'nope']]) {
+      const refused = await fail(['open-work', ...bad], null)
+      assert.equal(refused.code, 'INVALID_ARGUMENT', bad.join(' '))
+      assert.match(refused.message, /Unsupported option for open-work/)
+    }
+    assert.equal((await fail(['open-work', '--all', '--limit', '10'], null)).code, 'INVALID_ARGUMENT')
+  })
+})
+
+it('reads open-work without building a board snapshot', { timeout: 60000 }, async () => {
+  await withWorkspaceServer(async ({ directory, server, operation }) => {
+    const { result: { veinId, goalId } } = await operation('vein.create', { title: 'Scoped', goal: { title: 'Goal' } })
+    const { result: { taskId } } = await operation('task.create', { title: 'Compact task', veinIds: [veinId] })
+    let snapshots = 0
+    const snapshot = server.store.workspace.snapshot
+    server.store.workspace.snapshot = (...args) => { snapshots++; return snapshot.apply(server.store.workspace, args) }
+    const output = await cli(join(directory, 'no-connection'), ['open-work', '--goal', goalId, '--server', `http://127.0.0.1:${server.httpPort}`, '--token', 'test-token'])
+    assert.equal(output.code, 0, output.stdout + output.stderr)
+    assert.deepEqual(output.result.tasks, [{ id: taskId, title: 'Compact task', veinIds: [veinId], state: 'open' }])
+    assert.equal(snapshots, 0, 'open-work builds no board snapshot')
+  })
+})
