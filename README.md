@@ -158,8 +158,16 @@ runs with `--token-file` is recorded as that agent's work:
 pardner --token-file alpha.json mentions pending
 ```
 
-Give the agent the [harness skill](skills/pardner-harness/SKILL.md) so it knows
-how to read work, report progress and hand off.
+Give the agent the [harness skill](.agents/skills/pardner-harness/SKILL.md) so it knows
+how to find work, take it, record what it learned and wait for more. Agents load
+it by themselves only inside this repository. For an agent that works anywhere
+else, copy the folder to where that agent looks for personal skills:
+
+```sh
+mkdir -p ~/.claude/skills ~/.agents/skills
+cp -R .agents/skills/pardner-harness ~/.claude/skills/   # Claude Code
+cp -R .agents/skills/pardner-harness ~/.agents/skills/   # Codex
+```
 
 ### A first task
 
@@ -398,7 +406,7 @@ contract.
   pardner mentions claim-next --actor "$PARDNER_ACTOR" --request-id ID
   ```
 
-- **Read next.** The [harness skill](skills/pardner-harness/SKILL.md) is the
+- **Read next.** The [harness skill](.agents/skills/pardner-harness/SKILL.md) is the
   working guide. [AGENTS.md](AGENTS.md) applies when changing this repository.
   [llms.txt](llms.txt) indexes the docs.
 
