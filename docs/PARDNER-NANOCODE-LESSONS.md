@@ -58,7 +58,7 @@ Pardner should still receive one accountable result from the authorized Actor.
 ### The Board feature worth borrowing first
 
 Nanocode can refuse a finish when a worker has outstanding steering messages.
-Pardner already has [revision-specific reads](../skills/pardner-harness/SKILL.md).
+Pardner already has [revision-specific reads](../.agents/skills/pardner-harness/references/harness.md).
 Use those to make a late request visible at handoff. For example, show “Review
 based on revision 4. Maya added a test request after that.” Let the reviewer
 address it, defer it with a reason, or request a decision. Reading a comment
