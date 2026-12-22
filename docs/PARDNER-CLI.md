@@ -511,13 +511,19 @@ is saved on this machine. It makes no model requests. Choose at most one scope.
 
 - By default, wait for mentions of the selected Actor. Use `--actor` (Actor ID or,
   in standalone mode, handle), `PARDNER_ACTOR`, or an agent grant from `--token-file`.
-- With `--task TASK`, wait for new comments on that task, including handoff comments.
+- With `--task TASK`, wait only for new comments on that task, including handoff comments.
 - With `--goal GOAL` or `--vein VEIN`, wait for tasks that become eligible for
-  `open-work` in that scope. An Actor credential still identifies the caller.
+  `open-work` in that scope. If an Actor is selected, the same wait also returns
+  their mentions anywhere in the project. Without an Actor, it returns only work.
 
-Use an updated local service and CLI for the new scopes. An older service may
-ignore the scope and wait for mentions instead. Read the queue first and keep
-its version so a task arriving before you start the wait is still reported.
+An idle agent can use one goal or vein wait for both work and questions. A
+single save can deliver both `open-work` and `mention` events. Handle the whole
+batch before resuming from its `boardVersion`. Use `show` on `mention.taskId`
+to read a question, even if the task belongs to another goal.
+
+Use an updated local service and CLI. Older services may ignore the scope
+or watch only for work. Read the queue first and keep its version so a task
+or mention arriving before you start the wait is still reported.
 
 ```sh
 queue=$(pardner --token-file builder.json open-work --goal "$goal" --all)
@@ -526,7 +532,7 @@ version=$(printf '%s' "$queue" | jq -er '.boardVersion')
 pardner --token-file builder.json wait --goal "$goal" --after "$version" --timeout 600
 ```
 
-Use `--vein "$vein"` on both commands to watch one vein. Each new match gives
+Use `--vein "$vein"` on both commands to watch one vein. Each new task match gives
 one `{ "type": "open-work", "task": ... }` event with the same compact task as
 the list. A task may be created, unassigned, linked, moved into scope or
 reopened. Reopening its vein or goal can make it eligible too. A competing

@@ -168,3 +168,36 @@ it('waits for newly available work in a goal or vein across a read gap, restart 
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+it('wakes an idle Actor for a question anywhere, without widening task or Actor-less waits', { timeout: 20000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-idle-'))
+  const service = await startCliService(directory)
+  const run = async (...args) => {
+    const output = await cli(directory, args, { env: { PARDNER_ACTOR: 'alice' } })
+    assert.equal(output.code, 0, output.stdout + output.stderr)
+    return output.result
+  }
+  try {
+    await run('actors', 'register', 'alice', '--handle', 'alice', '--kind', 'human')
+    await run('actors', 'register', 'builder', '--handle', 'builder', '--kind', 'agent')
+    const { result: { goalId, veinId } } = await run('vein', 'create', '--title', 'Watched', '--goal', 'Our goal')
+    const { result: { taskId } } = await run('task', 'create', '--title', 'Watched task', '--vein', veinId)
+    const { result: { taskId: outside } } = await run('task', 'create', '--title', 'Elsewhere')
+    const { boardVersion } = await run('open-work', '--goal', goalId)
+    const question = await run('comment', outside, '@builder can you review this?')
+    const args = ['--after', boardVersion, '--timeout', '1', '--actor', 'builder']
+    const direct = await run('wait', ...args)
+    assert.deepEqual(direct.events.map(event => event.mention.commentId), [question.result.commentId])
+    assert.deepEqual(await run('wait', '--goal', goalId, ...args), direct)
+    assert.deepEqual(await run('wait', '--vein', veinId, ...args), direct)
+    for (const filter of [['--goal', goalId], ['--vein', veinId, '--actor', 'alice'], ['--task', taskId, '--actor', 'builder']]) {
+      const result = await cli(directory, ['wait', ...filter, '--after', boardVersion, '--timeout', '0.05'])
+      assert.equal(result.code, 2, result.stdout + result.stderr)
+      assert.deepEqual(result.result.events, [])
+      assert.equal(result.result.boardVersion, direct.boardVersion)
+    }
+  } finally {
+    await service.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})

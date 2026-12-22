@@ -61,7 +61,11 @@ Open work waits start from the `boardVersion` of `open-work` with the same
 `--goal` or `--vein`. Check the read gap, replay, restart, claim and timeout
 in `test/pardner-cli-wait.test.js`, and the agent proxy in `test/client-cli.test.js`.
 `test/work-read.test.js` covers reopening a task, vein or goal, linking, moving,
-offline merges and resolving concurrent assignments. `test/lifecycle-conformance.test.js`
+offline merges and resolving concurrent assignments. Its idle agent check merges
+new work and an unrelated mention in one save. Both must appear before the
+cursor advances. Check that a mention alone wakes either scope for the selected
+Actor, and that an unscoped Actor wait, a scope without an Actor and a task
+comment wait each retain their own filters. `test/lifecycle-conformance.test.js`
 checks the local save barrier, an in-memory version and cancellation.
 When changing the scan, measure a 500-task goal after a comment, a task edit
 and a parent change. Check catch-up from an older version separately.

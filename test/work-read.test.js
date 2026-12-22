@@ -551,3 +551,41 @@ it('uses the assignee conflicts at each board version for open work waits after 
     } finally { close() }
   })
 })
+
+it('wakes an idle agent with both open work and project-wide mentions from one saved merge', { timeout: 30000 }, async () => {
+  await withWorkspaces(async (left, create) => {
+    const { result: { goalId, veinId } } = await command(left, 'vein.create', { title: 'Watched', goal: { title: 'Goal' } })
+    const { result: { taskId } } = await command(left, 'task.create', { title: 'Unrelated question' })
+    const right = await create(left)
+    const { watch, close } = watchWork(left)
+    try {
+      const before = work(left, { kind: 'open', goal: goalId }).boardVersion
+      const live = watch({ goalId, actorId: 'builder' })
+      const { result: { taskId: added } } = await command(right, 'task.create', { title: 'Available', veinIds: [veinId] })
+      const { result: question } = await command(right, 'comment.add', { taskId, text: '@builder please review' })
+      await command(right, 'comment.add', { taskId, text: '@reviewer another question' })
+      left.handle.merge(right.handle)
+      await left.repo.flush([left.handle.documentId])
+
+      const mentions = await watch({ actorId: 'builder' }, before)
+      const tasks = await watch({ veinId }, before)
+      assert.deepEqual(mentions.events.map(event => event.mention.id), question.mentionIds)
+      assert.deepEqual(tasks.events.map(event => event.task.id), [added])
+      for (const result of [await live, await watch({ veinId, actorId: 'builder' }, before)]) {
+        assert.equal(result.reason, 'matched')
+        assert.equal(result.boardVersion, tasks.boardVersion)
+        assert.equal(result.events.length, 2)
+        assert.deepEqual(new Set(result.events), new Set([...tasks.events, ...mentions.events]))
+      }
+      // A replacement of an already observed mention under its stable key must not wake us again.
+      const [id] = question.mentionIds
+      const copy = plain(left.handle.doc().mentions[id])
+      left.handle.change(doc => { doc.mentions[id] = copy })
+      await left.repo.flush([left.handle.documentId])
+      const resumed = await watch({ goalId, actorId: 'builder' }, tasks.boardVersion, 20)
+      assert.equal(resumed.reason, 'timeout')
+      assert.deepEqual(resumed.events, [])
+      assert.notEqual(resumed.boardVersion, tasks.boardVersion)
+    } finally { close() }
+  })
+})
