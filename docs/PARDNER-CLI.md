@@ -502,13 +502,41 @@ a public correction even after the original comment is deleted. A pickup
 does not mark anything read, reserve work, acknowledge delivery or complete
 a to-do. Automated delivery still uses the hub’s leases.
 
-## Wait for a mention or a task comment
+<a id="wait-for-a-mention-or-a-task-comment"></a>
 
-`pardner wait` holds a connection to the local service until a matching record
-is saved on this machine. It makes no model requests. Without `--task`, it waits
-for mentions of the selected Actor. Use `--actor` (Actor ID or, in standalone
-mode, handle), `PARDNER_ACTOR`, or an agent grant from `--token-file`. With
-`--task TASK`, it waits for new comments on that task, including handoff comments.
+## Wait for mentions, task comments or open work
+
+`pardner wait` holds a connection to the local service until a matching change
+is saved on this machine. It makes no model requests. Choose at most one scope.
+
+- By default, wait for mentions of the selected Actor. Use `--actor` (Actor ID or,
+  in standalone mode, handle), `PARDNER_ACTOR`, or an agent grant from `--token-file`.
+- With `--task TASK`, wait for new comments on that task, including handoff comments.
+- With `--goal GOAL` or `--vein VEIN`, wait for tasks that become eligible for
+  `open-work` in that scope. An Actor credential still identifies the caller.
+
+Use an updated local service and CLI for the new scopes. An older service may
+ignore the scope and wait for mentions instead. Read the queue first and keep
+its version so a task arriving before you start the wait is still reported.
+
+```sh
+queue=$(pardner --token-file builder.json open-work --goal "$goal" --all)
+version=$(printf '%s' "$queue" | jq -er '.boardVersion')
+# Handle the tasks in the queue, then wait for newly available work.
+pardner --token-file builder.json wait --goal "$goal" --after "$version" --timeout 600
+```
+
+Use `--vein "$vein"` on both commands to watch one vein. Each new match gives
+one `{ "type": "open-work", "task": ... }` event with the same compact task as
+the list. A task may be created, unassigned, linked, moved into scope or
+reopened. Reopening its vein or goal can make it eligible too. A competing
+assignment keeps the task out until the conflict is resolved.
+
+Each scan compares the eligible task IDs at the last scan (initially `--after`)
+with the latest locally saved version. It skips tasks already available at both
+versions and tasks already claimed or ended when scanned. Changes that come and
+go between scans can therefore be absent. A wake neither assigns nor reserves
+work. Use `show` to check the current revisions before claiming a task.
 
 Save the **board version** before looking at the board. Pass it to `--after` at
 the end of the turn to catch matching records that arrived while you worked.
@@ -522,7 +550,7 @@ pardner --token-file builder.json wait --after "$version" --timeout 600
 pardner --token-file builder.json wait --task "$task" --after "$version"
 ```
 
-Board reads return `boardVersion`, including `status`, `show`, `comments`, `tasks`,
+Board reads return `boardVersion`, including `status`, `show`, `comments`, `tasks`, `open-work`,
 `branches`, `actors list`, `goals`, `todos`, `goal show`, `veins`, `vein show`, `activity`,
 `timeline`, `diff`, `trace task`, and `mentions pending`. The value is an opaque
 string that encodes the project ID and its Automerge heads. `status` reads the

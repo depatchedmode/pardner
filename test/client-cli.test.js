@@ -221,6 +221,7 @@ test('an agent Actor runs coordination commands through the client proxy with --
     // The agent's tasks, open work, and to-dos come from the scoped read through the proxy.
     const { result: { veinId: workVeinId, goalId: workGoalId } } = await api(`/projects/${project.id}/api/automerge/operations`,
       { type: 'vein.create', operationId: 'work-vein', payload: { title: 'Work vein', goal: { title: 'Work goal' } } })
+    const beforeOpen = await pardner(['open-work', '--goal', workGoalId, '--token-file', grantFile])
     const { result: { taskId: openTaskId } } = await api(`/projects/${project.id}/api/automerge/operations`,
       { type: 'task.create', operationId: 'open-task', payload: { title: 'Unassigned goal task', veinIds: [workVeinId] } })
     await pardner(['task', 'create', '--title', 'Assigned to the agent', '--assignee', handle, '--token-file', grantFile])
@@ -230,6 +231,9 @@ test('an agent Actor runs coordination commands through the client proxy with --
     const openWork = await pardner(['open-work', '--goal', workGoalId, '--token-file', grantFile], { PARDNER_ACTOR: undefined })
     assert.deepEqual(openWork.tasks, [{ id: openTaskId, title: 'Unassigned goal task', veinIds: [workVeinId], state: 'open' }])
     assert.equal(openWork.page.complete, true)
+    const wake = await pardner(['wait', '--goal', workGoalId, '--after', beforeOpen.boardVersion, '--timeout', '2', '--token-file', grantFile])
+    assert.deepEqual(wake.events, [{ type: 'open-work', task: openWork.tasks[0] }])
+    assert.equal(wake.boardVersion, openWork.boardVersion)
     const tasks = await pardner(['tasks', '--assignee', handle, '--token-file', grantFile])
     assert.deepEqual(tasks.tasks.map(task => task.title), ['Assigned to the agent'])
     assert.deepEqual(tasks.tasks, boardTasks(doc, { assignee: grant.actorId }))

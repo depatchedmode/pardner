@@ -50,6 +50,13 @@ with no vein or any open vein is kept, and conflicting vein/goal outcomes count 
 open). `BOARD_CHANGED` means the board changed between pages; read again
 from the first page.
 
+After reading the queue, pass its `boardVersion` to
+`pardner wait --goal GOAL_ID --after VERSION --timeout 600`, or use the same
+`--vein VEIN_ID` on both calls. Each `open-work` event carries a compact `task`
+that became available. Check `show` before assigning it. Handle the entire batch
+before resuming from the returned `boardVersion`. A timeout exits 2 with a
+resumable version and no events.
+
 Before editing a shared working tree, agree on file scope. Assignment and delivery
 claims do not lock files or reserve exclusive execution. Preserve others' dirty
 changes; use separate worktrees for overlapping implementation tasks.
