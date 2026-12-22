@@ -405,3 +405,31 @@ for (const engine of [chromium, webkit]) for (const kind of ['comment', 'handoff
     if (edited) assert.equal(stored.some(content => content.includes(sent) && !content.includes(expected)), false, 'the refused wording was never stored')
   })
 })
+
+for (const engine of [chromium, webkit]) it(`keeps a refused verdict reason available to copy and resubmit in ${engine.name()}`,
+  { timeout: 90000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, operate, open, task }) => {
+      const { result: { taskId } } = await operate('task.create', { title: 'Draft verdict' })
+      await open()
+      await page.locator('.task-card', { hasText: 'Draft verdict' }).click()
+      const panel = page.getByRole('dialog', { name: 'Task details' })
+      await showTaskActions(panel)
+      await panel.getByRole('button', { name: 'Add reason' }).click()
+      const reason = panel.getByRole('textbox', { name: 'Verdict reason', exact: true })
+      assert.ok(await reason.evaluate(field => field === document.activeElement))
+      await reason.fill('Tested on both machines.')
+      await panel.getByLabel('Outcome', { exact: true }).selectOption('completed')
+      await page.route('**/automerge/operations', route => route.fulfill({ status: 409, contentType: 'application/json',
+        body: JSON.stringify({ code: 'OPERATION_INTEGRITY_CONFLICT', error: 'This retry key has multiple acknowledged requests' }) }))
+      const save = panel.getByRole('button', { name: 'Save outcome' })
+      await save.click()
+      const alert = panel.getByRole('alert')
+      assert.equal(await alert.getByLabel('Verdict reason you sent').inputValue(), 'Tested on both machines.')
+      await page.unroute('**/automerge/operations')
+      await alert.getByRole('button', { name: 'Discard saved request' }).click()
+      assert.equal(await reason.inputValue(), 'Tested on both machines.')
+      await save.click()
+      await panel.getByRole('button', { name: 'Edit reason' }).waitFor()
+      assert.equal((await task(taskId)).task.outcomeReason, 'Tested on both machines.')
+    })
+  })

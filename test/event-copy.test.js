@@ -64,6 +64,14 @@ describe('task copy', () => {
     assert.equal(sentence(d), 'Alice Moreno created Fix login')
     assert.equal(d.detail, 'Dead end · P3 · Unassigned')
   })
+  it('shows the reason the outcome revision wrote, including on resolution', () => {
+    const changes = [{ ...ch('outcome', null, 'completed'), reason: 'Verified.' }]
+    const payload = { field: 'outcome', reason: 'Unverified claim.' }
+    assert.equal(describe1(ev('task.update', { changes, payload })).detail, 'Reason: Verified.')
+    assert.equal(describe1(ev('goal.resolve', { changes, payload })).detail, 'Kept Completed · Reason: Verified.')
+    assert.equal(describe1(ev('vein.update', { changes: [ch('outcome', null, 'completed')], payload })).detail, null)
+  })
+
   it('task.update single-field variants', () => {
     assert.equal(say(ev('task.update', { changes: [ch('outcome', null, 'abandoned')] })), 'Alice Moreno marked Fix login Abandoned')
     assert.equal(say(ev('task.update', { changes: [ch('assignee', null, 'builder')] })), 'Alice Moreno assigned Fix login to Builder')

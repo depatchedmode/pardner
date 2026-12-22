@@ -140,7 +140,7 @@ it('resolves a real two-replica task outcome conflict through the browser', { ti
     const writes = []
     await partition(async () => {
       for (const [person, outcome] of [[alice, 'dead-end'], [bob, 'abandoned']]) {
-        const receipt = await person.operate('task.update', { taskId, updates: { outcome }, expectedRevisions: { outcome: base.revisions.outcome } })
+        const receipt = await person.operate('task.update', { taskId, updates: { outcome }, reason: `Evidence for ${outcome}`, expectedRevisions: { outcome: base.revisions.outcome } })
         assert.equal(receipt.savedLocally, true)
         writes.push(receipt.operationId)
       }
@@ -160,6 +160,9 @@ it('resolves a real two-replica task outcome conflict through the browser', { ti
     assert.ok(await section.getByText('Bob', { exact: false }).count() >= 1, 'Bob is named')
     assert.equal(await section.getByRole('button', { name: 'Keep this outcome' }).count(), 2)
 
+    for (const outcome of ['dead-end', 'abandoned']) {
+      assert.equal(await section.getByText(`Evidence for ${outcome}`, { exact: true }).count(), 1)
+    }
     await section.locator('div', { has: page.getByText('Abandoned', { exact: true }) })
       .getByRole('button', { name: 'Keep this outcome' }).click()
 
@@ -174,6 +177,7 @@ it('resolves a real two-replica task outcome conflict through the browser', { ti
     for (const person of [alice, bob]) {
       const current = await person.task(taskId)
       assert.equal(current.task.outcome, 'abandoned')
+      assert.equal(current.task.outcomeReason, 'Evidence for abandoned')
       assert.equal(current.conflicts.outcome, undefined)
       for (const operationId of operationIds) {
         assert.equal(current.history.filter(event => event.operationId === operationId).length, 1)
