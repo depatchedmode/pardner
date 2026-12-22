@@ -71,15 +71,15 @@ async function seed({ alice, replicas, settled, eventually }, goals = ['Ship the
 }
 
 // Two actors write `field` from the same base on different replicas while the hub is down.
-async function disagree(harness, collection, id, field, [[aliceValue], [bobValue]], kind) {
+async function disagree(harness, collection, id, field, [aliceEdit, bobEdit], kind) {
   const { alice, bob, partition, replicas } = harness
   const base = (await alice.doc())[collection][id].revisions[field]
-  const update = (person, value) => person.operate(`${kind}.update`, {
-    [`${kind}Id`]: id, updates: { [field]: value }, expectedRevisions: { [field]: base },
+  const update = (person, [value, reason]) => person.operate(`${kind}.update`, {
+    ...(reason ? { reason } : {}), [`${kind}Id`]: id, updates: { [field]: value }, expectedRevisions: { [field]: base },
   })
   await partition(async () => {
-    await update(alice, aliceValue)
-    await update(bob, bobValue)
+    await update(alice, aliceEdit)
+    await update(bob, bobEdit)
   }, async () => {
     for (const replica of replicas) if (!isDisputed(await replica.doc(), collection, id, field)) return false
     return true
@@ -100,7 +100,7 @@ describe('goal and vein conflicts in the Goals view', () => {
     await withConflicts(async harness => {
       const { page } = harness
       const { veinId, goalIds } = await seed(harness)
-      await disagree(harness, 'veins', veinId, 'outcome', [['completed'], ['dead-end']], 'vein')
+      await disagree(harness, 'veins', veinId, 'outcome', [['completed', 'It shipped.'], ['dead-end', 'Cache misses.']], 'vein')
       await page.getByRole('tab', { name: 'Goals', exact: true }).click()
       const row = page.locator(`li[data-vein-id="${veinId}"]`)
       const pill = row.locator('.record-status')
@@ -116,10 +116,13 @@ describe('goal and vein conflicts in the Goals view', () => {
       assert.equal(await details.getByText('Outcome: both edits are kept until you choose one.').count(), 1)
       assert.ok(await details.getByText('Alice', { exact: false }).count() >= 1)
       assert.ok(await details.getByText('Bob', { exact: false }).count() >= 1)
+      assert.equal(await details.getByText('It shipped.').count(), 1)
+      assert.equal(await details.getByText('Cache misses.').count(), 1)
       await capture(page, 'vein-open')
       assert.equal(await details.getByRole('button').count(), 2)
       await details.getByRole('button', { name: 'Keep Dead end for vein Edge caching' }).click()
-      await converged(harness, current => current.veins[veinId].outcome === 'dead-end' && !current.veins[veinId].conflicts.outcome)
+      await converged(harness, current => current.veins[veinId].outcome === 'dead-end' &&
+        current.veins[veinId].outcomeReason === 'Cache misses.' && !current.veins[veinId].conflicts.outcome)
       await page.getByLabel('Outcome of vein Edge caching').waitFor()
       assert.equal(await page.getByLabel('Outcome of vein Edge caching').inputValue(), 'dead-end')
       assert.equal(await row.locator('details.record-conflict').count(), 0)
@@ -149,6 +152,26 @@ describe('goal and vein conflicts in the Goals view', () => {
       await converged(harness, current => current.goals[goalId].outcome === 'abandoned' && !current.goals[goalId].conflicts.outcome)
       await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Outcome of goal Ship the pilot')
       assert.equal(await page.getByLabel('Outcome of goal Ship the pilot').inputValue(), 'abandoned')
+    })
+  })
+
+  it('keeps different verdict reasons selectable for the same goal outcome', { timeout: 90000 }, async () => {
+    await withConflicts(async harness => {
+      const { page } = harness
+      const { goalIds: [goalId] } = await seed(harness)
+      await disagree(harness, 'goals', goalId, 'outcome', [['completed', 'Shipped.'], ['completed', 'Verified.']], 'goal')
+      await page.getByRole('tab', { name: 'Goals', exact: true }).click()
+      const article = page.locator(`.goal[data-goal-id="${goalId}"]`)
+      await article.locator('details.record-conflict summary').click()
+      const choices = article.locator('.record-choice')
+      assert.equal(await choices.count(), 2)
+      assert.match(await choices.filter({ hasText: 'Shipped.' }).innerText(), /Alice/)
+      const verified = choices.filter({ hasText: 'Verified.' })
+      assert.match(await verified.innerText(), /Bob/)
+      await capture(page, 'goal-reasons')
+      await verified.getByRole('button', { name: /Keep Completed/ }).click()
+      await converged(harness, current => current.goals[goalId].outcomeReason === 'Verified.' && !current.goals[goalId].conflicts.outcome)
+      await article.locator(':scope > .outcome-reason').getByText('Verified.').waitFor()
     })
   })
 

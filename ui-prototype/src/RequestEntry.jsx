@@ -92,7 +92,7 @@ export default function RequestEntry({ entry: item, actorName, disabled, heads, 
               <p>Both edits are kept until someone chooses one in the task.</p>
               <ul>
                 {conflictGroups(choices).map(group => <li key={group.operationIds[0]}>
-                  <bdi>{valueText(field, group.value)}</bdi>, set by <bdi>{group.actorIds.map(actorName).join(' and ')}</bdi>
+                  <bdi>{valueText(field, group.value)}</bdi>{field === 'outcome' && group.reason && <> — <bdi>{group.reason}</bdi></>}, set by <bdi>{group.actorIds.map(actorName).join(' and ')}</bdi>
                 </li>)}
               </ul>
             </div>)}
