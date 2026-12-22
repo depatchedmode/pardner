@@ -76,6 +76,14 @@ test('CLI performs real identity/create/agent save and writes private launch/inv
     assert.equal((await run(['agent-grant', '--project', project.id, '--name', 'Alice’s Codex', '--output-file', grantFile])).value.actorId, grant.actorId)
     const misnamed = await refused(['agent-grant', '--project', project.id, '--name', 'Overnight Codex', '--output-file', grantFile])
     assert.equal(misnamed.code, 'AGENT_NAME_CONFLICT')
+    // Passing both --harness and --name enrolls a missing agent in one command and is idempotent on re-run.
+    const claudeGrantFile = join(directory, 'claude-grant.json')
+    const enrolled = (await run(['agent-grant', '--project', project.id, '--harness', 'anthropic-claude-code', '--name', 'Lead', '--output-file', claudeGrantFile])).value
+    assert.notEqual(enrolled.actorId, grant.actorId)
+    assert.equal((await run(['agent-grant', '--project', project.id, '--harness', 'anthropic-claude-code', '--name', 'Lead', '--output-file', claudeGrantFile])).value.actorId, enrolled.actorId)
+    assert.equal((await refused(['agent-grant', '--project', project.id, '--harness', 'anthropic-claude-code', '--name', 'Wrong', '--output-file', claudeGrantFile])).code, 'AGENT_NAME_CONFLICT')
+    const byClaude = await pardner(['task', 'create', '--title', 'Created via one-command grant', '--token-file', claudeGrantFile])
+    assert.equal(byClaude.actorId, enrolled.actorId)
     assert.match(misnamed.message, /^Alice already has a Codex agent in this project named “Alice’s Codex”\./)
     assert.deepEqual(misnamed.details, { actorId: grant.actorId, name: 'Alice’s Codex' })
     const output = join(directory, 'invite.txt')
