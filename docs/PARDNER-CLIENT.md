@@ -47,9 +47,9 @@ supervisor can still run the service in the foreground:
 node bin/pardner.js client serve --harness openai-codex --name Alpha --managed-by T3
 ```
 
-On macOS, `npm run setup` offers to start the default client at login. If you
-want the custom first start above, decline and enable it afterwards with
-`pardner client autostart on`. Add the same `--data DIR` to manage a different
+On macOS, `npm run setup` offers to start the default client at login. A fresh
+install leaves the first start to `up` or the next login. You can also enable
+it later with `pardner client autostart on`. Add the same `--data DIR` to manage a different
 directory. Each gets its own user LaunchAgent. It keeps the saved port, public
 URL, device name and setup agent. An explicit `--worktree` for Git identity
 suggestions carries over when the running version records that path.

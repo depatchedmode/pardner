@@ -176,9 +176,9 @@ stay up, turn off sleep while it is on power (System Settings → Energy, or
 `sudo pmset -c sleep 0`). A closed laptop lid still sleeps.
 
 **Start at login.** In a Mac terminal, `npm run setup` asks whether to start
-the default client at login and keep it running. Enter means yes. If the hub
-needs a particular port or public URL, decline on first install and start it
-with those settings before turning on autostart. For example, as the hub user:
+the default client at login and keep it running. Enter means yes. A fresh install leaves the first start to `up` or the next login.
+For a separate hub directory, decline the default item and enable one for
+that directory. For example, as the hub user:
 
 ```sh
 pardner up --data /Users/pardner/pardner-hub --http-port 47100 --public-url https://hub.example.com

@@ -64,7 +64,13 @@ async function offerAutostart({ directory, stdin, stdout, platform, enable }) {
   return 0
 }
 
-function enableAutostart(directory) {
+async function enableAutostart(directory) {
+  // Dependencies are available only after npm ci.
+  const { installForFirstStart } = await import('../lib/client-autostart.js')
+  if (await installForFirstStart()) {
+    process.stdout.write('Login item installed. Run pardner up to start your client with your setup options.\n')
+    return 0
+  }
   const result = spawnSync(process.execPath, [join(directory, 'bin', 'pardner.js'), 'client', 'autostart', 'on'], { stdio: 'inherit' })
   if (result.error) process.stderr.write(result.error.message + '\n')
   return result.status ?? 1

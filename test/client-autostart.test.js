@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { runCommand } from '../lib/cli.js'
 import { runClientCommand } from '../lib/client-cli.js'
-import { loginItem } from '../lib/client-autostart.js'
+import { installForFirstStart, loginItem } from '../lib/client-autostart.js'
 
 // Only the supervisor is fake. Run the actual command from the plist against a disposable client.
 async function fixture(t) {
@@ -94,7 +94,7 @@ test('login item keeps the same client settings, pauses on stop, resumes on up a
   await manage('on')
   const current = await connection()
   assert.equal(current.url, first.url)
-  assert.equal(current.worktree, home)
+  assert.equal(current.settings.worktree, home)
   assert.notEqual(current.pid, first.pid)
   const xml = await readFile(item.path, 'utf8')
   assert.match(xml, /data &amp; &lt;test&gt;/)
@@ -120,7 +120,7 @@ test('login item keeps the same client settings, pauses on stop, resumes on up a
   await manage('off')
   const ordinary = await connection()
   assert.equal(ordinary.url, first.url)
-  assert.equal(ordinary.worktree, home)
+  assert.equal(ordinary.settings.worktree, home)
   const off = await manage('status')
   assert.ok(!off.installed && !off.loaded && !off.running && off.clientRunning)
   await manage('off')
@@ -170,4 +170,30 @@ test('autostart refuses a foreign data directory before installing anything', as
   await assert.rejects(manage('on'), { code: 'INCOMPATIBLE_SCHEMA' })
   await assert.rejects(readFile(item.path), { code: 'ENOENT' })
   assert.deepEqual(calls, ['print'])
+})
+
+test('setup leaves first up free to save flags and subsequent up warns about differences', { timeout: 60000 }, async t => {
+  const { home, data, system, calls, manage, up, run, connection } = await fixture(t)
+  assert.equal(await installForFirstStart(data, system), true)
+  assert.ok(!calls.includes('bootstrap'))
+  await assert.rejects(stat(data), { code: 'ENOENT' })
+  const before = await manage('status')
+  assert.ok(before.installed && !before.loaded && !before.running)
+  const options = { name: 'Alpha', harness: 'cursor', model: 'a', 'managed-by': 'T3', worktree: home,
+    'device-name': 'Mac', 'public-url': 'https://hub.example.test/', 'http-port': '0' }
+  const first = await up(options)
+  assert.equal(first.warnings, undefined)
+  assert.equal((await manage('status')).pid, (await connection()).pid)
+  assert.equal(await installForFirstStart(data, system), false)
+  assert.equal((await up(options)).warnings, undefined)
+  const changed = await up({ name: 'Beta', harness: 'openai-codex', 'http-port': '12' })
+  assert.equal(changed.warnings.length, 3)
+  for (const name of ['name', 'harness', 'http-port']) assert.ok(changed.warnings.some(w => w.message.includes('--' + name)))
+  assert.equal((await run('status')).setupAgent.name, 'Alpha')
+  await run('stop')
+  const restarted = await up({ 'public-url': 'https://new.example.test', name: 'Alpha' })
+  assert.equal(restarted.warnings, undefined)
+  assert.equal((await connection()).settings['public-url'], 'https://new.example.test')
+  assert.equal((await connection()).settings.worktree, home)
+  assert.equal(calls.filter(c => c === 'bootstrap').length, 2)
 })

@@ -42,8 +42,10 @@ pardner client autostart off
   login session and running with a PID. It names the checkout, Node and log.
   `clientRunning` reports whether the client answers, even outside launchd.
 - `stop` unloads the item until `up` or your next login. `up` uses the saved
-  settings. To change the port or public URL, stop, run `autostart off`,
-  run `up` with the new flags, then run `autostart on` again.
+  settings. With startup flags and the item unloaded, `up` starts once to
+  save the settings, then hands over to the item. Stop before changing the
+  port or public URL. Device and agent options apply at first creation.
+  `up` warns about flags that differ from the running client's settings.
 - `off` removes the item. A running client continues as an ordinary
   background service. A stopped client stays stopped.
 
