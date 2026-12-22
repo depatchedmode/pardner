@@ -5,13 +5,13 @@ members sync only through it. If the hub sleeps, loses its network or stops,
 members keep working locally, but their changes reach no one else. This guide
 covers three things:
 
-- running the hub as a service that restarts after a crash and starts at boot;
+- running the hub as a service that restarts and starts at login or boot;
 - reaching it from other networks through an HTTPS gateway;
 - moving it to another machine without asking members to join again.
 
 The Linux service, the nginx gateway and both moves were rehearsed with the
-build at `ebbd7731` on 2026-12-18. The macOS service was checked for syntax
-only. [#441](https://github.com/depatchedmode/pardner/issues/441) has the
+build at `ebbd7731` on 2026-12-18. That rehearsal checked only the syntax of
+the original macOS system daemon. [#441](https://github.com/depatchedmode/pardner/issues/441) has the
 results.
 
 ## What a member needs from the hub
@@ -87,8 +87,8 @@ examples below use these paths. Change them to suit your machine.
 
 Give the hub its own account and fix the port with `--http-port`, so the gateway
 always knows where to forward. Pardner saves the port and `--public-url` in the
-data directory. Keep them in the service definition anyway, so it says what the
-hub serves.
+data directory. The examples for system services also include them in the service
+definition. The macOS login item reuses the saved settings.
 
 Run CLI commands as the hub's account, against the same data directory. They
 talk to the running service; they do not start a second one. On Linux:
@@ -175,8 +175,36 @@ A laptop that sleeps stops serving, whatever runs it. On a Mac that should
 stay up, turn off sleep while it is on power (System Settings → Energy, or
 `sudo pmset -c sleep 0`). A closed laptop lid still sleeps.
 
-Save this as `/Library/LaunchDaemons/app.pardner.hub.plist`. A launch daemon
-starts at boot, before anyone logs in, and runs as `UserName`:
+**Start at login.** In a Mac terminal, `npm run setup` asks whether to start
+the default client at login and keep it running. Enter means yes. A fresh install leaves the first start to `up` or the next login.
+For a separate hub directory, decline the default item and enable one for
+that directory. For example, as the hub user:
+
+```sh
+pardner up --data /Users/pardner/pardner-hub --http-port 47100 --public-url https://hub.example.com
+pardner client autostart on --data /Users/pardner/pardner-hub
+pardner client autostart status --data /Users/pardner/pardner-hub
+```
+
+This installs a LaunchAgent in `~/Library/LaunchAgents`. It needs no sudo.
+The default label is `app.pardner.client`. Other data directories have a
+suffix. Check `status` for the exact log in `~/Library/Logs` (mode 0600).
+The old `client.log` in the data directory stops growing during supervision.
+Run `on` again after changing the checkout or Node. `up` warns if they differ.
+
+The item uses `KeepAlive` set to true. Pardner handles SIGTERM and can exit
+successfully. Limiting restarts to `SuccessfulExit` false would leave it down
+after that signal. `pardner client stop` unloads the item until `pardner up`
+or the next login. `pardner client autostart off` removes it, keeping a
+running service up. Use the same `--data` for every command.
+
+A login item runs only during that user's session. After reboot the hub stays
+down until that user logs in. It cannot serve while the Mac sleeps.
+
+**Start at boot.** If you need service before login, use a system daemon
+instead. Never run both for one data directory. Stop and disable the login
+item first. Save this as `/Library/LaunchDaemons/app.pardner.hub.plist`. The
+daemon starts at boot and runs as `UserName`.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -210,10 +238,7 @@ starts at boot, before anyone logs in, and runs as `UserName`:
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <dict>
-    <key>SuccessfulExit</key>
-    <false/>
-  </dict>
+  <true/>
   <key>ThrottleInterval</key>
   <integer>10</integer>
   <key>ExitTimeOut</key>
@@ -227,21 +252,18 @@ starts at boot, before anyone logs in, and runs as `UserName`:
 ```
 
 ```sh
+sudo -u pardner mkdir -p /Users/pardner/Library/Logs
+sudo -u pardner touch /Users/pardner/Library/Logs/pardner-hub.log
+sudo -u pardner chmod 600 /Users/pardner/Library/Logs/pardner-hub.log
 sudo plutil -lint /Library/LaunchDaemons/app.pardner.hub.plist
 sudo launchctl bootstrap system /Library/LaunchDaemons/app.pardner.hub.plist
 sudo launchctl print system/app.pardner.hub
 ```
 
-`Umask` 63 is octal 077. `KeepAlive` with `SuccessfulExit` false restarts the
-hub when it exits with an error or a signal, and leaves it stopped after a clean
-stop. To stop it and keep it stopped, run
-`sudo launchctl bootout system/app.pardner.hub`. The log directory must exist
-and belong to `pardner`.
-
-**Not yet run on macOS.** `plutil -lint` passes for this file on macOS 27.2.1,
-and that is all. Restart after a crash, start at boot, the stop signal and the
-log location were not observed. Check them once on your own Mac before you rely
-on them.
+`Umask` 63 is octal 077. The daemon restarts the client even after a clean
+exit, including `pardner client stop`. To keep this system daemon stopped, run
+`sudo launchctl bootout system/app.pardner.hub`. Check restart, boot, shutdown
+and log permissions on your own Mac before relying on this recipe.
 
 ## Reach it from other networks
 
@@ -453,7 +475,9 @@ it was not tested.
    sudo systemctl disable --now pardner-hub
    ```
 
-   On macOS, use `sudo launchctl bootout system/app.pardner.hub` and move the
+   For a Mac login item, run `pardner client stop` and then `pardner client
+   autostart off`, both with the hub's `--data` directory. For a Mac system
+   daemon, use `sudo launchctl bootout system/app.pardner.hub` and move the
    plist out of `/Library/LaunchDaemons`. The gateway can stay up. Current
    members drop the session's HTTP connections when they cannot verify a
    save reply, including a gateway's 502 page or an unsigned JSON error.

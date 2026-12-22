@@ -2,6 +2,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -36,7 +37,49 @@ export function launchNpm(args) {
   return { command: 'npm', args }
 }
 
-export function runSetup({
+async function offerAutostart({ directory, stdin, stdout, platform, enable }) {
+  if (platform !== 'darwin') {
+    stdout.write('For a Linux service, see the systemd section of docs/PARDNER-HUB-SERVICE.md.\n')
+    return 0
+  }
+  const later = 'To enable start at login later, run pardner client autostart on.\n'
+  if (!stdin.isTTY || !stdout.isTTY) {
+    stdout.write(later)
+    return 0
+  }
+  stdout.write('Start Pardner at login and keep it running? [Y/n] ')
+  const lines = createInterface({ input: stdin, output: stdout })
+  try {
+    for await (const line of lines) {
+      const answer = line.trim().toLowerCase()
+      if (['', 'y', 'yes'].includes(answer)) {
+        lines.close()
+        return enable(directory)
+      }
+      if (['n', 'no'].includes(answer)) break
+      stdout.write('Please enter yes or no. [Y/n] ')
+    }
+  } finally { lines.close() }
+  stdout.write(later)
+  return 0
+}
+
+async function enableAutostart(directory) {
+  // Dependencies are available only after npm ci.
+  const { installForFirstStart } = await import('../lib/client-autostart.js')
+  if (await installForFirstStart()) {
+    process.stdout.write('Login item installed. Run pardner up to start your client with your setup options.\n')
+    return 0
+  }
+  const result = spawnSync(process.execPath, [join(directory, 'bin', 'pardner.js'), 'client', 'autostart', 'on'], { stdio: 'inherit' })
+  if (result.error) process.stderr.write(result.error.message + '\n')
+  return result.status ?? 1
+}
+
+export async function runSetup({
+  platform = process.platform,
+  stdin = process.stdin,
+  enable = enableAutostart,
   directory = root,
   nodeVersion = process.versions.node,
   run = runNpm,
@@ -53,7 +96,7 @@ export function runSetup({
     if (status !== 0) return status || 1
   }
   stdout.write(setupComplete(required))
-  return 0
+  return offerAutostart({ directory, stdin, stdout, platform, enable })
 }
 
 function runNpm(args, directory) {
@@ -67,5 +110,5 @@ function runNpm(args, directory) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = runSetup()
+  process.exitCode = await runSetup()
 }

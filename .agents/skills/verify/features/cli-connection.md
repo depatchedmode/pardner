@@ -61,3 +61,16 @@ Expected:
   `INCOMPATIBLE_SCHEMA`, and no file is added to it.
 - A failure not in that table (for example `connection.json` that is a
   directory) keeps its own code and text.
+
+## macOS login item
+
+Run `node --test test/client-autostart.test.js` (also in `test:cli`) and
+`node --test test/setup.test.js`. Use only temporary homes and a fake
+launchctl. The tests start real scratch clients from the generated arguments,
+check that a running client keeps its settings across both handoffs, and
+check that stop unloads until up, a changed checkout is visible, and a failed
+bootstrap restores ordinary service. Setup needs a terminal and an answer
+before it can enable the item. An empty line accepts, while EOF declines.
+
+These tests cannot establish login, signal restart or logout behavior under
+real launchd. Check those separately on a Mac with a disposable data directory.

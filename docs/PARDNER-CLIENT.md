@@ -25,19 +25,20 @@ node bin/pardner.js up --harness openai-codex --name Alpha --managed-by T3
 ```
 
 `pardner up` (or a bare `pardner`) reuses the client service already running for
-its data directory. If none answers, it starts a detached `client serve` with the
-same setup flags, waits up to 15 s, and logs to `client.log` (mode 0600) in that
-directory. The directory is the per-user `~/.pardner/client` unless you pass
-`--data DIR`; every client command accepts the same `--data`. Other client
-commands do not start a client. A directory with no `client-connection.json`
-fails with `NO_CONNECTION` and names that directory; pass `--data` for the
+its data directory. When starting a client without a login item, it runs a
+detached `client serve` with the same setup flags, waits up to 15 s, and logs to
+`client.log` (mode 0600) in that directory. The default is `~/.pardner/client`.
+Every client command accepts `--data DIR` to select a different directory.
+
+Commands that need a running client check for `client-connection.json`. A missing file
+returns `NO_CONNECTION` and names that directory; pass `--data` for the
 directory `pardner up` already uses. Starting a client in a new directory creates
 a separate workspace. A saved client that does not answer is `CLIENT_NOT_RUNNING`
 and names the URL in `client-connection.json`; `pardner up --data` that same
 directory reopens it. A port that answers
 but is not this client — including one that answers without both Pardner
-version headers — reports `PORT_IN_USE`; nothing is stopped. `pardner up
---http-port PORT` starts this client on that port instead. Stop the
+version headers — reports `PORT_IN_USE`; nothing is stopped. Without a login
+item, `pardner up --http-port PORT` starts this client on that port instead. Stop the detached
 service with `pardner client stop`, which uses the operator-only shutdown route on
 the loopback surface and waits until the directory is released. An agent or
 supervisor can still run the service in the foreground:
@@ -45,6 +46,20 @@ supervisor can still run the service in the foreground:
 ```sh
 node bin/pardner.js client serve --harness openai-codex --name Alpha --managed-by T3
 ```
+
+On macOS, `npm run setup` offers to start the default client at login. A fresh
+install leaves the first start to `up` or the next login. You can also enable
+it later with `pardner client autostart on`. Add the same `--data DIR` to manage a different
+directory. Each gets its own user LaunchAgent. It keeps the saved port, public
+URL, device name and setup agent. An explicit `--worktree` for Git identity
+suggestions carries over when the running version records that path.
+
+`pardner client autostart status` shows the installed checkout and Node and
+the current log path. Under launchd, logs move from `client.log` to
+`~/Library/Logs/`. Run `on` again from a new checkout to switch. `up` warns
+if the paths differ. `client stop` unloads the item until the next login or
+`up`. `client autostart off` removes it and hands a running client back to
+the ordinary launcher. See [the command sequence](PARDNER-CLI.md#open-the-local-ui).
 
 `--harness` names the product the agent runs in, such as `openai-codex`,
 `anthropic-claude-code` or `cursor`. Any harness ID of lowercase letters, digits

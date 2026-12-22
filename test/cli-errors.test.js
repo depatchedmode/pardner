@@ -20,7 +20,7 @@ test('a damaged client database names the directory and a fresh start, and is le
     await writeFile(join(directory, 'client.sqlite'), damaged)
     await writeFile(join(directory, 'machine-key.pem'), 'key')
     for (const args of [['up', '--output-file', join(directory, 'launch.txt')], ['client', 'serve', '--http-port', '0']]) {
-      const { result } = await cli(directory, args)
+      const { result } = await cli(directory, args, { env: { HOME: directory } })
       assert.equal(result.error.code, 'STORAGE_DAMAGED', `${args[0]}: ${JSON.stringify(result.error)}`)
       assert.doesNotMatch(result.error.message, RAW)
       assert.ok(result.error.message.includes(directory), result.error.message)
@@ -36,7 +36,7 @@ test('--data naming a regular file says so for client and standalone commands', 
     const file = join(directory, 'plain.txt')
     await writeFile(file, 'x')
     for (const args of [['up', '--output-file', join(directory, 'launch.txt')], ['client', 'status'], ['status'], ['serve', '--http-port', '0', '--ws-port', '0']]) {
-      const { result } = await cli(file, args)
+      const { result } = await cli(file, args, { env: { HOME: directory } })
       assert.equal(result.error.code, 'NOT_A_DIRECTORY', `${args[0]}: ${JSON.stringify(result.error)}`)
       assert.doesNotMatch(result.error.message, RAW)
       assert.ok(result.error.message.includes(`The data directory ${file} is not a directory`), result.error.message)
@@ -63,7 +63,7 @@ test('pardner up and client serve refuse a directory with other files and add no
   await scratch(async directory => {
     await writeFile(join(directory, 'notes.md'), 'mine')
     for (const args of [['up', '--output-file', join(directory, 'launch.txt')], ['client', 'serve', '--http-port', '0']]) {
-      const { result } = await cli(directory, args)
+      const { result } = await cli(directory, args, { env: { HOME: directory } })
       assert.equal(result.error.code, 'INCOMPATIBLE_SCHEMA')
       assert.equal(result.error.message, 'Choose a fresh client directory; existing data is preserved')
       assert.deepEqual(await readdir(directory), ['notes.md'])

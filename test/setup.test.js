@@ -1,3 +1,4 @@
+import { PassThrough } from 'node:stream'
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -28,10 +29,10 @@ it('reads the exact Node pin shared with package.json', () => {
   assert.equal(pkg.scripts.setup, 'node scripts/setup.js')
 })
 
-it('stops before install when Node does not match and prints the nvm command', () => {
+it('stops before install when Node does not match and prints the nvm command', async () => {
   const stderr = capture()
   const calls = []
-  const status = runSetup({
+  const status = await runSetup({
     directory: root,
     nodeVersion: '22.23.5',
     run(args) { calls.push(args); return 0 },
@@ -45,10 +46,10 @@ it('stops before install when Node does not match and prints the nvm command', (
   assert.match(stderr.text(), /nvm install 24\.11\.1 && nvm use 24\.11\.1/)
 })
 
-it('installs both packages, builds the UI, and links pardner', () => {
+it('installs both packages, builds the UI, and links pardner', async () => {
   const stdout = capture()
   const calls = []
-  const status = runSetup({
+  const status = await runSetup({
     directory: root,
     nodeVersion: '24.11.1',
     run(args, directory) { calls.push({ args, directory }); return 0 },
@@ -69,9 +70,9 @@ it('installs both packages, builds the UI, and links pardner', () => {
   assert.match(text, /npm uninstall -g pardner/)
 })
 
-it('stops at the first failing step', () => {
+it('stops at the first failing step', async () => {
   const calls = []
-  const status = runSetup({
+  const status = await runSetup({
     directory: root,
     nodeVersion: '24.11.1',
     run(args) {
@@ -106,4 +107,39 @@ it('tells a checkout to run setup and removes the PATH substitution', () => {
   assert.doesNotMatch(readme, /node bin\/pardner\.js/)
   assert.match(rehearsal, /npm run setup/)
   assert.doesNotMatch(rehearsal, /node bin\/pardner\.js/)
+})
+
+async function setupPrompt(input, { ttyIn = true, ttyOut = true, platform = 'darwin', result = 0 } = {}) {
+  const stdin = new PassThrough(), stdout = new PassThrough()
+  stdin.isTTY = ttyIn
+  stdout.isTTY = ttyOut
+  stdin.end(input)
+  const calls = []
+  const status = await runSetup({ directory: root, nodeVersion: '24.11.1', platform, stdin, stdout,
+    run(args) { calls.push(args); return 0 }, enable(dir) { calls.push(dir); return result } })
+  assert.deepEqual(calls.slice(0, 4), setupCommands)
+  return { status, enabled: calls.slice(4), output: stdout.read().toString() }
+}
+
+it('asks on a Mac terminal after linking and accepts Enter or yes, reporting an enable failure', async () => {
+  for (const input of ['\n', 'Y\n', 'maybe\nyes\n']) {
+    const { status, enabled, output } = await setupPrompt(input)
+    assert.equal(status, 0)
+    assert.deepEqual(enabled, [root])
+    assert.match(output, /Start Pardner at login and keep it running\? \[Y\/n\]/)
+  }
+  assert.equal((await setupPrompt('yes\n', { result: 8 })).status, 8)
+})
+
+it('never enables on decline, EOF, redirected input/output or another platform', async () => {
+  for (const [input, opts] of [['no\n', {}], ['', {}], ['yes\n', { ttyIn: false }], ['\n', { ttyOut: false }]]) {
+    const { status, enabled, output } = await setupPrompt(input, opts)
+    assert.equal(status, 0)
+    assert.deepEqual(enabled, [])
+    assert.match(output, /pardner client autostart on/)
+    if (opts.ttyIn === false || opts.ttyOut === false) assert.doesNotMatch(output, /\[Y\/n\]/)
+  }
+  const { enabled, output } = await setupPrompt('yes\n', { platform: 'linux' })
+  assert.deepEqual(enabled, [])
+  assert.match(output, /systemd/)
 })

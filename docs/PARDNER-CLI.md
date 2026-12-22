@@ -13,19 +13,54 @@ Use `--` to pass Git options through `pardner commit`.
 
 People open Pardner with `pardner` (or `pardner up`). It uses the
 [local client](PARDNER-CLIENT.md) in the per-user directory `~/.pardner/client`
-(override with `--data`). If no client service answers there, it starts
+(override with `--data`). With a macOS login item, `up` uses that item.
+Otherwise, if no client service answers there, it starts
 `pardner client serve` in the background, logging to `client.log` (mode 0600) in
 that directory, waits up to 15 seconds for it, and then signs the browser in
 through a one-time link. `--output-file FILE` writes the private launch URL
-instead of launching a browser. Serve flags such as `--http-port` and `--harness`
-are passed to a service it starts. If the recorded port answers but is not
+instead of launching a browser. Without a login item, `up` passes serve flags
+such as `--http-port` and `--harness` to a service it starts. If the recorded port answers but is not
 this client — it rejects the operator token, or it answers without both Pardner
 version headers — `pardner up` reports `PORT_IN_USE` and stops nothing.
-`--http-port PORT` starts this client on that port instead. If a started
+Without a login item, `--http-port PORT` starts this client on that port instead. If a started
 service exits, it reports the service's error, such as `STORAGE_IN_USE`.
 
-`pardner client status` reports the running client. `pardner client stop` asks it
-to shut down with the local operator token (browser sessions cannot) and waits
+On macOS, use the same `--data DIR` throughout (omit it for the default client).
+
+```sh
+pardner client autostart on
+pardner client autostart status
+pardner client stop
+pardner up
+pardner client autostart off
+```
+
+- `on` installs a per-user login item, handing over the client if running.
+  Repeat it from another checkout or Node to switch. `up` warns about a
+  different checkout or Node and leaves the item pointing where it was.
+  If an ordinary client already serves this directory, `up` opens its board
+  and warns that the login item does not supervise it.
+- `status` reports whether the item is installed on disk, loaded in this
+  login session and running with a PID. It names the checkout, Node and log.
+  `clientRunning` reports whether the client answers, even outside launchd.
+- `stop` unloads the item until `up` or your next login. `up` uses the saved
+  settings. With startup flags and the item unloaded, `up` starts once to
+  save the settings, then hands over to the item. Stop before changing the
+  port or public URL. Device and agent options apply at first creation.
+  `up` warns about flags that differ from the running client's settings.
+- `off` removes the item. A running client continues as an ordinary
+  background service. A stopped client stays stopped.
+
+Pardner waits up to 60 seconds for a login item with a stable PID to answer.
+If it still reports `CLIENT_STARTING`, the process is left running. Try
+`pardner up` again. If the job exits or restarts before answering, check its log.
+
+The login item logs to `~/Library/Logs/app.pardner.client.log` for the default
+directory. Other directories get their own log. See [the hub guide](PARDNER-HUB-SERVICE.md#macos-launchd)
+for limitations and Linux service instructions.
+
+`pardner client status` reports the running client. Without a login item,
+`pardner client stop` asks it to shut down with the local operator token (browser sessions cannot) and waits
 until it releases its data directory. Each project runs in a separate local
 runtime. The standalone `pardner serve` instructions below are for agents and
 integrations.

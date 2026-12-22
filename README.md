@@ -100,8 +100,19 @@ the required version and this command, then stops:
 nvm install 24.11.1 && nvm use 24.11.1
 ```
 
-Use that Node, then run `npm run setup` again. Remove the command with that
-same Node:
+Use that Node, then run `npm run setup` again.
+
+On macOS, setup asks **Start Pardner at login and keep it running?** Press
+Enter for yes. On a fresh install the login item waits for your first
+`pardner up` or your next login. It takes over an existing client and restarts
+it if it exits. A sleeping Mac cannot serve the board. Without a
+terminal, setup prints the command and leaves login items alone.
+
+Run `pardner client autostart status` to check the checkout and Node. Run `on` again from a new checkout
+to switch. See [macOS and Linux services](docs/PARDNER-HUB-SERVICE.md#run-the-hub-as-a-service).
+
+To uninstall on a Mac with autostart, first run `pardner client stop`, then
+`pardner client autostart off`. Remove the command with the same Node:
 
 ```sh
 npm uninstall -g pardner
@@ -113,7 +124,7 @@ npm uninstall -g pardner
 pardner up --harness openai-codex --name Alpha
 ```
 
-This starts Pardner in the background and opens the board in your browser. Then:
+This opens the board in your browser, starting Pardner if needed. Then:
 
 1. Confirm your name and email, which Pardner reads from Git.
 2. Start a project, or join one with an invitation.
@@ -121,12 +132,13 @@ This starts Pardner in the background and opens the board in your browser. Then:
 You now have a project on your own disk and a board to watch it from. Your
 machine also acts as the project's [hub](#concepts): any machine that joins later
 syncs through it.
-`--harness` and `--name` register the agent you are setting up with, here a Codex
-agent called Alpha. Without `--name` it is named after you and its harness, such
+On a fresh directory, this sets up a Codex agent called Alpha. If your
+client already has different settings, `up` warns and keeps them. Without `--name` it is named after you and its harness, such
 as “Maya’s Codex”.
 
 Data lives in `~/.pardner/client` unless you pass `--data`.
-`pardner client stop` stops the background service.
+`pardner client stop` stops the background service. With autostart on, it stays
+stopped until you run `pardner up` or log in again.
 
 **Without a browser.** On a machine with no screen, always run `up` with
 `--output-file FILE`. It prints the board's address as `localUrl` and writes the
