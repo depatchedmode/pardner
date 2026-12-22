@@ -19,15 +19,18 @@ import { eventually, sameComputerRoute } from '../support/client-workspace.js'
 import { unsignedWrite } from '../support/unsigned-peer.js'
 import { boardTasks, boardTodos } from '../support/work-oracle.js'
 
+// up and stop must never inspect the developer's login items.
+const testHome = await mkdtemp(join(tmpdir(), 'pardner-cli-home-'))
+test.after(() => rm(testHome, { recursive: true, force: true }))
 const execute = promisify(execFile)
 const pardner = async (args, env = {}) => {
-  const { stdout, stderr } = await execute(process.execPath, ['bin/pardner.js', ...args], { cwd: process.cwd(), env: { ...process.env, ...env } })
+  const { stdout, stderr } = await execute(process.execPath, ['bin/pardner.js', ...args], { cwd: process.cwd(), env: { ...process.env, HOME: testHome, ...env } })
   // Node's node:sqlite ExperimentalWarning is not Pardner output.
   assert.ok(!stderr.includes('ExperimentalWarning'), stderr)
   const value = JSON.parse(stdout); assert.equal(value.success, true); return value
 }
 const pardnerFailure = async (args, env = {}) => {
-  const error = await execute(process.execPath, ['bin/pardner.js', ...args], { cwd: process.cwd(), env: { ...process.env, ...env } }).then(() => null, error => error)
+  const error = await execute(process.execPath, ['bin/pardner.js', ...args], { cwd: process.cwd(), env: { ...process.env, HOME: testHome, ...env } }).then(() => null, error => error)
   assert.ok(error, `Expected pardner ${args.join(' ')} to fail`)
   return JSON.parse(error.stdout).error
 }
@@ -45,11 +48,11 @@ test('CLI performs real identity/create/agent save and writes private launch/inv
   try {
     client = await startClient({ directory, port: 0, setupAgent: { model: 'reported-codex-model', managedBy: 'T3' } })
     const run = async args => {
-      const { stdout, stderr } = await execute(process.execPath, ['bin/pardner.js', 'client', ...args, '--data', directory], { cwd: process.cwd() })
+      const { stdout, stderr } = await execute(process.execPath, ['bin/pardner.js', 'client', ...args, '--data', directory], { cwd: process.cwd(), env: { ...process.env, HOME: testHome } })
       const value = JSON.parse(stdout); assert.equal(value.success, true); return { value, stdout, stderr }
     }
     const refused = async args => {
-      const error = await execute(process.execPath, ['bin/pardner.js', 'client', ...args, '--data', directory], { cwd: process.cwd() }).then(() => null, error => error)
+      const error = await execute(process.execPath, ['bin/pardner.js', 'client', ...args, '--data', directory], { cwd: process.cwd(), env: { ...process.env, HOME: testHome } }).then(() => null, error => error)
       assert.ok(error, `Expected client ${args.join(' ')} to fail`)
       return JSON.parse(error.stdout).error
     }

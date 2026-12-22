@@ -107,7 +107,7 @@ test('client directories from earlier versions, including the version before DID
     await rm(join(beforeDids[1], lock))
     for (const directory of beforeDids) {
       const before = await snapshot(directory)
-      const launch = spawnSync(process.execPath, ['bin/pardner.js', 'up', '--data', directory, '--output-file', join(directory, 'launch-url')], { encoding: 'utf8' })
+      const launch = spawnSync(process.execPath, ['bin/pardner.js', 'up', '--data', directory, '--output-file', join(directory, 'launch-url')], { encoding: 'utf8', env: { ...process.env, HOME: directory } })
       assert.equal(launch.status, 1, launch.stderr)
       assert.equal(JSON.parse(launch.stdout).error.code, 'INCOMPATIBLE_SCHEMA')
       const after = await snapshot(directory)
