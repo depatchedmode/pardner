@@ -1280,3 +1280,44 @@ test('agent-grant with harness and name enrolls a missing agent on a hub or repl
   assert.deepEqual([revokedMachine.response.status, revokedMachine.result.code], [403, 'REVOKED'])
   assert.equal(bob.client.project(project.id).people[offlineId], undefined)
 })
+
+test('an agents-only machine cannot enroll a missing agent via agent-grant, locally or on the hub, while credentials for its enrolled agent keep working', { timeout: 60000 }, async t => {
+  const { agentNameRecord } = await import('../lib/enrollment.js')
+  const alice = await fixture(t, 'Alice')
+  const box = await blankClient(t, 'pardner-agents-only-', { setupAgent: { harnessId: 'anthropic-claude-code', name: 'Runner Claude' } })
+  const runnerClient = box.client
+  const runnerApi = async (path, body, options = {}) => {
+    const response = await fetch(`${runnerClient.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${runnerClient.registry.read().operatorToken}`, ...(options.headers ?? {}) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    const result = await response.json()
+    if (!options.failure) assert.equal(response.status, 200, JSON.stringify(result))
+    return { response, result }
+  }
+  const { result: { project } } = await alice.api('/projects', { name: 'Agents only guard', operationId: 'create' })
+  const { result: invite } = await alice.api(`/projects/${project.id}/invites`, { purpose: 'agent', operationId: 'agent-invite' })
+  await joinApproved({ join: body => box.call('/join', body), approver: alice.call, invitation: invite.invitation, operationId: 'join-agents-only' })
+  const aliceId = alice.client.registry.read().identity.id
+  const enrolledId = actorId(aliceId, 'anthropic-claude-code')
+
+  // Fetching a credential for the agent already enrolled on the agents-only machine keeps working (with and without name).
+  const { result: existing } = await runnerApi(`/projects/${project.id}/agent-grant`, { harnessId: 'anthropic-claude-code' })
+  assert.equal(existing.actorId, enrolledId)
+  const { result: existingNamed } = await runnerApi(`/projects/${project.id}/agent-grant`, { harnessId: 'anthropic-claude-code', name: 'Runner Claude' })
+  assert.equal(existingNamed.actorId, enrolledId)
+
+  // Enrolling a missing agent via agent-grant is refused locally with FORBIDDEN before signing anything.
+  const extraId = actorId(aliceId, 'cursor')
+  const localRefusal = await runnerApi(`/projects/${project.id}/agent-grant`, { harnessId: 'cursor', name: 'Uninvited Cursor' }, { failure: true })
+  assert.deepEqual([localRefusal.response.status, localRefusal.result.code], [403, 'FORBIDDEN'])
+  assert.match(localRefusal.result.error, /Agent invitation/)
+  assert.equal(runnerClient.project(project.id).people[extraId], undefined)
+
+  // Even if the agents-only machine signs an agent.name record and calls the hub /agents route directly, the hub refuses it.
+  const runnerProject = runnerClient.project(project.id)
+  const forged = { harnessId: 'cursor', name: 'Uninvited Cursor', model: null, managedBy: null }
+  const record = agentNameRecord(runnerClient.registry.machineKey, project.id, aliceId, forged, 'Alice')
+  await assert.rejects(() => runnerClient.remote(runnerProject, '/agents', { record, agent: forged }, 15000),
+    error => error.code === 'FORBIDDEN' && /Agent invitation/.test(error.message))
+  assert.equal(alice.client.project(project.id).people[extraId], undefined)
+})
