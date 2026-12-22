@@ -1103,6 +1103,8 @@ async function measureNamePlaces(page, project, deviceInvitation) {
   await switcher.waitFor({ timeout: 30000 })
   // The status button is narrower while it is still checking; compare it once it shows the peer count.
   await page.locator('.client-header .board-status .peer-count').waitFor({ timeout: 30000 })
+  // Text is drawn in a fallback font until Monaspace arrives, and the two differ in width.
+  await page.evaluate(async () => { await document.fonts.load('14px "Monaspace Neon"') })
   places.header = await measureName(page, { name: '.client-header .switcher > span', owner: '.client-header .switcher',
     within: ['.client-header .switcher', '.client-header .client-identity', '.client-header'],
     controls: ['.client-header .board-status', '.client-header .avatar-stack', '.client-header .people-button'] })
