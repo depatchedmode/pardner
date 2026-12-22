@@ -9,7 +9,8 @@ export default function RecordConflicts({ kind, record, actors, goals, labels, l
   const keep = async (event, field, group) => {
     const button = event.currentTarget
     const receipt = await submit(`${kind}.resolve`, {
-      [`${kind}Id`]: record.id, field, value: group.value, expectedRevisions: record.revisions[field],
+      [`${kind}Id`]: record.id, field, value: group.value,
+      ...(field === 'outcome' && group.reason ? { reason: group.reason } : {}), expectedRevisions: record.revisions[field],
     })
     // Success moves focus to the record's outcome control; a failure returns it to this button.
     onDone(receipt ? { kind, record, field, value: group.value } : { element: button })
@@ -30,11 +31,15 @@ export default function RecordConflicts({ kind, record, actors, goals, labels, l
               return (
                 <div className="record-choice" key={group.operationIds[0]}>
                   <strong>{authors}</strong>
-                  <span className="record-choice-value" data-field={field}>{value}</span>
+                  <span className="record-choice-value" data-field={field}>
+                    <bdi>{value}</bdi>
+                    {field === 'outcome' && group.reason && <bdi className="choice-reason">{group.reason}</bdi>}
+                  </span>
                   {note && <span className="comment-changed" role="note">{note}</span>}
                   <button
                     type="button"
                     aria-label={`${visible} for ${kind} ${record.title}`}
+                    aria-description={field === 'outcome' ? group.reason : undefined}
                     disabled={disabled}
                     onClick={event => keep(event, field, group)}
                   >
