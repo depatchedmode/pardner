@@ -1197,3 +1197,86 @@ test('a runtime that fails to start is not re-forked on every request until the 
   const recovered = await api(`/projects/${project.id}/api/automerge/doc`)
   assert.equal(recovered.status, 200, JSON.stringify(recovered.result))
 })
+
+test('agent-grant with harness and name enrolls a missing agent on a hub or replica without an invitation, is idempotent, and fails cleanly offline or when revoked', { timeout: 60000 }, async t => {
+  const alice = await fixture(t, 'Alice'), bob = await fixture(t, 'Bob')
+  const { result: { project } } = await alice.api('/projects', { name: 'One-command agent', operationId: 'create' })
+  const { result: human } = await alice.api(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'human' })
+  await enroll(bob, alice, human.invitation)
+  const aliceId = alice.client.registry.read().identity.id
+  const bobId = bob.client.registry.read().identity.id
+
+  // 1. Hub enrolls a missing harness directly with --harness + --name (no invitation).
+  const { result: hubClaude } = await alice.api(`/projects/${project.id}/agent-grant`, { harnessId: 'anthropic-claude-code', name: 'Lead' })
+  assert.equal(hubClaude.actorId, actorId(aliceId, 'anthropic-claude-code'))
+  assert.equal(hubClaude.harnessId, 'anthropic-claude-code')
+  assert.equal(alice.client.project(project.id).people[hubClaude.actorId].displayName, 'Lead')
+  // Re-running with the same project, harness and name returns the same Actor.
+  const { result: hubClaudeAgain } = await alice.api(`/projects/${project.id}/agent-grant`, { harnessId: 'anthropic-claude-code', name: 'Lead' })
+  assert.equal(hubClaudeAgain.actorId, hubClaude.actorId)
+  // Existing harness with a different name fails with AGENT_NAME_CONFLICT.
+  const hubConflict = await alice.api(`/projects/${project.id}/agent-grant`, { harnessId: 'anthropic-claude-code', name: 'Other' }, { failure: true })
+  assert.deepEqual([hubConflict.response.status, hubConflict.result.code], [409, 'AGENT_NAME_CONFLICT'])
+
+  // 2. Replica enrolls a missing harness directly with --harness + --name (no invitation).
+  const { result: bobGemini } = await bob.api(`/projects/${project.id}/agent-grant`, { harnessId: 'google-antigravity', name: 'Gemini' })
+  assert.equal(bobGemini.actorId, actorId(bobId, 'google-antigravity'))
+  assert.equal(bob.client.project(project.id).people[bobGemini.actorId].displayName, 'Gemini')
+  // Standard v3 agent.name record was recorded without changing the record format.
+  const bobRecords = (await (await bob.client.runtime(bob.client.project(project.id))).request('/automerge/membership/log')).records
+  const labelRecord = bobRecords.find(record => record.kind === 'agent.name' && record.subject === bobGemini.actorId)
+  assert.ok(labelRecord)
+  assert.equal(labelRecord.v, 3)
+  assert.equal(labelRecord.harness, 'google-antigravity')
+  assert.equal(labelRecord.displayName, 'Gemini')
+  // Re-running with the same project, harness and name returns the same Actor.
+  const { result: bobGeminiAgain } = await bob.api(`/projects/${project.id}/agent-grant`, { harnessId: 'google-antigravity', name: 'Gemini' })
+  assert.equal(bobGeminiAgain.actorId, bobGemini.actorId)
+  // Different name on the same harness fails with AGENT_NAME_CONFLICT.
+  const bobConflict = await bob.api(`/projects/${project.id}/agent-grant`, { harnessId: 'google-antigravity', name: 'Wrong' }, { failure: true })
+  assert.deepEqual([bobConflict.response.status, bobConflict.result.code], [409, 'AGENT_NAME_CONFLICT'])
+  // The newly enrolled agent writes cleanly and is attributed as signed with no actorMismatch.
+  const asGemini = { headers: { Authorization: `Bearer ${bobGemini.token}` } }
+  const { result: saved } = await bob.api(`/projects/${project.id}/api/automerge/operations`,
+    { type: 'task.create', operationId: 'gemini-task', payload: { title: 'By Gemini' } }, asGemini)
+  assert.equal(saved.actorId, bobGemini.actorId)
+  assert.equal(saved.savedLocally, true)
+  const signer = await eventually(async () => (await alice.api(`/projects/${project.id}/api/automerge/activity?limit=100`)).result
+    .entries.find(entry => entry.key === saved.operationId)?.changes[0], change => change?.state === 'signed', 30000)
+  assert.equal(signer.machineId, bob.client.registry.machineKey.machineId)
+  assert.equal(signer.actorMismatch, undefined)
+
+  // 3. An agent credential cannot run agent-grant (even with harness + name).
+  const byAgent = await bob.api(`/projects/${project.id}/agent-grant`, { harnessId: 'cursor', name: 'Sneaky' }, { ...asGemini, failure: true })
+  assert.deepEqual([byAgent.response.status, byAgent.result.code], [403, 'FORBIDDEN'])
+  assert.equal(bob.client.project(project.id).people[actorId(bobId, 'cursor')], undefined)
+
+  // 4. A locally revoked agent stays refused even when --harness and --name are supplied.
+  await bob.api(`/projects/${project.id}/revoke`, { kind: 'agent', id: bobGemini.actorId, operationId: 'revoke-gemini' })
+  const revokedAgent = await bob.api(`/projects/${project.id}/agent-grant`, { harnessId: 'google-antigravity', name: 'Gemini' }, { failure: true })
+  assert.deepEqual([revokedAgent.response.status, revokedAgent.result.code], [403, 'ACTOR_REVOKED'])
+
+  // 5. If the hub cannot be reached, enrolling a missing agent fails without leaving a half-enrolled agent.
+  await alice.client.stop()
+  const offlineId = actorId(bobId, 'cursor')
+  const offlineFail = await bob.api(`/projects/${project.id}/agent-grant`, { harnessId: 'cursor', name: 'Offline Cursor' }, { failure: true })
+  assert.deepEqual([offlineFail.response.status, offlineFail.result.code], [503, 'HUB_UNAVAILABLE'])
+  assert.equal(bob.client.project(project.id).people[offlineId], undefined, 'no half-enrolled person entry left in registry')
+  assert.equal(bob.client.project(project.id).agentReporting?.[offlineId], undefined, 'no half-enrolled reporting entry left in registry')
+  const stillMissing = await bob.api(`/projects/${project.id}/agent-grant`, { harnessId: 'cursor' }, { failure: true })
+  assert.deepEqual([stillMissing.response.status, stillMissing.result.code], [403, 'FORBIDDEN'])
+
+  // 6. Restart hub, remove Bob's machine on the hub, and verify Bob cannot enroll an agent.
+  const reopenedHub = await startClient({ directory: alice.directory, port: new URL(alice.client.url).port, deviceName: 'Alice laptop' })
+  t.after(async () => { await reopenedHub.stop() })
+  const hubApi = async (path, body) => {
+    const response = await fetch(`${reopenedHub.url}${CLIENT_API}${path}`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${reopenedHub.registry.read().operatorToken}` }, body: JSON.stringify(body) })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  await hubApi(`/projects/${project.id}/revoke`, { kind: 'machine', id: bob.client.registry.machineKey.machineId, operationId: 'remove-bob-machine' })
+  const revokedMachine = await bob.api(`/projects/${project.id}/agent-grant`, { harnessId: 'cursor', name: 'After removal' }, { failure: true })
+  assert.deepEqual([revokedMachine.response.status, revokedMachine.result.code], [403, 'REVOKED'])
+  assert.equal(bob.client.project(project.id).people[offlineId], undefined)
+})
