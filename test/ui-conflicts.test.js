@@ -37,7 +37,9 @@ for (const engine of [chromium, webkit]) {
       const note = group.getByLabel('Public note')
       await note.fill('I’ll check startup. Bob will check reconnection.')
       await group.getByRole('button', { name: 'Add note' }).click()
-      await group.getByText(/Bob will check reconnection/).waitFor()
+      // Wait for the note's own row, not the input that still holds its text. The row pushes Step back down when
+      // it appears, so an earlier click can be lost.
+      await group.locator('.pickup-entry').filter({ hasText: 'Alice added a note' }).filter({ hasText: 'Bob will check reconnection' }).waitFor()
       await group.getByRole('button', { name: 'Step back' }).click()
       await group.getByText(/Alice stepped back/).waitFor()
       assert.equal(await group.getByText(/Reported session/).count(), 3)
