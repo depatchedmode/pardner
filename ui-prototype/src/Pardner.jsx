@@ -49,6 +49,7 @@ function hasTypedText(target) {
 // Names of the drafts Workspace keeps besides task edits, which are named by their task ID.
 const NEW_TASK_DRAFT = 'new-task'
 const COMMENT_DRAFTS = 'comments'
+const VERDICT_DRAFTS = 'verdicts'
 const handoffDraftName = taskId => `handoff:${taskId}`
 function RestoredDraft({ children }) {
   return <div className="draft-restored"><p className="muted">Restored your unsaved draft. It isn’t on the board yet.</p>{children}</div>
@@ -151,6 +152,9 @@ function savedRequestText({ type, payload }, doc, actors) {
 }
 /** The words a person typed into a saved request, labelled as the form that took them labels them. */
 function savedRequestWords({ type, payload }) {
+  if (outcomeSelectTarget({ type, payload }) && payload.reason) {
+    return [{ label: 'Verdict reason you sent', text: payload.reason }]
+  }
   const typed = type === 'task.update' ? payload.updates
     : ['task.create', 'comment.add', 'todo.add', 'task.handoff', 'mention.pickup'].includes(type) ? payload : {}
   return [['title', 'Title'], ['description', 'Description'], ['text', type === 'todo.add' ? 'To-do' : 'Comment'], ['message', 'Handoff message'], ['note', 'Pickup note']]
@@ -168,8 +172,7 @@ function SavedRequestWords({ request }) {
   </div>
 }
 
-// Only an Outcome select sends an update of the outcome alone: the edit form has no Outcome field, and veins and
-// goals have no other update control. Read from the request itself, so a replay after a reload is recognised too.
+// Read outcome-only updates from the request so retries after reloading are recognised too.
 function outcomeSelectTarget({ type, payload } = {}) {
   const kind = /^(task|vein|goal)\.update$/.exec(type ?? '')?.[1]
   const fields = Object.keys(payload?.updates ?? {})
@@ -250,7 +253,7 @@ function MarkdownBody({ children, extraPlugins = [], labelFor, assigneeHandle })
   )
 }
 // Buttons are type="button": the notice can sit inside the form that failed.
-// `notice` replaces the server text when an Outcome select was refused: that control keeps no draft.
+// `notice` replaces the server text when an outcome-only update was refused.
 function ErrorNotice({ error, retry, discard, refused = null, busy, onDismiss, notice = null }) {
   if (!error) return null
   const follow = notice?.detail ?? (error.code === 'STALE_UPDATE'
@@ -431,6 +434,17 @@ export function Workspace({ config, reloadConfiguration, session }) {
     <p>Your latest draft couldn’t be kept on this device. It stays while this page is open, but reloading or switching
       projects loses it.</p>
   </div>
+  const [verdictDrafts, setVerdictDrafts] = useState(() => new Map(Object.entries(readDraft(VERDICT_DRAFTS) ?? {})))
+  useEffect(() => { saveDraft(VERDICT_DRAFTS, verdictDrafts.size ? Object.fromEntries(verdictDrafts) : null) }, [saveDraft, verdictDrafts])
+  const verdicts = {
+    drafts: verdictDrafts,
+    set: (id, draft) => setVerdictDrafts(current => {
+      const next = new Map(current)
+      if (draft) next.set(id, draft)
+      else next.delete(id)
+      return next
+    }),
+  }
   const [commentDrafts, setCommentDrafts] = useState(() => new Map(Object.entries(readDraft(COMMENT_DRAFTS) ?? {})))
   useEffect(() => { saveDraft(COMMENT_DRAFTS, commentDrafts.size ? Object.fromEntries(commentDrafts) : null) }, [saveDraft, commentDrafts])
   const updateCommentDraft = (taskId, text) => setCommentDrafts(current => {
@@ -458,7 +472,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const [activityShow, setActivityShow] = useState('changes')
   const [error, setError] = useState(null)
   // { type, taskId, outcomeSelect } of the operation that failed, so its message renders beside that form.
-  // outcomeSelect is the { kind, id } an Outcome select changed: that control keeps no draft.
+  // outcomeSelect is the { kind, id } an outcome-only update changed.
   const [errorOrigin, setErrorOrigin] = useState(null)
   const [busy, setBusy] = useState(false)
   const [confirmedOperation, setConfirmedOperation] = useState(null)
@@ -760,6 +774,14 @@ export function Workspace({ config, reloadConfiguration, session }) {
   // What a confirmed request does to the view. `stored` holds the IDs the board gives it: the stored operation ID and
   // a created task's ID. `restored` also recognises an edit draft saved before drafts named their pending request.
   function applyConfirmed(operation, stored, restored) {
+    // A confirmed retry may arrive after the editor closed. Clear only the submitted draft.
+    const target = outcomeSelectTarget(operation)
+    if (target) {
+      const draft = verdictDrafts.get(target.id)
+      const { updates, reason, expectedRevisions } = operation.payload
+      if (draft && draft.outcome === updates.outcome && draft.reason === (reason ?? '') &&
+        JSON.stringify(draft.base) === JSON.stringify(expectedRevisions.outcome)) verdicts.set(target.id, null)
+    }
     let editDraft
     if (operation.type === 'task.update') {
       const { taskId } = operation.payload
@@ -1145,6 +1167,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
                       </span>}
                       {task.state === 'ended' && <span className="task-meta">{task.conflicts.outcome
                         ? 'Outcome disputed' : LABELS[task.outcome]}</span>}
+                      {!task.conflicts.outcome && task.outcomeReason && <span className="task-reason" dir="auto">{task.outcomeReason}</span>}
                       {openTodos.has(task.id) && <span className="task-meta">
                         {openTodoLabel(openTodos.get(task.id).length)}
                       </span>}
@@ -1167,6 +1190,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
         <TabsPanel value="goals" keepMounted>
           {view === 'goals' && (
           <Goals
+            verdicts={verdicts}
             goals={goals}
             veins={veins}
             openTodos={openTodos}
@@ -1251,6 +1275,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
       {selected && (
         <TaskPanel key={`${selected}:${actor}`} label="Task details" modal={fullWidth} onClose={closeDetails} notice={unkeptNotice}>
           <TaskDetail
+            verdicts={verdicts}
             pickupSession={pickupSession}
             taskId={selected}
             message={commentDrafts.get(selected) ?? ''}
@@ -1294,34 +1319,77 @@ function FocusMarkers({ session, actorIds }) {
   </span>
 }
 
-function RecordOutcomeSelect({ kind, record, submit, disabled }) {
-  const [choice, setChoice] = useState(null)
-  const [select, refocus] = useRefocus()
-  return (
-    <select
-      ref={select}
-      aria-label={`Outcome of ${kind} ${record.title}`}
-      value={choice ?? record.outcome ?? ''}
-      disabled={disabled}
-      onChange={async event => {
-        const next = event.target.value
-        if ((next || null) === record.outcome) return
-        setChoice(next)
-        await submit(`${kind}.update`, {
-          [`${kind}Id`]: record.id,
-          updates: { outcome: next || null },
-          expectedRevisions: { outcome: record.revisions.outcome },
-        })
-        setChoice(null)
-        refocus()
-      }}
-    >
-      <OutcomeOptions />
-    </select>
-  )
+function OutcomeReason({ reason }) {
+  return reason ? <p className="outcome-reason"><span className="muted">Reason</span> <bdi>{reason}</bdi></p> : null
 }
 
-function Goals({ goals, veins, openTodos, showVein, actor, actors, attribution = null, submit, busy, pending, errorNotice, errorOrigin }) {
+// The quick selector still saves immediately. Opening the reason editor stages both
+// fields against the same observed revision, even across a reload or a live edit.
+function OutcomeControl({ kind, record, revisions, submit, disabled, verdicts }) {
+  const [choice, setChoice] = useState(null)
+  const [select, refocus] = useRefocus()
+  const draft = verdicts.drafts.get(record.id)
+  const restored = useRef(draft)
+  const reasonInput = useRef(null)
+  const entering = useRef(false)
+  useLayoutEffect(() => {
+    if (entering.current) reasonInput.current?.focus()
+    entering.current = false
+  }, [draft])
+  const setDraft = next => verdicts.set(record.id, next)
+  const stale = draft && JSON.stringify(draft.base) !== JSON.stringify(revisions.outcome)
+  const task = kind === 'task'
+  const Select = task ? BoardSelect : 'select'
+  const save = async (outcome, reason) => {
+    setChoice(outcome)
+    await submit(`${kind}.update`, {
+      [`${kind}Id`]: record.id, updates: { outcome: outcome || null },
+      ...(reason ? { reason } : {}), expectedRevisions: { outcome: draft?.base ?? revisions.outcome },
+    })
+    setChoice(null)
+    refocus()
+  }
+  const control = <Select ref={select} aria-label={task ? 'Outcome' : `Outcome of ${kind} ${record.title}`}
+    value={draft?.outcome ?? choice ?? record.outcome ?? ''} disabled={disabled}
+    onChange={event => {
+      const next = event.target.value
+      if (draft) setDraft({ ...draft, outcome: next })
+      else if ((next || null) !== record.outcome) save(next)
+    }}>
+    <OutcomeOptions />
+  </Select>
+  const action = record.outcomeReason ? 'Edit reason' : 'Add reason'
+  return <>
+    {task ? <label className="status-field">Set outcome{control}</label> : control}
+    {!draft ? <button type="button" className="quiet-button reason-action" disabled={disabled}
+      aria-label={task ? action : `${action} for ${kind} ${record.title}`}
+      onClick={() => {
+        setDraft({ outcome: record.outcome ?? '', reason: record.outcomeReason ?? '', base: revisions.outcome })
+        entering.current = true
+      }}>
+      {action}
+    </button> : <div className="reason-editor">
+      {restored.current === draft && <RestoredDraft />}
+      <label>Verdict reason
+        <textarea ref={reasonInput} rows={2} disabled={disabled} value={draft.reason}
+          onChange={event => setDraft({ ...draft, reason: event.target.value })} />
+      </label>
+      {stale && <p role="status">The outcome changed to {LABELS[record.outcome] ?? 'No outcome'}. Review it before replacing it.</p>}
+      {!draft.outcome && <p className="muted">Choose an outcome to save a reason.</p>}
+      {record.outcomeReason && !draft.reason && <p className="muted">Saving will remove the reason.</p>}
+      <div className="actions">
+        {stale ? <button type="button" disabled={disabled} onClick={() => { setDraft({ ...draft, base: revisions.outcome }); entering.current = true }}>
+          Base on latest outcome
+        </button> : <button type="button" className="primary"
+          disabled={disabled || !draft.outcome || (!draft.reason.trim() && (draft.reason !== '' || !record.outcomeReason))}
+          onClick={() => save(draft.outcome, draft.reason)}>Save outcome</button>}
+        <button type="button" className="quiet-button" disabled={disabled} onClick={() => { setDraft(null); refocus() }}>Cancel</button>
+      </div>
+    </div>}
+  </>
+}
+
+function Goals({ verdicts, goals, veins, openTodos, showVein, actor, actors, attribution = null, submit, busy, pending, errorNotice, errorOrigin }) {
   const list = Object.values(goals).sort((a, b) =>
     Number(a.state === 'ended') - Number(b.state === 'ended') || a.created_at.localeCompare(b.created_at))
   // Keyed by board data: a Map, so a goal ID such as __proto__ is only a key.
@@ -1335,7 +1403,7 @@ function Goals({ goals, veins, openTodos, showVein, actor, actors, attribution =
       ? <span className="record-status" data-status="disputed">{disputedOutcomeText(record.conflicts.outcome, LABELS)}</span>
       : <div className="record-outcome">
           <span className="record-status" data-status={record.state}>{LABELS[record.state]}</span>
-          {actor ? <RecordOutcomeSelect kind={kind} record={record} submit={submit} disabled={disabled} />
+          {actor ? <OutcomeControl kind={kind} record={record} revisions={record.revisions} submit={submit} disabled={disabled} verdicts={verdicts} />
             : record.outcome && <span>{LABELS[record.outcome]}</span>}
         </div>
   const focusAfter = useRef(null)
@@ -1388,6 +1456,7 @@ function Goals({ goals, veins, openTodos, showVein, actor, actors, attribution =
               <h3><bdi>{goal.title}</bdi></h3>
               {outcomeControl('goal', goal)}
             </div>
+            {!goal.conflicts.outcome && <OutcomeReason reason={goal.outcomeReason} />}
             {recordId === goal.id && errorNotice}
             {goal.description && <p className="muted goal-description" dir="auto">{goal.description}</p>}
             {conflicts('goal', goal)}
@@ -1404,6 +1473,7 @@ function Goals({ goals, veins, openTodos, showVein, actor, actors, attribution =
                     {vein.readyForVerdict && <span className="verdict-label">Ready for a verdict</span>}
                     {vein.readyForVerdict && openCount > 0 && <span className="muted">{openTodoLabel(openCount)}</span>}
                   </div>
+                  {!vein.conflicts.outcome && <OutcomeReason reason={vein.outcomeReason} />}
                   {vein.readyForVerdict && <p className="muted verdict-reason">{verdictReason(vein)}</p>}
                   {conflicts('vein', vein)}
                   {recordId === vein.id && noticeGoal === goal.id && errorNotice}
@@ -1692,6 +1762,7 @@ function PickupEntry({ row, lookups, taskId, canWrite, submit, sessionRef }) {
 }
 
 function TaskDetail({
+  verdicts,
   pickupSession,
   taskId,
   message,
@@ -1724,8 +1795,6 @@ function TaskDetail({
   const [handoffButton, refocusHandoff] = useRefocus()
   const [commentButton, refocusComment] = useRefocus()
   const commentsHeading = useRef(null)
-  const [outcomeChoice, setOutcomeChoice] = useState(null)
-  const [outcomeSelect, refocusOutcome] = useRefocus()
   const [todoOpener, refocusTodoOpener] = useRefocus()
   const failedTodoId = errorSlot === 'todo.complete' ? todoNotice?.id : null
   useLayoutEffect(() => {
@@ -2000,6 +2069,7 @@ function TaskDetail({
                 onOpen={session.onOpenProfile} />
             </div>}
           </div>
+          {!conflicts.outcome && <OutcomeReason reason={task.outcomeReason} />}
           {context.veins?.length > 0 && <p className="muted">Veins: {context.veins.map(vein => vein.title).join(', ')}</p>}
         </div>
         {!draft && actor && (
@@ -2007,20 +2077,7 @@ function TaskDetail({
             <summary className="quiet-button" ref={actionSummary}>Task actions <Chevron /></summary>
             <div className="task-secondary-actions">
               {!handoffOpen && !conflicts.outcome && (
-                <label className="status-field">
-                  Set outcome
-                  <BoardSelect aria-label="Outcome" ref={outcomeSelect} disabled={!canWrite} value={outcomeChoice ?? task.outcome ?? ''}
-                    onChange={async event => {
-                      const next = event.target.value
-                      if ((next || null) === task.outcome) return
-                      setOutcomeChoice(next)
-                      await submit('task.update', { taskId, updates: { outcome: next || null }, expectedRevisions: { outcome: revisions.outcome } })
-                      setOutcomeChoice(null)
-                      refocusOutcome()
-                    }}>
-                    <OutcomeOptions />
-                  </BoardSelect>
-                </label>
+                <OutcomeControl kind="task" record={task} revisions={revisions} submit={submit} disabled={!canWrite} verdicts={verdicts} />
               )}
               <div className="actions">
                 <button type="button" className="quiet-button" disabled={!canWrite} onClick={() => setDraft({
@@ -2072,13 +2129,16 @@ function TaskDetail({
                 {field === 'outcome' ? LABELS[choice.value] ?? 'No outcome'
                   : typeof choice.value === 'string' ? choice.value : JSON.stringify(choice.value)}
               </p>
+              {field === 'outcome' && <OutcomeReason reason={choice.reason} />}
               <button
+                aria-description={field === 'outcome' ? choice.reason : undefined}
                 disabled={!canWrite}
                 onClick={() =>
                   submit('task.resolve', {
                     taskId,
                     field,
                     value: choice.value,
+                    ...(field === 'outcome' && choice.reason ? { reason: choice.reason } : {}),
                     expectedRevisions: revisions[field],
                   })
                 }

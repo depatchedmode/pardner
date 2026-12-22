@@ -340,7 +340,9 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
     if (found.deleted) detail = deletedNote(found.deleted, lookups)
   }
   // `detail` stays plain text; `detailParts` marks the names and titles in it that are looked up now.
-  const parted = Array.isArray(detail) ? detail : detail === null ? null : [detail]
+  let parted = Array.isArray(detail) ? detail : detail === null ? null : [detail]
+  const reason = changes.find(change => change.field === 'outcome')?.reason
+  if (typeof reason === 'string' && reason) parted = [...(parted ? [...parted, ' · '] : []), `Reason: ${reason}`]
   return { actor, actorCurrent, parts, detail: parted ? partText(parted) : null, detailParts: parted, excerpt }
 }
 

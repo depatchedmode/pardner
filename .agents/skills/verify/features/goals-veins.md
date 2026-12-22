@@ -74,3 +74,11 @@ Activity and history across reopening. `test/workspace-operations.test.js`
 checks concurrent reasons, explicit resolution, retry and branch merging.
 `test/operation-writes.test.js` checks a mismatch between the stated reason
 and the outcome revision.
+
+In the web board, use **Add reason** or **Edit reason** before changing the
+outcome. `test/pardner-ui.test.js` checks all three kinds in Chromium and
+WebKit, including removing a reason, restoring a draft and a live edit.
+`test/ui-conflicts.test.js` and `test/ui-record-conflicts.test.js` check
+that each reason stays with its choice on both replicas, including two reasons
+for the same verdict. `test/event-copy.test.js` covers Activity wording.
+`test/ui-drafts.test.js` checks copying and resubmitting a refused verdict reason.

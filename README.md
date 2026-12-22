@@ -320,6 +320,16 @@ with `pardner up`.
 Tasks, veins and goals show **Open** until they have an outcome. The three outcomes
 are `completed`, `dead-end`, and `abandoned`. Clearing an outcome reopens the record.
 
+To explain a verdict, open **Task actions** on a task or find the vein or goal
+on **Goals**. Choose **Add reason** or **Edit reason**, select the outcome,
+write the reason and choose **Save outcome**. The board saves both together.
+Clear the text to remove a saved reason. Changing the outcome directly without
+opening the editor saves immediately and clears the previous reason.
+
+Task cards preview the first two lines. Task details, Goals and Activity show
+the full reason. When verdicts conflict, each choice shows its own reason,
+even if the outcomes match. Keeping a choice keeps its reason too.
+
 ### Commands
 
 These examples use the standalone form and the Actors registered in
