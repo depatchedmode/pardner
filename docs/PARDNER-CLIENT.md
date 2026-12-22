@@ -420,12 +420,15 @@ node bin/pardner.js client reject --project ID --request REQUEST_ID
 ### Agents
 
 Agents run under their machine's key. On a computer that is already a member of
-the project, `client agent-grant --project ID --harness ID --name NAME
---output-file FILE` enrolls that agent if it is missing (no invitation needed),
-signing an `agent.name` record and submitting it through the hub's gate, then
-writes its private credential file. Re-running with the same project, harness and
-name returns the same Actor; a different name for an existing harness fails with
-`AGENT_NAME_CONFLICT`, and a revoked agent or machine stays refused. An Agent
+the project with human authority, `client agent-grant --project ID --harness ID
+--name NAME --output-file FILE` enrolls that agent if it is missing (no invitation
+needed), signing an `agent.name` record and submitting it through the hub's gate,
+then writes its private credential file. Re-running with the same project, harness
+and name returns the same Actor; a different name for an existing harness fails
+with `AGENT_NAME_CONFLICT`, and a revoked agent or machine stays refused. An
+agents-only machine cannot enroll a new agent this way (`FORBIDDEN`): it still
+needs an Agent invitation to add another agent, though `client agent-grant` keeps
+working there for any agent already enrolled on that machine. An Agent
 invitation joined on a computer already in the project also works and lets you
 supply extra reporting metadata (`--model`, `--managed-by`) or restore a locally
 revoked agent. It becomes a separate Actor
@@ -742,8 +745,9 @@ The authenticated session determines the author. Assignment and board filters
 do not change who is acting. An agent can obtain a project-bound API credential
 through the local operator's `client agent-grant --project ID --output-file FILE`
 (`--name NAME` checks that the agent has that name; passing both `--harness ID`
-and `--name NAME` enrolls a missing agent on this member machine before writing
-the credential).
+and `--name NAME` enrolls a missing agent on a member machine with human authority
+before writing the credential — an agents-only machine needs an Agent invitation
+for a new agent).
 Keep that file private; it is distinct from the operator credential and native
 replica admission. Coordination commands use it with `pardner --token-file FILE
 task create …` (or `mentions pending`, `show`, …): the token stays out of
