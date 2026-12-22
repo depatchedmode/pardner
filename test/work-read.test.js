@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { change, clone, getHeads, save } from '@automerge/automerge'
+import { WorkspaceWaits } from '../lib/workspace-wait.js'
 import { DurableRepo } from '../lib/durable-repo.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { Workspace, createWorkspaceData } from '../lib/workspace.js'
@@ -465,5 +466,126 @@ describe('scoped work read', () => {
       assert.equal(isOpenWork(view, onEndedGoal, { goal: endedGoal }), false)
       assert.equal(isOpenWork(view, `task-${'0'.repeat(24)}`), false)
     })
+  })
+})
+
+function watchWork(workspace) {
+  const { repo, handle: docHandle } = workspace
+  const waits = new WorkspaceWaits({ repo, docHandle, workspace, manifest: { workspaceId: workspace.readable().view.workspaceId } })
+  return {
+    watch: (scope, after, timeoutMs = 3000) => waits.wait({ ...scope, after, timeoutMs }, new AbortController().signal),
+    close: () => waits.close(),
+  }
+}
+
+it('wakes open work waits when a task, vein or goal reopens, a link arrives or a vein moves', { timeout: 30000 }, async () => {
+  await withWorkspaces(async workspace => {
+    const { result: { veinId, goalId } } = await command(workspace, 'vein.create', { title: 'Vein', goal: { title: 'Original' } })
+    const { result: { goalId: target } } = await command(workspace, 'goal.create', { title: 'Target' })
+    const { result: { taskId } } = await command(workspace, 'task.create', { title: 'Waiting' })
+    const rows = () => work(workspace, { kind: 'open', vein: veinId })
+    const { watch, close } = watchWork(workspace)
+    const expectTask = async waiting => {
+      const result = await waiting
+      assert.equal(result.reason, 'matched')
+      assert.equal(result.boardVersion, rows().boardVersion)
+      assert.deepEqual(result.events, [{ type: 'open-work', task: { id: taskId, title: 'Waiting', veinIds: [veinId], state: 'open' } }])
+    }
+    try {
+      const link = watch({ veinId })
+      await command(workspace, 'task.link-vein', { veinId, taskId })
+      await expectTask(link)
+      for (const [kind, id] of [['task', taskId], ['vein', veinId], ['goal', goalId]]) {
+        const change = outcome => command(workspace, kind + '.update', {
+          [kind + 'Id']: id, updates: { outcome }, expectedRevisions: { outcome: workspace[kind + 'Context'](id).revisions.outcome },
+        })
+        const live = watch({ goalId })
+        await change('completed')
+        const ended = rows()
+        assert.deepEqual(ended.tasks, [])
+        // Give the subscription a scan of the saved removal before the next write.
+        await new Promise(resolve => setImmediate(resolve))
+        await change(null)
+        await expectTask(live)
+        await expectTask(watch({ veinId }, ended.boardVersion))
+      }
+      const beforeMove = rows().boardVersion
+      await command(workspace, 'vein.update', { veinId, updates: { goalId: target }, expectedRevisions: { goalId: workspace.veinContext(veinId).revisions.goalId } })
+      await expectTask(watch({ goalId: target }, beforeMove))
+      assert.equal((await watch({ goalId }, beforeMove, 10)).reason, 'timeout')
+    } finally { close() }
+  })
+})
+
+it('uses the assignee conflicts at each board version for open work waits after offline edits', { timeout: 30000 }, async () => {
+  await withWorkspaces(async (left, create) => {
+    const { result: { veinId, goalId } } = await command(left, 'vein.create', { title: 'Vein', goal: { title: 'Goal' } })
+    const { result: { taskId } } = await command(left, 'task.create', { title: 'Disputed', assignee: 'alice', veinIds: [veinId] })
+    // Two null alternatives guarantee that reading only the old winner would
+    // wrongly treat this task as already available before resolution.
+    const { result: { taskId: cleared } } = await command(left, 'task.create', { title: 'Two releases', assignee: 'alice', veinIds: [veinId] })
+    const right = await create(left)
+    const { watch, close } = watchWork(left)
+    try {
+      const scope = { goalId }
+      const before = work(left, { kind: 'open', goal: goalId }).boardVersion
+      await command(left, 'task.update', updates(left, taskId, { assignee: null }))
+      await command(right, 'task.update', updates(right, taskId, { assignee: 'builder' }))
+      for (const replica of [left, right]) await command(replica, 'task.update', updates(replica, cleared, { assignee: null }))
+      const waiting = watch(scope)
+      const { result: { taskId: remote } } = await command(right, 'task.create', { title: 'Remote', veinIds: [veinId] })
+      left.handle.merge(right.handle)
+      await left.repo.flush([left.handle.documentId])
+      const disputed = work(left, { kind: 'open', goal: goalId })
+      assert.deepEqual(disputed.tasks.map(task => task.id), [remote])
+      for (const result of [await waiting, await watch(scope, before)]) {
+        assert.deepEqual(result.events.map(event => event.task.id), [remote])
+      }
+      for (const id of [taskId, cleared]) {
+        const expectedRevisions = left.taskContext(id).revisions.assignee
+        assert.equal(expectedRevisions.length, 2)
+        await command(left, 'task.resolve', { taskId: id, field: 'assignee', value: null, expectedRevisions })
+      }
+      const resolved = await watch(scope, disputed.boardVersion)
+      assert.deepEqual(new Set(resolved.events.map(event => event.task.id)), new Set([taskId, cleared]))
+    } finally { close() }
+  })
+})
+
+it('wakes an idle agent with both open work and project-wide mentions from one saved merge', { timeout: 30000 }, async () => {
+  await withWorkspaces(async (left, create) => {
+    const { result: { goalId, veinId } } = await command(left, 'vein.create', { title: 'Watched', goal: { title: 'Goal' } })
+    const { result: { taskId } } = await command(left, 'task.create', { title: 'Unrelated question' })
+    const right = await create(left)
+    const { watch, close } = watchWork(left)
+    try {
+      const before = work(left, { kind: 'open', goal: goalId }).boardVersion
+      const live = watch({ goalId, actorId: 'builder' })
+      const { result: { taskId: added } } = await command(right, 'task.create', { title: 'Available', veinIds: [veinId] })
+      const { result: question } = await command(right, 'comment.add', { taskId, text: '@builder please review' })
+      await command(right, 'comment.add', { taskId, text: '@reviewer another question' })
+      left.handle.merge(right.handle)
+      await left.repo.flush([left.handle.documentId])
+
+      const mentions = await watch({ actorId: 'builder' }, before)
+      const tasks = await watch({ veinId }, before)
+      assert.deepEqual(mentions.events.map(event => event.mention.id), question.mentionIds)
+      assert.deepEqual(tasks.events.map(event => event.task.id), [added])
+      for (const result of [await live, await watch({ veinId, actorId: 'builder' }, before)]) {
+        assert.equal(result.reason, 'matched')
+        assert.equal(result.boardVersion, tasks.boardVersion)
+        assert.equal(result.events.length, 2)
+        assert.deepEqual(new Set(result.events), new Set([...tasks.events, ...mentions.events]))
+      }
+      // A replacement of an already observed mention under its stable key must not wake us again.
+      const [id] = question.mentionIds
+      const copy = plain(left.handle.doc().mentions[id])
+      left.handle.change(doc => { doc.mentions[id] = copy })
+      await left.repo.flush([left.handle.documentId])
+      const resumed = await watch({ goalId, actorId: 'builder' }, tasks.boardVersion, 20)
+      assert.equal(resumed.reason, 'timeout')
+      assert.deepEqual(resumed.events, [])
+      assert.notEqual(resumed.boardVersion, tasks.boardVersion)
+    } finally { close() }
   })
 })

@@ -332,6 +332,7 @@ and `reviewer`. In a client project, replace `--actor NAME` with
 | --- | --- |
 | Open work | `pardner tasks --assignee builder --state open --json` |
 | Unassigned open work | `pardner open-work --goal GOAL --json` |
+| [Wait for new work and mentions](docs/PARDNER-CLI.md#wait-for-mentions-task-comments-or-open-work) | `pardner wait --goal GOAL --actor builder --after VERSION --timeout 600` |
 | Complete context | `pardner show TASK --actor builder --json` |
 | Attributed progress | `pardner comment TASK 'Progress and evidence' --actor builder` |
 | Request review | `pardner todo add TASK --to reviewer --message TEXT --actor builder` |

@@ -139,7 +139,8 @@ own verdict.
    the agent followed and where it needed help.
 4. Explore how an external worker could notice a vein becoming ready for a
    verdict and prepare the question. Today [`pardner wait`](PARDNER-CLI.md#wait-for-a-mention-or-a-task-comment)
-   watches for mentions or new comments on a task. It has no verdict filter.
+   watches for mentions, new task comments or available work on a goal or vein.
+   It has no verdict filter.
 
 For the rehearsal, count **how many tasks reach a verified outcome without a
 person relaying context between participants**. Record the total attempted,

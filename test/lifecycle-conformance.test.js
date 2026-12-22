@@ -363,3 +363,42 @@ it('drops background storage work requested after the store closed, so nothing i
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it('wakes open work only at the local save barrier and releases a disconnected watcher', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-open-work-'))
+  const hub = new AutomergeSyncServer({ store: hubRuntime(root), env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {}, control: false })
+  const controller = new AbortController()
+  let release
+  try {
+    await hub.start()
+    const write = (type, payload) => hub.store.execute({ operationId: randomUUID(), actorId: 'alice', type, payload })
+    const { result: { veinId, goalId } } = await write('vein.create', { title: 'Local work', goal: { title: 'Local goal' } })
+    const url = `http://127.0.0.1:${hub.httpPort}`
+    const begin = options => requestWorkspaceWait(url, options, { token, signal: controller.signal })
+    const watching = begin({ goalId })
+    watching.catch(() => {})
+    await eventually(() => hub.waits.waiters.size === 1, 'a goal wait')
+    const storage = instrumentStorage(hub.store)
+    release = storage.hold()
+    const creating = write('task.create', { title: 'Behind the barrier', veinIds: [veinId] })
+    await eventually(() => storage.writes.length, 'the task to reach the save barrier')
+    assert.equal(await settled(watching), 'pending')
+    const { result: observed } = await cli(root, ['open-work', '--vein', veinId, '--server', url, '--token', token])
+    assert.equal(observed.tasks.length, 1)
+    const later = begin({ veinId, after: observed.boardVersion })
+    later.catch(() => {})
+    await eventually(() => hub.waits.waiters.size === 2, 'a wait from an in-memory read')
+    release()
+    const { result: { taskId } } = await creating
+    assert.deepEqual((await watching).events.map(event => event.task.id), [taskId])
+    assert.equal(await settled(later), 'pending')
+    controller.abort()
+    await assert.rejects(later, { name: 'AbortError' })
+    await eventually(() => hub.waits.waiters.size === 0, 'the cancelled vein wait to be released')
+  } finally {
+    release?.()
+    controller.abort()
+    await hub.stop()
+    await rm(root, { recursive: true, force: true })
+  }
+})

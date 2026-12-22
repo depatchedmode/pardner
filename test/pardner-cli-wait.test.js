@@ -91,6 +91,11 @@ it('distinguishes invalid board versions and arguments from a normal wait timeou
       [['--timeout', '0'], 'INVALID_ARGUMENT'],
       [['--timeout', '3000000'], 'INVALID_ARGUMENT'],
       [['--task', 'missing'], 'NOT_FOUND'],
+      [['--goal', 'missing'], 'NOT_FOUND'],
+      [['--vein', 'missing'], 'NOT_FOUND'],
+      [['--task', 'one', '--goal', 'two'], 'INVALID_ARGUMENT'],
+      [['--vein', 'one', '--task', 'two'], 'INVALID_ARGUMENT'],
+      [['--goal', 'one', '--vein', 'two'], 'INVALID_ARGUMENT'],
       [['--after', 'invalid!'], 'INVALID_BOARD_VERSION'],
       [['--after', encodeBoardVersion({ ...status, workspaceId: 'another-project' })], 'WORKSPACE_MISMATCH'],
       [['--after', encodeBoardVersion({ ...status, heads: ['f'.repeat(64)] })], 'UNKNOWN_BOARD_VERSION'],
@@ -104,6 +109,95 @@ it('distinguishes invalid board versions and arguments from a normal wait timeou
     }
   } finally {
     await service?.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('waits for newly available work in a goal or vein across a read gap, restart and timeout', { timeout: 30000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-work-wait-'))
+  let service
+  const run = async (...args) => {
+    const output = await cli(directory, args, { env: { PARDNER_ACTOR: 'alice' } })
+    assert.equal(output.code, 0, output.stdout + output.stderr)
+    return output.result
+  }
+  const listen = async (flag, id, after) => {
+    const output = await cli(directory, ['wait', flag, id, '--after', after, '--timeout', '1'])
+    assert.equal(output.code, 0, output.stdout + output.stderr)
+    assert.equal(output.result.reason, 'matched')
+    return output.result
+  }
+  try {
+    service = await startCliService(directory)
+    await run('actors', 'register', 'alice', '--handle', 'alice', '--kind', 'human')
+    const { result: { goalId, veinId } } = await run('vein', 'create', '--title', 'Watch', '--goal', 'Target')
+    const { result: { veinId: other } } = await run('vein', 'create', '--title', 'Other', '--goal', 'Different goal')
+    const create = (title, ...args) => run('task', 'create', '--title', title, '--vein', veinId, ...args)
+    const { result: { taskId: existing } } = await create('Already available')
+    const { result: { taskId: assigned } } = await create('Assigned', '--assignee', 'alice')
+    const start = await run('open-work', '--goal', goalId)
+    const add = () => create('New arrival', '--operation-id', 'same-task')
+    const { result: { taskId: added } } = await add()
+    assert.equal((await add()).replayed, true)
+    await run('task', 'create', '--title', 'Unrelated', '--vein', other)
+    const update = async (id, assignee) => {
+      const { revisions } = await run('show', id)
+      await run('update', id, '--assignee', assignee, '--revisions', JSON.stringify({ assignee: revisions.assignee }))
+    }
+    await update(assigned, 'none')
+    const { result: { taskId: claimed } } = await create('Claimed in the gap')
+    await update(claimed, 'alice')
+    await service.stop()
+    service = await startCliService(directory)
+    const answer = await listen('--goal', goalId, start.boardVersion)
+    const list = await run('open-work', '--goal', goalId)
+    assert.equal(answer.boardVersion, list.boardVersion)
+    assert.equal(answer.events.length, 2)
+    assert.deepEqual(new Set(answer.events), new Set(list.tasks.filter(task => task.id !== existing).map(task => ({ type: 'open-work', task }))))
+    assert.deepEqual(new Set(answer.events.map(event => event.task.id)), new Set([assigned, added]))
+    assert.deepEqual(await listen('--vein', veinId, start.boardVersion), answer)
+    await run('comment', existing, 'Unrelated save')
+    const expired = await cli(directory, ['wait', '--vein', veinId, '--after', answer.boardVersion, '--timeout', '0.05'])
+    assert.equal(expired.code, 2)
+    assert.deepEqual(expired.result.events, [])
+    assert.equal(expired.result.boardVersion, (await run('status')).boardVersion)
+    await update(claimed, 'none')
+    assert.deepEqual((await listen('--vein', veinId, expired.result.boardVersion)).events.map(event => event.task.id), [claimed])
+  } finally {
+    await service?.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('wakes an idle Actor for a question anywhere, without widening task or Actor-less waits', { timeout: 20000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-idle-'))
+  const service = await startCliService(directory)
+  const run = async (...args) => {
+    const output = await cli(directory, args, { env: { PARDNER_ACTOR: 'alice' } })
+    assert.equal(output.code, 0, output.stdout + output.stderr)
+    return output.result
+  }
+  try {
+    await run('actors', 'register', 'alice', '--handle', 'alice', '--kind', 'human')
+    await run('actors', 'register', 'builder', '--handle', 'builder', '--kind', 'agent')
+    const { result: { goalId, veinId } } = await run('vein', 'create', '--title', 'Watched', '--goal', 'Our goal')
+    const { result: { taskId } } = await run('task', 'create', '--title', 'Watched task', '--vein', veinId)
+    const { result: { taskId: outside } } = await run('task', 'create', '--title', 'Elsewhere')
+    const { boardVersion } = await run('open-work', '--goal', goalId)
+    const question = await run('comment', outside, '@builder can you review this?')
+    const args = ['--after', boardVersion, '--timeout', '1', '--actor', 'builder']
+    const direct = await run('wait', ...args)
+    assert.deepEqual(direct.events.map(event => event.mention.commentId), [question.result.commentId])
+    assert.deepEqual(await run('wait', '--goal', goalId, ...args), direct)
+    assert.deepEqual(await run('wait', '--vein', veinId, ...args), direct)
+    for (const filter of [['--goal', goalId], ['--vein', veinId, '--actor', 'alice'], ['--task', taskId, '--actor', 'builder']]) {
+      const result = await cli(directory, ['wait', ...filter, '--after', boardVersion, '--timeout', '0.05'])
+      assert.equal(result.code, 2, result.stdout + result.stderr)
+      assert.deepEqual(result.result.events, [])
+      assert.equal(result.result.boardVersion, direct.boardVersion)
+    }
+  } finally {
+    await service.stop()
     await rm(directory, { recursive: true, force: true })
   }
 })
