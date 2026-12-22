@@ -137,7 +137,7 @@ was not the consistent starting point for deciding what to do.
 
 The coordinator initially moved too quickly from that friction to proposals for
 new product features. Ryan challenged that inference. The existing
-[Pardner harness skill](../skills/pardner-harness/SKILL.md) teaches commands,
+[Pardner harness skill](../.agents/skills/pardner-harness/SKILL.md) teaches commands,
 revisions, delivery receipts and retries. It was not surfaced in the coordinator's
 available-skill catalog, and it does not strongly define the coordinator's
 authoritative-record loop. However, the exploration instructions already called
