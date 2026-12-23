@@ -15,7 +15,7 @@ export async function cli(directory, args, options = {}) {
   let output
   try {
     output = await execute(process.execPath, [CLI_PATH, '--data', directory, '--json', ...args], {
-      env: cliEnvironment(options.env), cwd: options.cwd, timeout: 10000, maxBuffer: 8 * 1024 * 1024,
+      env: cliEnvironment(options.env), cwd: options.cwd, timeout: options.timeout ?? 10000, maxBuffer: 8 * 1024 * 1024,
     })
     output.code = 0
   } catch (error) {

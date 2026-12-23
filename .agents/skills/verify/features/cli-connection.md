@@ -35,7 +35,9 @@ Expected:
   `AUTH_REQUIRED`.
 - A `--token-file` grant whose `apiBase` is a client project API: with nothing
   answering, `LOCAL_SERVICE_UNAVAILABLE` saying the desktop client is not running
-  at that URL and to open it with `pardner up`; when refused, `AUTH_REQUIRED`
+  at that URL and to open it with `pardner up`; when the request is accepted but
+  never answered, that it did not answer in time; when the hub is silent,
+  `HUB_UNAVAILABLE` saying the hosting computer cannot be reached; when refused, `AUTH_REQUIRED`
   naming the grant file and `pardner client agent-grant --project ID`. Neither
   mentions `pardner serve`, `connection.json` or `--data`.
 - No `client-connection.json`: `NO_CONNECTION`, that filename, and the directory.

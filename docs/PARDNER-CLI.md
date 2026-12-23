@@ -173,8 +173,9 @@ directory, and `pardner serve --data` for that same directory. A service that
 answers and rejects the credential stays `AUTH_REQUIRED` and still names the
 directory. When the URL is a desktop client's project API (the `apiBase` of a
 `client agent-grant` file), the same two codes name the client instead: a client
-that does not answer says it is not running at that URL and to open it with
-`pardner up`, and a refused grant says to ask for a new one with `pardner client
+that refuses the connection says it is not running at that URL and to open it with
+`pardner up`, one that accepts a request and stays silent says it did not answer
+in time, and a refused grant says to ask for a new one with `pardner client
 agent-grant --project ID --output-file FILE`. Client commands use `client-connection.json` the same way: a missing
 file is `NO_CONNECTION`, a client that does not answer is `CLIENT_NOT_RUNNING`,
 and a process that answers but is not this client (it rejects the token, or it
@@ -657,9 +658,10 @@ or can’t read what the request’s status comes from (the comment’s assignee
 completion, or the maps holding them), `request` has `id` and `open` null and
 `unreadable` says why, rather than guessing that the request is open.
 
-New dispatch requires the hub. `HUB_UNAVAILABLE` does not prevent an agent from
-continuing accepted work and saving comments or task operations locally. External
-side effects still need harness-level idempotency; a delivery acknowledgement is
+New dispatch requires the hub. When its computer is silent, these commands
+and `presence` say it cannot be reached with `HUB_UNAVAILABLE` after about 10 s. That does not
+prevent an agent from continuing accepted work and saving comments or task
+operations locally. External side effects still need harness-level idempotency; a delivery acknowledgement is
 not an exactly-once execution guarantee.
 
 ## Results and verification

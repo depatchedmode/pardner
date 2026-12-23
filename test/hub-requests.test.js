@@ -1,6 +1,6 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -13,8 +13,10 @@ import { fetchMachineResponse } from '../lib/machine-response.js'
 import { admitMembers, advertiseRoutes, hubRuntime, replicaRuntime } from '../support/machines.js'
 import { NetworkGate } from '../support/acceptance/network-gate.js'
 import { startClient } from '../lib/client-service.js'
+import { HUB_SILENCE_MS } from '../lib/ticket-network-adapter.js'
 import { CLIENT_API } from '../lib/client-identity.js'
 import { joinApproved } from '../support/enrollment.js'
+import { cli } from '../support/cli-resources.js'
 
 const actors = [{ id: 'alice', handle: 'alice', kind: 'human' }]
 
@@ -103,6 +105,64 @@ const trickling = (parts, gapMs) => async (req, res) => {
   }
   res.end()
 }
+
+it('a member notices a hub that goes silent without closing, keeps saving, and syncs once it is back', { timeout: 60000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-silent-hub-'))
+  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), env: {}, apiToken: randomUUID(), httpPort: 0, wsPort: 0, logger: {} })
+  let gate, replica
+  t.after(async () => {
+    await replica?.close()
+    await gate?.close()
+    await hub.stop()
+    await rm(root, { recursive: true, force: true })
+  })
+  await hub.start()
+  const project = await admitMembers(hub.store)
+  gate = await new NetworkGate({ httpUrl: `http://127.0.0.1:${hub.httpPort}`, wsUrl: `ws://127.0.0.1:${hub.wsPort}` }).start()
+  advertiseRoutes(hub, { http: [gate.httpUrl], ws: [gate.wsUrl] })
+  const until = async (condition, ms, message) => {
+    const started = performance.now()
+    while (!condition()) {
+      assert.ok(performance.now() - started < ms, message)
+      await delay(20)
+    }
+    return performance.now() - started
+  }
+  replica = replicaRuntime(join(root, 'replica'), project, 0, { hubUrl: gate.httpUrl, hubWsUrl: gate.wsUrl, actors, retryMs: 150 })
+  await replica.init()
+  await until(() => replica.status().hubConnected && !replica.status().syncPending, 8000, 'the member never synced')
+  const { socket } = replica.adapter.child
+  await once(socket, 'ping', { signal: AbortSignal.timeout(8000) })
+
+  gate.silence()
+  let closed = false
+  socket.once('close', () => { closed = true })
+  await delay(HUB_SILENCE_MS - 2000)
+  assert.equal(closed, false, 'the gate passed a close on, so the cut was not silent')
+  assert.equal(replica.status().hubConnected, true, 'two missed pings are not yet an outage')
+  await until(() => !replica.status().hubConnected, 12000, 'the member still trusts a silent hub')
+  assert.match(replica.status().syncError, /stopped answering/)
+  const edit = await replica.execute({ operationId: randomUUID(), actorId: 'alice', type: 'task.create', payload: { title: 'While the hub slept' } })
+  assert.ok(edit.savedLocally && edit.syncPending)
+
+  gate.partition()
+  gate.partition(false)
+  await until(() => replica.status().hubConnected && !replica.status().syncPending, 20000, 'the member never came back')
+  assert.equal(hub.store.workspace.taskContext(edit.result.taskId).task.title, 'While the hub slept')
+
+  // A computer that wakes for a moment can accept a connection and sleep again before its first ping.
+  replica.adapter.child.socket.terminate()
+  await until(() => !replica.status().hubConnected, 5000, 'the member kept a closed socket')
+  let pinged = false
+  await until(() => {
+    if (!replica.status().hubConnected) return false
+    replica.adapter.child.socket.once('ping', () => { pinged = true })
+    gate.silence()
+    return true
+  }, 20000, 'the member never came back')
+  await until(() => !replica.status().hubConnected, HUB_SILENCE_MS + 10000, 'the member trusts a hub that slept before its first ping')
+  assert.equal(pinged, false)
+})
 
 /** What `start()` settled with, and how long it took. */
 async function timed(start) {
@@ -255,4 +315,40 @@ it('the people list, machines list and presence fall back well before 10 s when 
 
   const held = gate.events.filter(event => event.type === 'request-held').map(event => event.path.split('/').at(-1))
   assert.deepEqual([...new Set(held)].sort(), ['machines', 'people', 'presence'], 'Each view asked the hub, which never answered')
+})
+
+it('a client whose hub sleeps says so: its status, and the command that lists waiting mentions', { timeout: 120000 }, async t => {
+  const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
+  t.after(() => gate.close())
+  const alice = await person(t, 'Alice', { publicUrl: gate.httpUrl })
+  gate.retarget({ httpUrl: alice.client.url })
+  const bob = await person(t, 'Bob')
+  const { project } = await alice.call('/projects', { name: 'Sleeping hub', operationId: 'create' })
+  const { invitation } = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+  await joinApproved({ join: body => bob.call('/join', body), approver: alice.call, invitation, operationId: 'join' })
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-sleeping-hub-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const grantFile = join(directory, 'grant.json')
+  const grant = await bob.call(`/projects/${project.id}/agent-grant`, {})
+  await writeFile(grantFile, JSON.stringify({ ...grant, apiBase: `${bob.client.url}${CLIENT_API}/projects/${project.id}/api` }))
+  const command = (...args) => cli(directory, [...args, '--token-file', grantFile], { timeout: 20000 })
+  const connected = async () => (await command('status')).result.hubConnected
+  const listed = await command('mentions', 'pending')
+  assert.equal(listed.code, 0, listed.stdout)
+  // The hub's pings cross Alice's client and the gate to reach Bob's replica: one arrives within every five seconds.
+  await delay(6000)
+  assert.equal(await connected(), true)
+
+  gate.silence()
+  const asleep = performance.now()
+  const pending = await command('mentions', 'pending')
+  assert.equal(pending.result.error?.code, 'HUB_UNAVAILABLE', pending.stdout)
+  assert.match(pending.result.error.message, /cannot reach the one that hosts this project/)
+  while (await connected()) assert.ok(performance.now() - asleep < HUB_SILENCE_MS + 30000, 'the client still trusts a sleeping hub')
+
+  gate.partition()
+  gate.partition(false)
+  const woken = performance.now()
+  while (!await connected()) assert.ok(performance.now() - woken < 20000, 'the client never reconnected')
+  assert.equal((await command('mentions', 'pending')).code, 0)
 })

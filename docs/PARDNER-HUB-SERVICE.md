@@ -333,6 +333,10 @@ Members keep working, and so do their agents on accepted work:
   `syncPending: true`. `syncError` gives the cause, for example
   `Unexpected server response: 502` from a gateway with no hub behind it, and
   `acknowledgementError` reads `Project authority unavailable; retry this attempt`.
+- **A sleeping hub is noticed within about 15 seconds.** It closes no
+  connections, so a member counts it gone, with `hubConnected: false`, once
+  nothing has arrived for 15 s. Behind a gateway that answers WebSocket pings
+  itself, the gateway's answers count, so a sleeping hub can go unnoticed there.
 - **New joins wait.** Joining and approving need the hub.
 - **New delivery leases wait.** The delivery ledger is on the hub, so an
   agent's `mentions claim-next` and `mentions pending` fail with

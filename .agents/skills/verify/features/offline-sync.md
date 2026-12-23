@@ -30,6 +30,11 @@ offline task, then restores the hub.
 Expected: unchanged workspace identity, startup under six seconds, locally
 saved offline work with sync pending, and convergence after reconnect. Other
 cases inspect stale acknowledgements, authored conflicts, and SIGKILL recovery.
+`test/hub-requests.test.js` puts the hub to sleep with `NetworkGate.silence()`:
+connections stay open and carry nothing, unlike `partition()`, which closes them.
+Expected: the replica reports the hub gone within about 15 seconds, keeps saving,
+and syncs after it wakes. `test/ticket-reconnect.test.js` covers what must not be
+cut: a route without pings, a long message and a stalled process.
 
 `npm run verify` also runs one complete acceptance scenario on client mode: a hub
 client, Alice's laptop (device invitation) and Bob's laptop (human invitation)
