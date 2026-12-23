@@ -61,6 +61,29 @@ it('renews its ticket after a stalled handshake and connects without restarting'
   }
 })
 
+it('dials at once when the hub answers elsewhere, and only once between the dials of the backoff', { timeout: 10000 }, async () => {
+  let dials = 0
+  const adapter = new TicketNetworkAdapter({ retryMs: 300, getUrl: async () => { dials++; throw new Error('No sockets on this route') },
+    handshake: () => assert.fail('No socket opens') })
+  try {
+    adapter.hubAnswered()
+    assert.equal(dials, 0, 'an adapter that was never started does not dial')
+    adapter.connect('replica', {})
+    await waitFor(() => adapter.state === 'offline')
+    assert.equal(dials, 1)
+    adapter.hubAnswered()
+    await waitFor(() => dials === 2 && adapter.state === 'offline')
+    for (let index = 0; index < 5; index++) { adapter.hubAnswered(); await delay(10) }
+    assert.equal(dials, 2, 'further answers wait for the backoff')
+    await waitFor(() => dials === 3 && adapter.state === 'offline')
+    adapter.hubAnswered()
+    await waitFor(() => dials === 4)
+  } finally { adapter.disconnect() }
+  adapter.hubAnswered()
+  await delay(20)
+  assert.equal(dials, 4, 'a stopped adapter does not dial')
+})
+
 it('shuts down safely while a WebSocket handshake is still pending', { timeout: 5000 }, async () => {
   const directory = createTempDir('pardner-handshake-')
   const server = createServer()

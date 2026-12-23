@@ -164,6 +164,46 @@ it('a member notices a hub that goes silent without closing, keeps saving, and s
   assert.equal(pinged, false)
 })
 
+it('a member that waits to redial reconnects as soon as the hub answers a save check', { timeout: 60000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-redial-'))
+  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), env: {}, apiToken: randomUUID(), httpPort: 0, wsPort: 0, logger: {} })
+  let gate, replica
+  t.after(async () => {
+    await replica?.close()
+    await gate?.close()
+    await hub.stop()
+    await rm(root, { recursive: true, force: true })
+  })
+  await hub.start()
+  const project = await admitMembers(hub.store)
+  gate = await new NetworkGate({ httpUrl: `http://127.0.0.1:${hub.httpPort}`, wsUrl: `ws://127.0.0.1:${hub.wsPort}` }).start()
+  advertiseRoutes(hub, { http: [gate.httpUrl], ws: [gate.wsUrl] })
+  const until = async (condition, message) => {
+    const deadline = Date.now() + 20000
+    while (!condition()) {
+      assert.ok(Date.now() < deadline, message)
+      await delay(5)
+    }
+  }
+  replica = replicaRuntime(join(root, 'replica'), project, 0, { hubUrl: gate.httpUrl, hubWsUrl: gate.wsUrl, actors, retryMs: 150 })
+  await replica.init()
+  await until(() => replica.status().hubConnected && !replica.status().syncPending, 'the member never synced')
+  gate.partition()
+  const edit = await replica.execute({ operationId: randomUUID(), actorId: 'alice', type: 'task.create', payload: { title: 'While cut off' } })
+  assert.ok(edit.savedLocally && edit.syncPending)
+
+  // The backoff has reached its longest wait, and the network returns just after a failed dial.
+  const { adapter } = replica
+  let failedAt
+  adapter.on('transport-state', ({ state }) => { if (state === 'offline') failedAt = performance.now() })
+  await until(() => adapter.failures >= 6 && adapter.state === 'offline', 'the member never reached the longest wait')
+  gate.partition(false)
+  await until(() => replica.status().hubConnected, 'the member never came back')
+  assert.ok(performance.now() - failedAt < 3500, 'the member waited out the backoff of 4 s')
+  await until(() => !replica.status().syncPending, 'the edit was never confirmed')
+  assert.equal(hub.store.workspace.taskContext(edit.result.taskId).task.title, 'While cut off')
+})
+
 /** What `start()` settled with, and how long it took. */
 async function timed(start) {
   const started = performance.now()
