@@ -46,6 +46,11 @@ to-do closes the request while its mention stays pending, that a plain @mention
 has no `request`, and that a mention whose comment, assignee or completion can't
 be read says so instead of reporting the request open.
 
+`test/mention-reach.test.js` (in `npm run test:cli`) covers the warnings after a
+saved message: an @name that matches no one, a recipient whose machine is offline
+or was removed, and a hub that is gone or never answers. Expected: the message is
+saved each time, and a recipient whose machine is connected gives no warning.
+
 `pardner wait --after VERSION` uses the local board's Automerge heads. Save
 `boardVersion` from `pardner status` before inspecting the board, then wait for an
 Actor's mentions or a task's new comments with `--task`. The command returns all
