@@ -90,6 +90,37 @@ it('tells a desktop client grant holder to open the client when it is not runnin
     }
   })
 })
+it('blames the hub, not the client, when the client says the hub did not answer', async () => {
+  let details = { cause: 'Nothing arrived for 10000 ms' }
+  await fixture(async (directory, server) => {
+    const { grantFile } = await clientGrant(directory, server)
+    for (const args of [['mentions', 'pending'], ['mentions', 'claim-next', '--request-id', 'silent-hub-001']]) {
+      const { code, result } = await cli(directory, [...args, '--token-file', grantFile])
+      assert.equal(code, 1)
+      assert.equal(result.error.code, 'HUB_UNAVAILABLE', JSON.stringify(result.error))
+      assert.match(result.error.message, /cannot reach the one that hosts this project/)
+      assert.doesNotMatch(result.error.message, /pardner up|not running|authority/)
+    }
+    details = { status: 502 }
+    const refused = await cli(directory, ['mentions', 'pending', '--token-file', grantFile])
+    assert.equal(refused.result.error.message, 'Project authority unavailable; retry this attempt', 'a hub that answered is not called silent')
+  }, (req, res) => {
+    const board = req.url.endsWith('/automerge/status')
+    res.writeHead(board ? 200 : 503, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify(board ? { workspaceId: 'project-one', heads: [] }
+      : { code: 'HUB_UNAVAILABLE', error: 'Project authority unavailable; retry this attempt', details }))
+  })
+})
+it('says a client that accepts a request and never answers is slow, not stopped', { timeout: 30000 }, async () => {
+  await fixture(async (directory, server, listener) => {
+    const { grantFile } = await clientGrant(directory, server)
+    const { result } = await cli(directory, ['tasks', '--token-file', grantFile], { timeout: 20000 })
+    assert.equal(result.error.code, 'LOCAL_SERVICE_UNAVAILABLE', JSON.stringify(result.error))
+    assert.match(result.error.message, /did not answer in time/)
+    assert.doesNotMatch(result.error.message, /not running/)
+    listener.closeAllConnections()
+  }, () => {})
+})
 it('tells a desktop client grant holder to ask for a new grant when the client refuses it', async () => {
   await fixture(async (directory, server) => {
     const { grantFile, apiBase } = await clientGrant(directory, server)
