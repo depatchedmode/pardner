@@ -380,6 +380,24 @@ assignee, adds a comment and mentions the recipient in one operation. Supply the
 values keep their authors. Use `resolve TASK --field FIELD --value VALUE
 --revisions JSON` with all observed alternatives to choose a value.
 
+`comment`, `comment-edit`, `comment-resolve`, `todo add` and `handoff` save first,
+then check who the message reaches. When it may not reach someone, the result has
+a `warnings` list, also printed on stderr. The message stays saved, and each
+warning has a `code`, a `message` and `details`:
+
+| Code | Meaning |
+| --- | --- |
+| `MENTION_UNMATCHED` | An @name is nobody's handle, so it notifies nobody. When an Actor has that name, the message gives the handle to use. Names in code, links and email addresses are ignored |
+| `RECIPIENT_OFFLINE` | None of the recipient's machines is connected. They get the message when one reconnects. `details.lastSeenAt` is when the hub last saw one, or null |
+| `RECIPIENT_UNKNOWN` | The hub can't be asked who is online. They get the message once their machine and this one are both connected |
+| `RECIPIENT_HAS_NO_MACHINE` | The recipient has no machine in the project now. They can't get the message unless one is added |
+| `MENTIONS_UNCHECKED` | The check itself failed; `details.cause` says why |
+
+No warning means a recipient's machine is connected, not that they have read the
+message. The check starts after the save. It asks the hub only when the message
+notifies someone, and waits at most 3 seconds for it and 5 seconds in all. A
+standalone `pardner serve` has no other machines, so it checks only the names.
+
 For transport failures, retry the **same payload with the same operation ID**.
 An existing matching operation is replayed; reuse for a different payload returns
 `OPERATION_ID_REUSED`. A write without `--operation-id` gets a generated one, and

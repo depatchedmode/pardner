@@ -99,7 +99,10 @@ pardner todo add TASK --to NAME --message "What I need from you."
 - Comment when you learn something, not only at the end. Include what failed.
 - To reach someone, use `todo add`. A plain comment wakes only someone waiting
   on that task, and assigning a task wakes nobody. `@Name` works only with the
-  long handle in `pardner actors list`, and a miss gives no warning.
+  long handle in `pardner actors list`.
+- Read `warnings` in the result. The message is saved either way, but a warning
+  says that an @name matched no one, or that the person's machine is offline.
+  Don't wait on someone who is away; take other work.
 - Put text with several lines, backticks or `$` in a file, as in the second
   example. Text that starts with `--` is read as an option, so begin with a word.
 - If you find work you will not do now, add it so others can take it:

@@ -66,7 +66,7 @@ const groups = [
   },
   {
     name: 'cli', scripts: ['test:cli'],
-    files: names('bin/pardner.js lib/cli.js lib/cli-options.js lib/cli-errors.js lib/cli-trace.js lib/agent-trace.js lib/github-remote.js lib/local-connection.js support/cli-resources.js'),
+    files: names('bin/pardner.js lib/cli.js lib/cli-options.js lib/cli-errors.js lib/cli-trace.js lib/mention-reach.js lib/agent-trace.js lib/github-remote.js lib/local-connection.js support/cli-resources.js'),
   },
   {
     name: 'loopback', scripts: ['test:runtime'], files: ['lib/loopback.js'],
@@ -137,6 +137,9 @@ const groups = [
     files: names('scripts/selfhost79.py scripts/selfhost79-cloud.js support/selfhost79/checker.py support/selfhost79/probe.mjs support/selfhost79/fixture.json'),
     focused: [{ command: 'node --test test/selfhost79.test.js test/selfhost79-cloud.test.js', note: 'Offline artifact proof only; live attempts remain owner-gated' }],
   },
+  // Which typed @names match no Actor, read by the composer and by the CLI after a save.
+  { name: 'mention-names', scripts: ['test:cli', 'test:ui'], files: ['shared/mentions.js'],
+    focused: [{ command: 'node --test test/ui-mentions.test.js test/mention-reach.test.js', note: 'The composer hint and the CLI warnings' }] },
   // Browser fixtures: the local client with one or more people's replicas behind the workspace UI.
   { name: 'ui-fixtures', scripts: ['test:ui'], files: names('support/client-workspace.js test/event-copy.test.js') },
   { name: 'control-runtime', scripts: ['test:control-runtime'], files: names('scripts/control-runtime.py test/control_runtime_test.py') },
