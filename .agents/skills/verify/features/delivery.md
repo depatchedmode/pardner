@@ -70,8 +70,11 @@ offline merges and resolving concurrent assignments. Its idle agent check merges
 new work and an unrelated mention in one save. Both must appear before the
 cursor advances. Check that a mention alone wakes either scope for the selected
 Actor, and that an unscoped Actor wait, a scope without an Actor and a task
-comment wait each retain their own filters. `test/lifecycle-conformance.test.js`
-checks the local save barrier, an in-memory version and cancellation.
+comment wait each retain their own filters. The same file covers assignments made
+by someone else: new, changed, returned and reopened tasks wake the assignee, while
+its own claims, ended tasks and disputed assignments do not. `pardner-cli-mentions`
+assigns on the hub's machine and wakes an agent on another.
+`test/lifecycle-conformance.test.js` checks the local save barrier, an in-memory version and cancellation.
 When changing the scan, measure a 500-task goal after a comment, a task edit
 and a parent change. Check catch-up from an older version separately.
 

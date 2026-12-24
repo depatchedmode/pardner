@@ -169,7 +169,7 @@ it('waits for newly available work in a goal or vein across a read gap, restart 
   }
 })
 
-it('wakes an idle Actor for a question anywhere, without widening task or Actor-less waits', { timeout: 20000 }, async () => {
+it('wakes an idle Actor for a question or an assignment anywhere, without widening task or Actor-less waits', { timeout: 20000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-idle-'))
   const service = await startCliService(directory)
   const run = async (...args) => {
@@ -196,6 +196,15 @@ it('wakes an idle Actor for a question anywhere, without widening task or Actor-
       assert.deepEqual(result.result.events, [])
       assert.equal(result.result.boardVersion, direct.boardVersion)
     }
+    // Assigning is enough: no to-do and no mention. The agent's own claim of other work is not reported back to it.
+    const { revisions } = await run('show', outside)
+    await run('update', outside, '--assignee', 'builder', '--revisions', JSON.stringify({ assignee: revisions.assignee }))
+    const { revisions: open } = await run('show', taskId)
+    await run('update', taskId, '--assignee', 'builder', '--actor', 'builder', '--revisions', JSON.stringify({ assignee: open.assignee }))
+    const waiting = ['--after', direct.boardVersion, '--timeout', '1', '--actor', 'builder']
+    const given = await run('wait', '--goal', goalId, ...waiting)
+    assert.deepEqual(given.events, [{ type: 'assigned', actorId: 'alice', task: { id: outside, title: 'Elsewhere', veinIds: [], state: 'open' } }])
+    assert.deepEqual(await run('wait', ...waiting), given)
   } finally {
     await service.stop()
     await rm(directory, { recursive: true, force: true })
