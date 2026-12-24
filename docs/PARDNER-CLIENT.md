@@ -35,7 +35,8 @@ returns `NO_CONNECTION` and names that directory; pass `--data` for the
 directory `pardner up` already uses. Starting a client in a new directory creates
 a separate workspace. A saved client that does not answer is `CLIENT_NOT_RUNNING`
 and names the URL in `client-connection.json`; `pardner up --data` that same
-directory reopens it. A port that answers
+directory reopens it. `LOCAL_SERVICE_BLOCKED` means this process may not connect,
+as in a sandbox. The client may be running, so nothing is started or stopped. A port that answers
 but is not this client — including one that answers without both Pardner
 version headers — reports `PORT_IN_USE`; nothing is stopped. Without a login
 item, `pardner up --http-port PORT` starts this client on that port instead. Stop the detached

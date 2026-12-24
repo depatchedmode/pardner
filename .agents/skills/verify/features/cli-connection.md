@@ -44,6 +44,12 @@ Expected:
   The command does not create `client.log` or the connection file.
 - `client-connection.json` whose URL does not answer: `CLIENT_NOT_RUNNING`, the
   URL, and `pardner up --data` for that directory.
+- A connection the system denies (`EPERM` or `EACCES`, simulated by
+  `support/blocked-network.js`), for reads, writes, `wait`, `up`, `client status` and
+  `client stop`: `LOCAL_SERVICE_BLOCKED`, the URL and the system code in
+  `details.cause`. It says nothing was sent, never that a write may have applied, and
+  does not suggest starting Pardner. `up` starts nothing. On macOS check a real denial
+  with `sandbox-exec -p '(version 1)(allow default)(deny network-outbound)'`.
 - A process on that URL that rejects the client, or answers without both
   `X-Pardner-Registry-Version` and `X-Pardner-Schema-Version` headers:
   `PORT_IN_USE`, naming `client-connection.json`. `pardner up` starts nothing

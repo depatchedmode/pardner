@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startClient } from '../lib/client-service.js'
@@ -16,6 +16,7 @@ import { SCHEMA_VERSION } from '../lib/workspace-schema.js'
 import { acquireStorageLease } from '../lib/storage-lease.js'
 import { joinApproved } from '../support/enrollment.js'
 import { eventually, sameComputerRoute } from '../support/client-workspace.js'
+import { blockedNetwork } from '../support/blocked-network.js'
 import { unsignedWrite } from '../support/unsigned-peer.js'
 import { boardTasks, boardTodos } from '../support/work-oracle.js'
 
@@ -655,6 +656,25 @@ test('a client that stops between the readiness check and the request reports CL
     service.close()
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test('client commands say a sandbox blocked them, and up starts no second client', { timeout: 30000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-client-blocked-'))
+  try {
+    const connection = JSON.stringify({ url: 'http://127.0.0.1:49199', token: 'test-token' })
+    await writeFile(join(directory, 'client-connection.json'), connection, { mode: 0o600 })
+    for (const connectError of ['EPERM', 'EACCES']) {
+      for (const args of [['up'], ['client', 'status'], ['client', 'list'], ['client', 'stop']]) {
+        const error = await pardnerFailure([...args, '--data', directory], blockedNetwork(connectError))
+        assert.equal(error.code, 'LOCAL_SERVICE_BLOCKED', `${args.join(' ')}: ${error.code} ${error.message}`)
+        assert.ok(error.message.includes('http://127.0.0.1:49199'), error.message)
+        assert.doesNotMatch(error.message, /not running|start|pardner up/i)
+        assert.deepEqual(error.details, { cause: connectError })
+      }
+    }
+    assert.deepEqual(await readdir(directory), ['client-connection.json'], 'no client was started or prepared')
+    assert.equal(await readFile(join(directory, 'client-connection.json'), 'utf8'), connection)
+  } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
 test('pardner up reports PORT_IN_USE for a stale port held by another process and starts nothing', { timeout: 30000 }, async () => {
