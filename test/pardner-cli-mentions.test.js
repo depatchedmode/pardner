@@ -90,6 +90,14 @@ it('claims, releases, and acknowledges hub deliveries through a joined machineâ€
     assert.equal(stale.result.error.code, 'STALE_CLAIM')
     assert.equal((await run(['mentions', 'ack', retry.mention.id, '--claim-token', retry.claimToken])).acknowledged, true)
     assert.equal((await run(['mentions', 'pending'])).mentions.length, 0)
+    // A task assigned on the hub's machine wakes the agent waiting on its own, with no message.
+    const idle = await watch((await run(['status'])).boardVersion)
+    await alice.call(`/projects/${project.id}/api/automerge/operations`, { type: 'task.update', operationId: 'assign',
+      payload: { taskId, updates: { assignee: grant.actorId }, expectedRevisions: { assignee: [created.operationId] } } })
+    const assigned = await idle.output
+    assert.equal(assigned.code, 0, assigned.stdout + assigned.stderr)
+    assert.deepEqual(assigned.result.events, [{ type: 'assigned', actorId: project.actorId, task: { id: taskId, title: 'Durable agent inbox', veinIds: [], state: 'open' } }])
+    assert.equal((await run(['mentions', 'pending'])).mentions.length, 0, 'an assignment is not a delivery')
     // Without the hub, new leases are unavailable and say so; accepted work continues and saves locally.
     await alice.client.stop(); alice = null
     const unavailable = await cli(bob.directory, ['mentions', 'claim-next', '--request-id', 'offline-claim', '--token-file', grantFile])

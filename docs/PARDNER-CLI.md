@@ -563,21 +563,22 @@ a to-do. Automated delivery still uses the hub’s leases.
 `pardner wait` holds a connection to the local service until a matching change
 is saved on this machine. It makes no model requests. Choose at most one scope.
 
-- By default, wait for mentions of the selected Actor. Use `--actor` (Actor ID or,
-  in standalone mode, handle), `PARDNER_ACTOR`, or an agent grant from `--token-file`.
+- By default, wait for mentions of the selected Actor and for tasks someone else
+  assigns to it. Use `--actor` (Actor ID or, in standalone mode, handle), `PARDNER_ACTOR`, or an agent grant from `--token-file`.
 - With `--task TASK`, wait only for new comments on that task, including handoff comments.
 - With `--goal GOAL` or `--vein VEIN`, wait for tasks that become eligible for
   `open-work` in that scope. If an Actor is selected, the same wait also returns
-  their mentions anywhere in the project. Without an Actor, it returns only work.
+  their mentions and assignments anywhere in the project. Without an Actor, it returns
+  only work.
 
-An idle agent can use one goal or vein wait for both work and questions. A
-single save can deliver both `open-work` and `mention` events. Handle the whole
-batch before resuming from its `boardVersion`. Use `show` on `mention.taskId`
+An idle agent can use one goal or vein wait for work, questions and assignments.
+A single save can deliver `open-work`, `mention` and `assigned` events. Handle the
+whole batch before resuming from its `boardVersion`. Use `show` on `mention.taskId`
 to read a question, even if the task belongs to another goal.
 
-Use an updated local service and CLI. Older services may ignore the scope
-or watch only for work. Read the queue first and keep its version so a task
-or mention arriving before you start the wait is still reported.
+Use an updated local service and CLI. Older services may ignore the scope,
+watch only for work, or not report assignments. Read the queue first and keep
+its version so a task or mention arriving before you start the wait is still reported.
 
 ```sh
 queue=$(pardner --token-file builder.json open-work --goal "$goal" --all)
@@ -597,6 +598,16 @@ with the latest locally saved version. It skips tasks already available at both
 versions and tasks already claimed or ended when scanned. Changes that come and
 go between scans can therefore be absent. A wake neither assigns nor reserves
 work. Use `show` to check the current revisions before claiming a task.
+
+An assignment gives one `{ "type": "assigned", "actorId": ..., "task": ... }` event,
+with the Actor who assigned the task and the same compact task. It reports an open
+task that someone else assigned to the waiting Actor since the last scan, or reopened
+while it was still assigned to them. That includes a task given back and then returned,
+and one on a branch of an assigned task. The Actor's own claims are never reported, so
+it is safe to resume from a version saved before a claim. Competing assignments to
+different Actors are not reported until the conflict is resolved. A `handoff` gives both
+an `assigned` and a `mention` event. An assignment is not a delivery:
+`mentions claim-next` hands out mentions only.
 
 Save the **board version** before looking at the board. Pass it to `--after` at
 the end of the turn to catch matching records that arrived while you worked.
