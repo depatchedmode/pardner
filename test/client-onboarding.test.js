@@ -4,6 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
+import { connect } from 'node:net'
+import { Duplex } from 'node:stream'
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -1147,6 +1149,43 @@ test('enrollment normalises agent and device metadata at the boundary and leaves
   await alice.call(`/projects/${project.id}/join-requests/${request.id}/approve`, { code: request.code })
   const people = alice.client.project(project.id).people
   assert.ok(Object.values(people).every(person => person.devices.every(device => ['id,name', 'id,machineId,name'].includes(Object.keys(device).sort().join()))))
+})
+
+// An 'error' event nobody handles ends the whole client process, and every project it hosts.
+test('a refused upgrade whose caller has gone does not crash the client', { timeout: 30000 }, async t => {
+  const { client } = await fixture(t, 'Alice')
+  let reply = ''
+  const socket = new Duplex({ read() {}, write(chunk, _encoding, done) {
+    reply += chunk
+    done(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))
+  } })
+  const closed = new Promise(resolve => socket.once('close', resolve))
+  client.server.emit('upgrade', { url: '/nope', headers: { host: new URL(client.url).host } }, socket, Buffer.alloc(0))
+  await closed
+  assert.match(reply, /^HTTP\/1\.1 401/)
+  assert.equal(client.upgradeSockets.size, 0)
+})
+
+test('a caller that resets while its upgrade waits for the runtime does not crash the client', { timeout: 30000 }, async t => {
+  const { client, api } = await fixture(t, 'Alice')
+  const { result: { project } } = await api('/projects', { name: 'Reset', operationId: 'create' })
+  const { host, port, hostname } = new URL(client.url)
+  const start = client.runtime
+  let waiting, release
+  const reached = new Promise(resolve => { waiting = resolve }), gate = new Promise(resolve => { release = resolve })
+  client.runtime = async function (...args) { waiting(); await gate; return start.apply(this, args) }
+  t.after(() => { release(); client.runtime = start })
+  const caller = connect(port, hostname)
+  caller.on('error', () => {})
+  caller.write(`GET ${CLIENT_API}/replica/${project.id}/native HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`)
+  await reached
+  const [socket] = client.upgradeSockets
+  const closed = new Promise(resolve => socket.once('close', resolve))
+  caller.resetAndDestroy()
+  await closed
+  release()
+  await Promise.all(client.upgrades)
+  assert.equal(client.upgradeSockets.size, 0)
 })
 
 test('a handshake that ws aborts does not leak the upstream runtime socket', { timeout: 30000 }, async t => {
