@@ -46,6 +46,11 @@ to-do closes the request while its mention stays pending, that a plain @mention
 has no `request`, and that a mention whose comment, assignee or completion can't
 be read says so instead of reporting the request open.
 
+`test/mention-reach.test.js` (in `npm run test:cli`) covers the warnings after a
+saved message: an @name that matches no one, a recipient whose machine is offline
+or was removed, and a hub that is gone or never answers. Expected: the message is
+saved each time, and a recipient whose machine is connected gives no warning.
+
 `pardner wait --after VERSION` uses the local board's Automerge heads. Save
 `boardVersion` from `pardner status` before inspecting the board, then wait for an
 Actor's mentions or a task's new comments with `--task`. The command returns all
@@ -65,8 +70,11 @@ offline merges and resolving concurrent assignments. Its idle agent check merges
 new work and an unrelated mention in one save. Both must appear before the
 cursor advances. Check that a mention alone wakes either scope for the selected
 Actor, and that an unscoped Actor wait, a scope without an Actor and a task
-comment wait each retain their own filters. `test/lifecycle-conformance.test.js`
-checks the local save barrier, an in-memory version and cancellation.
+comment wait each retain their own filters. The same file covers assignments made
+by someone else: new, changed, returned and reopened tasks wake the assignee, while
+its own claims, ended tasks and disputed assignments do not. `pardner-cli-mentions`
+assigns on the hub's machine and wakes an agent on another.
+`test/lifecycle-conformance.test.js` checks the local save barrier, an in-memory version and cancellation.
 When changing the scan, measure a 500-task goal after a comment, a task edit
 and a parent change. Check catch-up from an older version separately.
 

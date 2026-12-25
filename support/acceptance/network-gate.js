@@ -12,13 +12,16 @@ export class NetworkGate {
     this.targetHttp = new URL(httpUrl)
     this.targetWs = new URL(wsUrl ?? httpUrl)
     this.connected = true
+    this.silent = false
     this.sockets = new Set()
+    this.tunnels = new Set()
     this.drops = []
     this.slow = []
     this.holds = []
     this.events = []
     this.http = createServer((incoming, outgoing) => {
       if (!this.connected) { incoming.socket.destroy(); return }
+      if (this.silent) return this.hold(incoming)
       const path = incoming.url.split('?')[0]
       const candidates = this.drops.filter(drop => drop.remaining && path.endsWith(drop.path))
       const holds = this.holds.filter(hold => path.endsWith(hold.path))
@@ -41,6 +44,7 @@ export class NetworkGate {
     this.http.on('upgrade', (incoming, socket, head) => {
       this.track(socket)
       if (!this.connected) { socket.destroy(); return }
+      if (this.silent) return socket.resume()
       const upstream = connect({ host: this.targetHttp.hostname, port: Number(this.targetHttp.port) })
       this.track(upstream)
       // Re-send the upgrade request with the target as Host, as a reverse proxy would.
@@ -51,19 +55,28 @@ export class NetworkGate {
       }
       upstream.write(`${lines.join('\r\n')}\r\n\r\n`)
       if (head?.length) upstream.write(head)
-      socket.pipe(upstream).pipe(socket)
-      socket.on('close', () => upstream.destroy())
-      upstream.on('close', () => socket.destroy())
+      this.tunnel(socket, upstream)
     })
     this.ws = createTcpServer(socket => {
       this.track(socket)
       if (!this.connected) { socket.destroy(); return }
+      if (this.silent) return socket.resume()
       const upstream = connect({ host: this.targetWs.hostname, port: Number(this.targetWs.port) })
       this.track(upstream)
-      socket.pipe(upstream).pipe(socket)
-      socket.on('close', () => upstream.destroy())
-      upstream.on('close', () => socket.destroy())
+      this.tunnel(socket, upstream)
     })
+  }
+
+  /** Relays between two sockets, and closes each with the other unless the gate is silent. */
+  tunnel(socket, upstream) {
+    socket.pipe(upstream).pipe(socket)
+    for (const [near, far] of [[socket, upstream], [upstream, socket]]) {
+      this.tunnels.add(near)
+      near.on('close', () => {
+        this.tunnels.delete(near)
+        if (!this.silent) far.destroy()
+      })
+    }
   }
 
   forward(incoming, outgoing, drop, body) {
@@ -127,8 +140,20 @@ export class NetworkGate {
 
   partition(blocked = true) {
     this.connected = !blocked
+    this.silent = false
     this.events.push({ type: blocked ? 'partition' : 'heal', at: Date.now() })
     if (blocked) for (const socket of this.sockets) socket.destroy()
+  }
+
+  /**
+   * The far machine falls asleep or drops off the network: open connections stay open and carry nothing, and new ones
+   * are accepted and never answered. Undo with `partition()`, which closes them, then `partition(false)`.
+   */
+  silence() {
+    this.silent = true
+    this.events.push({ type: 'silence', at: Date.now() })
+    // Unpiped sockets drain what arrives, so each end sees an open connection that carries nothing.
+    for (const socket of this.tunnels) socket.unpipe().resume()
   }
 
   /**

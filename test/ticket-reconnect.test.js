@@ -1,6 +1,7 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocketServer } from 'ws'
@@ -60,6 +61,29 @@ it('renews its ticket after a stalled handshake and connects without restarting'
   }
 })
 
+it('dials at once when the hub answers elsewhere, and only once between the dials of the backoff', { timeout: 10000 }, async () => {
+  let dials = 0
+  const adapter = new TicketNetworkAdapter({ retryMs: 300, getUrl: async () => { dials++; throw new Error('No sockets on this route') },
+    handshake: () => assert.fail('No socket opens') })
+  try {
+    adapter.hubAnswered()
+    assert.equal(dials, 0, 'an adapter that was never started does not dial')
+    adapter.connect('replica', {})
+    await waitFor(() => adapter.state === 'offline')
+    assert.equal(dials, 1)
+    adapter.hubAnswered()
+    await waitFor(() => dials === 2 && adapter.state === 'offline')
+    for (let index = 0; index < 5; index++) { adapter.hubAnswered(); await delay(10) }
+    assert.equal(dials, 2, 'further answers wait for the backoff')
+    await waitFor(() => dials === 3 && adapter.state === 'offline')
+    adapter.hubAnswered()
+    await waitFor(() => dials === 4)
+  } finally { adapter.disconnect() }
+  adapter.hubAnswered()
+  await delay(20)
+  assert.equal(dials, 4, 'a stopped adapter does not dial')
+})
+
 it('shuts down safely while a WebSocket handshake is still pending', { timeout: 5000 }, async () => {
   const directory = createTempDir('pardner-handshake-')
   const server = createServer()
@@ -116,6 +140,103 @@ it('a slow sealed welcome can finish within the handshake budget while local rea
     slow.abort()
     adapter.disconnect()
     hub.disconnect()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+/** Runs `run` with a hub that sends no pings of its own but answers them, and a member connected to it with a short silence limit. */
+async function withQuietHub(run) {
+  const project = testProject()
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await once(server, 'listening')
+  const route = `ws://127.0.0.1:${server.address().port}/`
+  const hub = new HubNetworkAdapter(server, project.owner.machineId, () => true)
+  Object.assign(hub, { peerId: 'hub', wireId: `${project.owner.machineId}/hub`, peerMetadata: {} })
+  const sockets = []
+  server.on('connection', socket => {
+    sockets.push(socket)
+    void respondHandshake(socket, { projectId: project.projectId, key: project.owner, role: 'hub', acceptRoute: () => true,
+      admit: async () => ({ records: project.all }) })
+      .then(({ frames, initiator }) => hub.admit(frames, initiator.machineId)).catch(() => socket.terminate())
+  })
+  const adapter = new TicketNetworkAdapter({ silenceMs: 300, retryMs: 60000, getUrl: async () => route,
+    handshake: (socket, signal) => initiateHandshake(socket, { key: project.keys[0], projectId: project.projectId, route, role: 'replica', signal }) })
+  try {
+    adapter.connect('replica', {})
+    await waitFor(() => adapter.state === 'connected')
+    await run({ adapter, socket: sockets[0], sockets })
+  } finally {
+    adapter.disconnect()
+    hub.disconnect()
+    await new Promise(resolve => server.close(resolve))
+  }
+}
+
+it('drops a hub that pings and then goes silent', { timeout: 5000 }, () => withQuietHub(async ({ adapter, socket }) => {
+  const states = []
+  adapter.on('transport-state', state => states.push(state))
+  let asked = 0
+  adapter.child.socket.ping = () => { asked++ }
+  for (let index = 0; index < 6; index++) { socket.ping(); await delay(100) }
+  assert.equal(adapter.state, 'connected', 'pings keep the connection')
+  assert.equal(asked, 0, 'a hub that pings is not asked')
+  await waitFor(() => adapter.state === 'offline')
+  assert.equal(asked, 1)
+  assert.deepEqual(states.map(({ state, error, code }) => ({ state, error, code })), [{ state: 'offline', error: 'The hub stopped answering', code: null }])
+}))
+
+it('keeps an idle connection over a route that passes no pings on, by asking', { timeout: 5000 }, () => withQuietHub(async ({ adapter, socket, sockets }) => {
+  let asked = 0
+  socket.on('ping', () => { asked++ })
+  await delay(1500)
+  assert.equal(adapter.state, 'connected')
+  assert.equal(sockets.length, 1)
+  assert.ok(asked >= 2, `asked ${asked} times`)
+}))
+
+it('keeps a hub whose long message is still arriving, though no ping fits between its parts', { timeout: 5000 }, () => withQuietHub(async ({ adapter, socket }) => {
+  // One frame, sent slowly: ws reports nothing until its last byte, and the hub can answer no ping until then.
+  const frame = Buffer.concat([Buffer.of(0x89, 100), Buffer.alloc(100)])
+  adapter.child.socket.ping = () => {}
+  const arrived = once(adapter.child.socket, 'ping')
+  for (let index = 0; index < frame.length; index += 17) {
+    socket._socket.write(frame.subarray(index, index + 17))
+    await delay(150)
+    assert.equal(adapter.state, 'connected', `dropped after ${index} bytes`)
+  }
+  await arrived
+}))
+
+it('keeps a hub that was heard while this process stalled', { timeout: 5000 }, () => withQuietHub(async ({ adapter, socket }) => {
+  adapter.child.socket.ping = () => {}
+  await new Promise(resolve => socket.ping(resolve))
+  const until = performance.now() + 500
+  while (performance.now() < until) { /* Hold the event loop past the limit with a ping unread. */ }
+  await delay(80)
+  assert.equal(adapter.state, 'connected')
+}))
+
+it('reads what arrives together with the upgrade', { timeout: 5000 }, async () => {
+  const server = createServer()
+  let raw
+  server.on('upgrade', (request, socket) => {
+    raw = socket
+    const accept = createHash('sha1').update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
+    socket.write(Buffer.concat([Buffer.from(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`),
+      Buffer.of(0x89, 0, 0x81, 2), Buffer.from('hi')]))
+    socket.on('error', () => {})
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const received = Promise.withResolvers()
+  const adapter = new TicketNetworkAdapter({ getUrl: async () => `ws://127.0.0.1:${server.address().port}/`,
+    handshake: socket => new Promise(() => socket.on('message', data => received.resolve(data.toString()))) })
+  try {
+    adapter.connect('replica', {})
+    assert.equal(await Promise.race([received.promise, delay(2000)]), 'hi')
+  } finally {
+    adapter.disconnect()
+    raw?.destroy()
     await new Promise(resolve => server.close(resolve))
   }
 })

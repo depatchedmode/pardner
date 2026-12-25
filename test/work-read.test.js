@@ -589,3 +589,118 @@ it('wakes an idle agent with both open work and project-wide mentions from one s
     } finally { close() }
   })
 })
+
+describe('waiting for tasks someone else assigns', () => {
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const version = workspace => work(workspace, { kind: 'open' }).boardVersion
+  const assign = (workspace, taskId, assignee, actorId = 'alice') => command(workspace, 'task.update', updates(workspace, taskId, { assignee }), actorId)
+  const end = (workspace, taskId, outcome, actorId = 'alice') => command(workspace, 'task.update', updates(workspace, taskId, { outcome }), actorId)
+  const assigned = (id, title, actorId = 'alice', veinIds = []) => ({ type: 'assigned', actorId, task: { id, title, veinIds, state: 'open' } })
+
+  it('wakes the assignee in any scope for a new, reassigned, returned or reopened task', { timeout: 30000 }, async () => {
+    await withWorkspaces(async workspace => {
+      const { result: { veinId, goalId } } = await command(workspace, 'vein.create', { title: 'Watched', goal: { title: 'Goal' } })
+      const { result: { veinId: elsewhere } } = await command(workspace, 'vein.create', { title: 'Elsewhere', goal: { title: 'Other' } })
+      const { watch, close } = watchWork(workspace)
+      try {
+        const start = version(workspace)
+        const live = [{}, { goalId }, { veinId }].map(scope => watch({ ...scope, actorId: 'builder' }))
+        const { result: { taskId } } = await command(workspace, 'task.create', { title: 'For builder', assignee: 'builder', veinIds: [elsewhere] })
+        const expected = [assigned(taskId, 'For builder', 'alice', [elsewhere])]
+        for (const waiting of [...live, watch({ actorId: 'builder' }, start)]) assert.deepEqual((await waiting).events, expected)
+
+        // Neither other Actors, a wait with no Actor nor a wait on that task's comments is woken.
+        const seen = version(workspace)
+        for (const scope of [{ actorId: 'reviewer' }, { goalId }, { taskId, actorId: 'builder' }]) {
+          assert.equal((await watch(scope, start, 10)).reason, 'timeout', JSON.stringify(scope))
+        }
+        assert.equal((await watch({ actorId: 'builder' }, seen, 10)).reason, 'timeout', 'an assignment already reported stays quiet')
+
+        // An edit of another field, or a move, is not an assignment.
+        await command(workspace, 'task.update', updates(workspace, taskId, { description: 'More detail' }))
+        await command(workspace, 'task.link-vein', { veinId, taskId })
+        assert.equal((await watch({ actorId: 'builder' }, seen, 10)).reason, 'timeout')
+
+        // Given back and returned between two waits: the assignee is the same at both versions, but the request is new.
+        const working = version(workspace)
+        await assign(workspace, taskId, 'alice', 'builder')
+        await assign(workspace, taskId, 'builder')
+        assert.deepEqual((await watch({ actorId: 'builder' }, working)).events, [assigned(taskId, 'For builder', 'alice', [veinId, elsewhere].sort())])
+
+        await end(workspace, taskId, 'completed', 'builder')
+        const ended = version(workspace)
+        await settle()
+        await end(workspace, taskId, null, 'bob')
+        assert.deepEqual((await watch({ actorId: 'builder' }, ended)).events, [assigned(taskId, 'For builder', 'bob', [veinId, elsewhere].sort())])
+
+        // A branch keeps the assignee, so branching someone's task gives them another.
+        const unbranched = version(workspace)
+        const { result: { branchId } } = await command(workspace, 'task.branch', { taskId, name: 'Second approach' })
+        assert.deepEqual((await watch({ actorId: 'builder' }, unbranched)).events.map(({ type, actorId, task }) => [type, actorId, task.id]), [['assigned', 'alice', branchId]])
+      } finally { close() }
+    })
+  })
+
+  it('stays quiet for the Actor’s own claims and for tasks that ended or moved on', { timeout: 30000 }, async () => {
+    await withWorkspaces(async workspace => {
+      const { watch, close } = watchWork(workspace)
+      const quiet = async (after, message) => assert.equal((await watch({ actorId: 'builder' }, after, 10)).reason, 'timeout', message)
+      try {
+        const start = version(workspace)
+        // The agent loop saves its place before it reads, so its own claim falls inside the next wait.
+        const { result: { taskId } } = await command(workspace, 'task.create', { title: 'Claimed' })
+        await assign(workspace, taskId, 'builder', 'builder')
+        await quiet(start, 'claiming a task that arrived in the same gap')
+        await command(workspace, 'task.create', { title: 'Mine', assignee: 'builder' }, 'builder')
+        await quiet(start, 'creating a task for oneself')
+        await end(workspace, taskId, 'completed', 'builder')
+        await quiet(start, 'ending it')
+        await settle()
+        const ended = version(workspace)
+        await end(workspace, taskId, null, 'builder')
+        await quiet(ended, 'reopening one’s own task')
+
+        const { result: { taskId: moved } } = await command(workspace, 'task.create', { title: 'Moved on', assignee: 'builder' })
+        await assign(workspace, moved, 'reviewer')
+        const { result: { taskId: done } } = await command(workspace, 'task.create', { title: 'Done', assignee: 'builder' })
+        await end(workspace, done, 'abandoned')
+        await quiet(start, 'assignments that no longer stand')
+      } finally { close() }
+    })
+  })
+
+  it('waits for a disputed assignment to be settled, and reports a handoff with its mention', { timeout: 30000 }, async () => {
+    await withWorkspaces(async (left, create) => {
+      const { result: { taskId } } = await command(left, 'task.create', { title: 'Disputed' })
+      const right = await create(left)
+      const { watch, close } = watchWork(left)
+      try {
+        const start = version(left)
+        await assign(left, taskId, 'reviewer')
+        await assign(right, taskId, 'builder', 'bob')
+        left.handle.merge(right.handle)
+        await left.repo.flush([left.handle.documentId])
+        const disputed = version(left)
+        assert.equal((await watch({ actorId: 'builder' }, start, 10)).reason, 'timeout')
+        await command(left, 'task.resolve', { taskId, field: 'assignee', value: 'builder', expectedRevisions: left.taskContext(taskId).revisions.assignee })
+        for (const after of [start, disputed]) assert.deepEqual((await watch({ actorId: 'builder' }, after)).events, [assigned(taskId, 'Disputed')])
+
+        const before = version(left)
+        const { result: { mentionIds } } = await command(left, 'task.handoff', { taskId, to: 'reviewer', message: 'Over to you', expectedRevisions: { assignee: left.taskContext(taskId).revisions.assignee } }, 'builder')
+        const { events } = await watch({ actorId: 'reviewer' }, before)
+        assert.deepEqual(events.map(event => event.type).sort(), ['assigned', 'mention'])
+        assert.deepEqual(events.find(event => event.type === 'mention').mention.id, mentionIds[0])
+
+        // A second copy of an assignment already reported, under its own key, is not a new one.
+        const seen = version(left)
+        const key = `${taskId}:assignee`
+        const copy = plain(left.handle.doc().threadFields[key])
+        left.handle.change(doc => { doc.threadFields[key] = copy })
+        await left.repo.flush([left.handle.documentId])
+        const resumed = await watch({ actorId: 'reviewer' }, seen, 20)
+        assert.equal(resumed.reason, 'timeout')
+        assert.notEqual(resumed.boardVersion, seen)
+      } finally { close() }
+    })
+  })
+})

@@ -173,8 +173,9 @@ directory, and `pardner serve --data` for that same directory. A service that
 answers and rejects the credential stays `AUTH_REQUIRED` and still names the
 directory. When the URL is a desktop client's project API (the `apiBase` of a
 `client agent-grant` file), the same two codes name the client instead: a client
-that does not answer says it is not running at that URL and to open it with
-`pardner up`, and a refused grant says to ask for a new one with `pardner client
+that refuses the connection says it is not running at that URL and to open it with
+`pardner up`, one that accepts a request and stays silent says it did not answer
+in time, and a refused grant says to ask for a new one with `pardner client
 agent-grant --project ID --output-file FILE`. Client commands use `client-connection.json` the same way: a missing
 file is `NO_CONNECTION`, a client that does not answer is `CLIENT_NOT_RUNNING`,
 and a process that answers but is not this client (it rejects the token, or it
@@ -379,6 +380,24 @@ assignee, adds a comment and mentions the recipient in one operation. Supply the
 values keep their authors. Use `resolve TASK --field FIELD --value VALUE
 --revisions JSON` with all observed alternatives to choose a value.
 
+`comment`, `comment-edit`, `comment-resolve`, `todo add` and `handoff` save first,
+then check who the message reaches. When it may not reach someone, the result has
+a `warnings` list, also printed on stderr. The message stays saved, and each
+warning has a `code`, a `message` and `details`:
+
+| Code | Meaning |
+| --- | --- |
+| `MENTION_UNMATCHED` | An @name is nobody's handle, so it notifies nobody. When an Actor has that name, the message gives the handle to use. Names in code, links and email addresses are ignored |
+| `RECIPIENT_OFFLINE` | None of the recipient's machines is connected. They get the message when one reconnects. `details.lastSeenAt` is when the hub last saw one, or null |
+| `RECIPIENT_UNKNOWN` | The hub can't be asked who is online. They get the message once their machine and this one are both connected |
+| `RECIPIENT_HAS_NO_MACHINE` | The recipient has no machine in the project now. They can't get the message unless one is added |
+| `MENTIONS_UNCHECKED` | The check itself failed; `details.cause` says why |
+
+No warning means a recipient's machine is connected, not that they have read the
+message. The check starts after the save. It asks the hub only when the message
+notifies someone, and waits at most 3 seconds for it and 5 seconds in all. A
+standalone `pardner serve` has no other machines, so it checks only the names.
+
 For transport failures, retry the **same payload with the same operation ID**.
 An existing matching operation is replayed; reuse for a different payload returns
 `OPERATION_ID_REUSED`. A write without `--operation-id` gets a generated one, and
@@ -544,21 +563,22 @@ a to-do. Automated delivery still uses the hub’s leases.
 `pardner wait` holds a connection to the local service until a matching change
 is saved on this machine. It makes no model requests. Choose at most one scope.
 
-- By default, wait for mentions of the selected Actor. Use `--actor` (Actor ID or,
-  in standalone mode, handle), `PARDNER_ACTOR`, or an agent grant from `--token-file`.
+- By default, wait for mentions of the selected Actor and for tasks someone else
+  assigns to it. Use `--actor` (Actor ID or, in standalone mode, handle), `PARDNER_ACTOR`, or an agent grant from `--token-file`.
 - With `--task TASK`, wait only for new comments on that task, including handoff comments.
 - With `--goal GOAL` or `--vein VEIN`, wait for tasks that become eligible for
   `open-work` in that scope. If an Actor is selected, the same wait also returns
-  their mentions anywhere in the project. Without an Actor, it returns only work.
+  their mentions and assignments anywhere in the project. Without an Actor, it returns
+  only work.
 
-An idle agent can use one goal or vein wait for both work and questions. A
-single save can deliver both `open-work` and `mention` events. Handle the whole
-batch before resuming from its `boardVersion`. Use `show` on `mention.taskId`
+An idle agent can use one goal or vein wait for work, questions and assignments.
+A single save can deliver `open-work`, `mention` and `assigned` events. Handle the
+whole batch before resuming from its `boardVersion`. Use `show` on `mention.taskId`
 to read a question, even if the task belongs to another goal.
 
-Use an updated local service and CLI. Older services may ignore the scope
-or watch only for work. Read the queue first and keep its version so a task
-or mention arriving before you start the wait is still reported.
+Use an updated local service and CLI. Older services may ignore the scope,
+watch only for work, or not report assignments. Read the queue first and keep
+its version so a task or mention arriving before you start the wait is still reported.
 
 ```sh
 queue=$(pardner --token-file builder.json open-work --goal "$goal" --all)
@@ -578,6 +598,16 @@ with the latest locally saved version. It skips tasks already available at both
 versions and tasks already claimed or ended when scanned. Changes that come and
 go between scans can therefore be absent. A wake neither assigns nor reserves
 work. Use `show` to check the current revisions before claiming a task.
+
+An assignment gives one `{ "type": "assigned", "actorId": ..., "task": ... }` event,
+with the Actor who assigned the task and the same compact task. It reports an open
+task that someone else assigned to the waiting Actor since the last scan, or reopened
+while it was still assigned to them. That includes a task given back and then returned,
+and one on a branch of an assigned task. The Actor's own claims are never reported, so
+it is safe to resume from a version saved before a claim. Competing assignments to
+different Actors are not reported until the conflict is resolved. A `handoff` gives both
+an `assigned` and a `mention` event. An assignment is not a delivery:
+`mentions claim-next` hands out mentions only.
 
 Save the **board version** before looking at the board. Pass it to `--after` at
 the end of the turn to catch matching records that arrived while you worked.
@@ -657,9 +687,10 @@ or can’t read what the request’s status comes from (the comment’s assignee
 completion, or the maps holding them), `request` has `id` and `open` null and
 `unreadable` says why, rather than guessing that the request is open.
 
-New dispatch requires the hub. `HUB_UNAVAILABLE` does not prevent an agent from
-continuing accepted work and saving comments or task operations locally. External
-side effects still need harness-level idempotency; a delivery acknowledgement is
+New dispatch requires the hub. When its computer is silent, these commands
+and `presence` say it cannot be reached with `HUB_UNAVAILABLE` after about 10 s. That does not
+prevent an agent from continuing accepted work and saving comments or task
+operations locally. External side effects still need harness-level idempotency; a delivery acknowledgement is
 not an exactly-once execution guarantee.
 
 ## Results and verification

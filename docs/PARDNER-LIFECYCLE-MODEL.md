@@ -1341,3 +1341,25 @@ its `find` text had not matched `lib/workspace-runtime.js` since the hub route
 checks (#256) were added, so the runner would have refused it. No invariant,
 witness or model mutation changed. `test/ack-step.test.js` drives `ackStep`
 directly over seeded rounds and checks `AckedHeadsPersisted` in its own world.
+
+## Redial on a hub answer mapping review
+
+Only `lib/workspace-runtime.js` changed among the mapped files, and only in
+`requestHub()`. A verified answer now also calls the adapter's `hubAnswered()`,
+which may dial the sync socket at once instead of waiting out the backoff. The
+answer is returned unchanged, and every error is still noted and rethrown.
+
+- Dialling earlier only makes native sync possible sooner. `SyncUp` and
+  `SyncDown` are unfair and already allow any delay.
+- The call runs before the answer reaches `synchronizeAcknowledgement()`, awaits
+  nothing and changes no board, head, hub session or save. The reply through the
+  second flush is still one synchronous step (`ReplicaReceive`,
+  `ReplicaAckCommit`).
+- It adds no timer. A held hub is still dialled only when `holdMs` allows, and a
+  stopped adapter does not dial, so shutdown is unchanged (`StoreCloseBegin`,
+  `StoreCloseComplete`).
+
+Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
+`BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
+and `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
+witness or mutation text changed.

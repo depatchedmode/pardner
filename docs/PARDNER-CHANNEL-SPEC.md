@@ -110,7 +110,14 @@ Production retries start at one second and reach a four-second cap.
 | 3, 4 | Reserved for sealed ping and pong in #258. Empty payload. |
 
 The WebSocket limit is 100 MiB including the type and tag. WebSocket control
-ping/pong every five seconds keeps the route open until #258. The adapter
+ping/pong every five seconds keeps the route open until #258. A replica drops
+the socket and dials again when nothing has arrived for 15 s, three pings, since
+a hub that sleeps or loses its network closes nothing. Any bytes count, so a long
+message is not cut. After 10 s of silence the replica sends a WebSocket ping of
+its own, so a route that keeps the hub's pings to itself is not cut for being idle.
+While cut off, a replica dials after 1 s, 2 s and then every 4 s. An
+authenticated answer to one of its HTTP requests shows the hub is back, so it
+then dials at once, at most once between two of those dials. The adapter
 accepts one Repo join with supported protocol list containing `"1"`. Its
 sender ID has the format `<authenticated machine DID>/<Repo peer ID>`.
 The suffix is 1–128 ASCII alphanumeric, underscore or hyphen characters.
@@ -412,8 +419,9 @@ withhold data. Its signed answer identifies the signer and request; a replica
 needs independent evidence to detect a lie. A stale replica may still accept
 an authorized removal from an admin it has yet to learn was removed
 ([#255](https://github.com/depatchedmode/pardner/issues/255)). The shipped hub's
-WebSocket ping proves reachability only to the relay path. A hub, or anything
-on the path, that sends a byte at least every 10 s can hold a request open.
+WebSocket ping proves reachability only to the relay path: something on that
+path that keeps sending pings can make a silent hub look connected. A hub,
+or anything on the path, that sends a byte at least every 10 s can hold a request open.
 A replica's persistence acknowledgement and its attribution lookups each keep
 one request in flight, so such a hub delays their next attempt. Local work
 continues to save. A review of the
