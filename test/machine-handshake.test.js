@@ -92,6 +92,34 @@ test('the exchange over a socket admits a member and offers records only after b
   } finally { await pair.close() }
 })
 
+test('a member that holds every record gets a welcome without them, and still judges both machines itself', async () => {
+  const project = testProject({ members: 2 })
+  const [first, second] = project.records
+  const wrong = [project.genesis, second]
+  for (const [known, received, name] of [
+    [[...project.all].reverse(), [], 'every record, in any order'],
+    [[project.genesis, first], project.all, 'one record behind'],
+    [[...project.all, project.remove(project.stranger)], project.all, 'one record ahead'],
+    [[], project.all, 'a first join'],
+  ]) {
+    const pair = await socketPair()
+    try {
+      const responding = respondHandshake(pair.socket, { key: project.owner, projectId: project.projectId, role: 'hub', acceptRoute: () => true,
+        admit: async () => ({ records: project.all, documentUrl: 'automerge:x' }) })
+      const result = await initiateHandshake(pair.client, { key: project.keys[0], projectId: project.projectId, route: ROUTE, role: 'replica', knownRecords: () => known })
+      await responding
+      assert.deepEqual(result.records, received, name)
+      assert.equal(result.documentUrl, 'automerge:x')
+    } finally { await pair.close() }
+  }
+  // A machine whose own records do not admit it is refused by its own check, even if a false claim silenced the hub's.
+  const pair = await socketPair()
+  try {
+    respondHandshake(pair.socket, { key: project.owner, projectId: project.projectId, role: 'hub', acceptRoute: () => true, admit: async () => ({ records: wrong }) }).catch(() => {})
+    await assert.rejects(initiateHandshake(pair.client, { key: project.keys[0], projectId: project.projectId, route: ROUTE, role: 'replica', knownRecords: () => wrong }), { code: 'NOT_MEMBER' })
+  } finally { await pair.close() }
+})
+
 test('a restore cannot obtain records with a different member key or a removed pinned key', async () => {
   const project = testProject({ members: 2 })
   const [replica, responder] = project.keys
@@ -391,6 +419,18 @@ test('both signed HTTP handshake steps require status 200 and recover on the nex
     assert.equal(requests.length, 0)
     unexpected = false
     assert.equal((await client.request('/people')).caller, project.keys[0].machineId)
+  }
+})
+
+test('a member that holds every record opens an HTTP session without receiving them again', async () => {
+  const project = testProject({ members: 2 })
+  for (const [known, received] of [[project.all, 0], [[project.genesis, project.records[0]], project.all.length], [[], project.all.length]]) {
+    const { client } = sessions(project)
+    client.knownRecords = async () => known
+    let welcomed = null
+    client.onWelcome = welcome => { welcomed = welcome.records.length }
+    assert.equal((await client.request('/people')).caller, project.keys[0].machineId)
+    assert.equal(welcomed, received)
   }
 })
 
