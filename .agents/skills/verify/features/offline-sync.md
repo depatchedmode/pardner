@@ -104,6 +104,11 @@ board and its signature document share.
 and backstop compaction, and interrupted packing with a pinned checkpoint.
 `test/storage-open-compaction.test.js` covers compaction of a store opened
 soft-due.
+`test/split-values.test.js` covers a large batch of received changes: the memory
+it takes, and on generated histories the same saved bytes, patches, sync state,
+reply and refusals as Automerge gives without the split.
+`SPLIT_VALUES_ROUNDS=150` runs a longer search, and `SPLIT_VALUES_FIRST=151` one
+from a later seed.
 The reopened board has the upstream loader's heads and view, through kills
 during and just after open, with Activity equal once it is derived again;
 overlapping snapshots with concurrent incremental tails load whole. An intact
