@@ -120,6 +120,15 @@ Production retries start at one second and reach a four-second cap.
 | 1 | UTF-8 JSON control message |
 | 2 | Native Automerge Repo CBOR message |
 | 3, 4 | Reserved for sealed ping and pong in #258. Empty payload. |
+| 6 | A native Automerge Repo CBOR message compressed with raw DEFLATE |
+
+Byte 6 is negotiated inside the sealed handshake: the initiator's confirmation
+carries `deflate: true`, and a hub that reads such frames answers with the same
+field in its `welcome`. Either end may then send a payload of 512 bytes to 16 MiB
+as byte 6. A frame of byte 6 that was not negotiated, is malformed or expands
+past 16 MiB cuts the socket. Older versions leave the field out, so they are only
+ever sent byte 2. Each message is compressed on its own. Its sealed length then
+depends on how much its content repeats, as well as on how much there is.
 
 The WebSocket limit is 100 MiB including the type and tag. WebSocket control
 ping/pong every five seconds keeps the route open until #258. A replica drops

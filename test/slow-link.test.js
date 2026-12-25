@@ -21,9 +21,9 @@ import { admitMembers, advertiseRoutes, handshakeSocket, hubRuntime, replicaRunt
 // apart, and one cut in the middle is sent again from its start, so sync over such a link would never finish.
 
 const actors = [{ id: 'alice', handle: 'alice', kind: 'human' }]
-/** About 1 Mbps. Each direction below then carries one message of about 1.5 MB, for 12 seconds. */
-const SLOW = 120 * 1024
-const BACKLOG = 37
+/** A quarter of 1 Mbps. Each direction below then carries one message of about 400 KB, compressed, for 13 seconds. */
+const SLOW = 30 * 1024
+const BACKLOG = 42
 
 async function until(check, ms, message) {
   const end = Date.now() + ms

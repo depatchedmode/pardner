@@ -35,7 +35,7 @@ connections stay open and carry nothing, unlike `partition()`, which closes them
 Expected: the replica reports the hub gone within about 15 seconds, keeps saving,
 and syncs after it wakes. `test/ticket-reconnect.test.js` covers what must not be
 cut: a route without pings, a long message and a stalled process.
-`test/slow-link.test.js` holds the gate to 1 Mbps with `NetworkGate.throttle()`:
+`test/slow-link.test.js` holds the gate to 0.25 Mbps with `NetworkGate.throttle()`:
 backlogs that take over ten seconds each way must cross on one connection, both
 directly and through the hosting client's relay, while a silent machine is still
 dropped.
