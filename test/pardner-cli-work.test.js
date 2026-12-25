@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cli, startCliService } from '../support/cli-resources.js'
-import { requestJson } from '../lib/sync-client.js'
+import { readCollections, requestJson } from '../lib/sync-client.js'
 import { encodeBoardVersion } from '../lib/board-version.js'
 import { boardTasks, boardTodos } from '../support/work-oracle.js'
 import { withWorkspaceServer } from '../support/workspace-test.js'
@@ -308,4 +308,40 @@ it('reads open-work without building a board snapshot', { timeout: 60000 }, asyn
     assert.deepEqual(output.result.tasks, [{ id: taskId, title: 'Compact task', veinIds: [veinId], state: 'open' }])
     assert.equal(snapshots, 0, 'open-work builds no board snapshot')
   })
+})
+
+it('lists goals, veins, tasks, branches and Actors through the CLI without the board’s history', { timeout: 120000 }, async () => {
+  await withService(async ({ directory, run, fail, board, create }) => {
+    const { result: { veinId, goalId } } = await run(['vein', 'create', '--title', 'Release', '--goal', 'Ship the release'])
+    const taskId = await create('In the vein', 'builder', ['--vein', veinId])
+    await create('Elsewhere', 'alice')
+    await run(['issue', 'link', taskId, 'example/work#7'])
+    const branch = (await run(['branch', taskId, 'Try it'])).result.taskId
+    const doc = await board()
+    const boardVersion = encodeBoardVersion(doc)
+    assert.deepEqual(await run(['goals']), { success: true, goals: Object.values(doc.goals), boardVersion })
+    assert.deepEqual(await run(['veins', '--goal', goalId]), { success: true, veins: Object.values(doc.veins), boardVersion })
+    assert.deepEqual(await run(['actors', 'list']), { success: true, actors: Object.values(doc.actors), boardVersion })
+    assert.deepEqual(await run(['branches', taskId]), { success: true, branches: [doc.tasks[branch]], boardVersion })
+    assert.deepEqual((await run(['tasks'])).tasks, Object.values(doc.tasks))
+    assert.deepEqual((await run(['tasks', '--vein', veinId])).tasks, [doc.tasks[taskId]])
+    assert.equal((await fail(['veins', '--goal', 'goal-000000000000000000000000'])).code, 'NOT_FOUND')
+
+    const { httpUrl, token } = JSON.parse(await readFile(join(directory, 'connection.json'), 'utf8'))
+    const read = names => requestJson(httpUrl, `/automerge/doc?collections=${names}`, { token, closeConnection: true })
+    assert.deepEqual(Object.keys((await read('goals,actors')).doc).sort(), ['actors', 'goals', 'heads', 'name', 'schemaVersion', 'unreadable', 'workspaceId'])
+    for (const names of ['', 'operations', 'goals,constructor']) await assert.rejects(read(names), { code: 'INVALID_ARGUMENT' })
+  })
+})
+
+it('reads the whole board from a client too old to serve named collections, and passes on any other refusal', async () => {
+  const asked = []
+  const older = async path => {
+    asked.push(path)
+    if (path.includes('?')) throw Object.assign(new Error('Unsupported query parameter'), { code: 'FORBIDDEN' })
+    return { doc: { goals: {} } }
+  }
+  assert.deepEqual(await readCollections(older, 'goals'), { goals: {} })
+  assert.deepEqual(asked, ['/automerge/doc?collections=goals', '/automerge/doc'])
+  await assert.rejects(readCollections(async () => { throw Object.assign(new Error('Removed'), { code: 'REVOKED' }) }, 'goals'), { code: 'REVOKED' })
 })

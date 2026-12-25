@@ -1371,3 +1371,12 @@ goal context reads, which now find a record's operations in the operation index
 when it covers the saved board. The reads stay synchronous, write nothing and
 acknowledge nothing, and no model action maps them. No guard, effect, atomicity
 note, anchor, invariant, witness or mutation text changed.
+
+## Collection reads mapping review (2026-12-25)
+
+`automerge-sync-server.js` reads `collections` on `GET /automerge/doc`, and
+`lib/workspace.js` and `lib/workspace-runtime.js` build only the named
+collections. It is the same synchronous read behind the same admission checks,
+returning less. It writes and acknowledges nothing, and no model action maps it.
+No guard, effect, atomicity note, anchor, invariant, witness or mutation text
+changed.
