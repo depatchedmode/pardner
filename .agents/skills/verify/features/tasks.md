@@ -185,6 +185,11 @@ New task draft must go only once Retry confirms it.
 The comment input tests release the task’s History response during the first input
 event in both browsers. Typing one character at a time and filling the field at once
 must leave the full text visible, enable **Add comment** and save exactly that text once.
+`test/ui-tab-return.test.js` returns to the browser tab. A connection that answers is
+kept: no board is read, and focus, scroll and a half-typed comment stay as they were.
+A silent connection is replaced, also when an earlier return still waits for a request.
+A return during a retry reconnects at once, and an ended session, a removal, a changed
+status or a renamed machine still shows.
 Inspect the resulting UI for presentation changes.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to
 move between Tasks, Goals and Activity. It verifies selection, focus and which
