@@ -33,7 +33,7 @@ import { HandshakeError, refusalFrame, respondHandshake } from './lib/machine-ha
 import { SessionServer, signedBody, signedHeaders } from './lib/machine-session.js'
 import { signJsonResponse } from './lib/machine-response.js'
 import { actorFromToken, createActorToken } from './lib/actor-token.js'
-import { AUTOMERGE_PATHS, DEFAULT_HTTP_PORT, DEFAULT_WS_PORT, NATIVE_AUTOMERGE_WS_PATH, TICKET_PURPOSE } from './lib/sync-protocol.js'
+import { ACTIVITY_PARAMS, AUTOMERGE_PATHS, DEFAULT_HTTP_PORT, DEFAULT_WS_PORT, NATIVE_AUTOMERGE_WS_PATH, TICKET_PURPOSE } from './lib/sync-protocol.js'
 
 const REQUEST_LIMIT = '100kb'
 /** Routes another machine may call with a signed request instead of the local API token. */
@@ -870,9 +870,10 @@ class AutomergeSyncServer {
 
     this.app.get(AUTOMERGE_PATHS.doc, async (req, res) => {
       try {
-        const { collections } = req.query
-        const doc = collections === undefined ? this.store.getDoc({ paged: req.query.view === 'board' })
-          : this.store.getCollections(String(collections).split(','))
+        const { collections, view, activity } = req.query
+        const doc = collections !== undefined ? this.store.getCollections(String(collections).split(','))
+          : activity !== undefined && view !== 'board' ? this.store.getActivity(Object.fromEntries(ACTIVITY_PARAMS.map(name => [name, req.query[name]])))
+            : this.store.getDoc({ paged: view === 'board' })
         res.json({ success: true, doc })
       } catch (error) {
         if (error.code === 'INVALID_ARGUMENT') return res.status(400).json({ code: error.code, error: error.message })

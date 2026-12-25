@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cli, startCliService } from '../support/cli-resources.js'
-import { readCollections, requestJson } from '../lib/sync-client.js'
+import { readActivity, readCollections, requestJson } from '../lib/sync-client.js'
 import { encodeBoardVersion } from '../lib/board-version.js'
 import { boardTasks, boardTodos } from '../support/work-oracle.js'
 import { withWorkspaceServer } from '../support/workspace-test.js'
@@ -343,5 +343,7 @@ it('reads the whole board from a client too old to serve named collections, and 
   }
   assert.deepEqual(await readCollections(older, 'goals'), { goals: {} })
   assert.deepEqual(asked, ['/automerge/doc?collections=goals', '/automerge/doc'])
+  assert.deepEqual(await readActivity(older, { task: 'task-one', performer: null }), { goals: {} })
+  assert.deepEqual(asked.slice(2), ['/automerge/doc?activity=entries&task=task-one', '/automerge/doc'])
   await assert.rejects(readCollections(async () => { throw Object.assign(new Error('Removed'), { code: 'REVOKED' }) }, 'goals'), { code: 'REVOKED' })
 })

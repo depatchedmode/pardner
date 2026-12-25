@@ -257,6 +257,9 @@ test('an agent Actor runs coordination commands through the client proxy with --
     assert.deepEqual(todos.todos.map(todo => todo.content), ['Check the build'], 'todos defaults to the credential’s Actor')
     assert.deepEqual(todos.todos, boardTodos(doc, grant.actorId))
     assert.equal(todos.page.complete, true)
+    const entries = (await (await agentRead(`/automerge/doc?activity=entries&performer=${grant.actorId}&limit=2`)).json()).doc
+    assert.deepEqual(entries.activity, doc.activity.filter(entry => entry.actorId === grant.actorId).slice(0, 2))
+    assert.equal(entries.operations, undefined)
     const listed = await (await agentRead('/automerge/doc?collections=goals,actors')).json()
     assert.deepEqual(listed.doc.goals, doc.goals)
     assert.deepEqual(listed.doc.actors, doc.actors, 'Actors carry the names this client shows')
