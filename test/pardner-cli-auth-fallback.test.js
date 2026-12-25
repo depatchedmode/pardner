@@ -1,7 +1,7 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, request } from 'node:http'
-import { mkdtemp, realpath, writeFile, readFile, rm, mkdir } from 'node:fs/promises'
+import { mkdtemp, realpath, writeFile, rm, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -15,10 +15,7 @@ async function fixture(run, handler) {
   const server = createServer(handler ?? ((_req, res) => { res.writeHead(401, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Unauthorized', code: 'AUTH_REQUIRED' })) }))
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const url = `http://127.0.0.1:${server.address().port}`
-  await mkdir(join(directory, '.mission-control'))
-  const marker = join(directory, '.mission-control', 'keep')
-  await writeFile(marker, 'legacy data')
-  try { await run(directory, url, server); assert.equal(await readFile(marker, 'utf8'), 'legacy data') } finally {
+  try { await run(directory, url, server) } finally {
     await new Promise(resolve => server.close(resolve))
     await rm(directory, { recursive: true, force: true })
   }
@@ -37,22 +34,15 @@ async function repository(directory) {
 }
 const commitArgs = ['commit', '--task', 'task-one', '--actor', 'builder', '--', '-m', 'Agent work']
 
-it('returns structured auth failures for reads without opening a local store', async () => {
+it('returns structured auth failures for reads and writes without opening a local store', async () => {
   await fixture(async (directory, server) => {
-    for (const args of [['tasks'], ['show', 'task-one'], ['comments', 'task-one'], ['activity']]) {
+    for (const args of [['tasks'], ['show', 'task-one'], ['comments', 'task-one'], ['activity'], ['comment', 'task-one', 'unsent', '--actor', 'builder']]) {
       const output = await cli(directory, [...args, '--server', server])
       assert.equal(output.code, 1)
       assert.equal(output.result.error.code, 'AUTH_REQUIRED')
       assert.match(output.result.error.message, /rejected a request with no credential/)
       assert.match(output.result.error.message, /no connection\.json/)
     }
-  })
-})
-it('does not fall back on authenticated mutation failures', async () => {
-  await fixture(async (directory, server) => {
-    const output = await cli(directory, ['comment', 'task-one', 'unsent', '--actor', 'builder', '--server', server])
-    assert.equal(output.code, 1)
-    assert.equal(output.result.error.code, 'AUTH_REQUIRED')
   })
 })
 it('reports an unavailable local service for reads and writes without opening storage', async () => {

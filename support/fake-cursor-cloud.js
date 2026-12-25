@@ -3,7 +3,7 @@ import { CloudError } from '../lib/cursor-cloud-client.js'
 
 const stamp = '2026-11-04T00:00:00.000Z'
 export class FakeCursorCloud {
-  constructor() { this.reads = []; this.submissions = []; this.records = []; this.cancels = []; this.events = []; this.eventTrace = []; this.downloads = new Map([['patch.txt', Buffer.from('original')]]) }
+  constructor() { this.submissions = []; this.records = []; this.cancels = []; this.events = []; this.downloads = new Map([['patch.txt', Buffer.from('original')]]) }
   async create(body) {
     this.submissions.push(body)
     this.identity = { id: body.agentId, status: 'ACTIVE', env: { type: 'cloud' }, repos: body.repos }
@@ -15,8 +15,8 @@ export class FakeCursorCloud {
     return { ...run }
   }
   async followUp(id, body) { assert.equal(id, this.identity.id); this.submissions.push(body); return { run: this.newRun() } }
-  async agent(id) { assert.equal(id, this.identity.id); this.reads.push({ at: Date.now(), agentId: id, agent: structuredClone(this.identity) }); return structuredClone(this.identity) }
-  async run(id, runId) { assert.equal(id, this.identity.id); this.reads.push({ at: Date.now(), agentId: id, runId, run: structuredClone(this.records.find(row => row.id === runId)) }); return structuredClone(this.records.find(row => row.id === runId)) }
+  async agent(id) { assert.equal(id, this.identity.id); return structuredClone(this.identity) }
+  async run(id, runId) { assert.equal(id, this.identity.id); return structuredClone(this.records.find(row => row.id === runId)) }
   async runs() { return structuredClone(this.records) }
   end(status = 'FINISHED') { Object.assign(this.records.at(-1), { status, result: 'partial output', git: { branches: [{ branch: 'mutable' }] } }); this.identity.status = 'IDLE' }
   async cancel(id, runId) {
@@ -28,7 +28,7 @@ export class FakeCursorCloud {
   }
   async artifacts() { return { items: [...this.downloads].map(([path, bytes]) => ({ path, sizeBytes: bytes.length, updatedAt: stamp })) } }
   async download(id, path) { return this.downloads.get(path) }
-  async *stream(id, runId, options) { this.resume = options.lastEventId; for (const event of this.events) { this.eventTrace.push({ ...structuredClone(event), receivedAt: Date.now() }); yield event } }
+  async *stream(id, runId, options) { this.resume = options.lastEventId; yield* this.events }
 }
 
 // A project runtime runs in a child process, so client-mode tests name this module to build the transport there.

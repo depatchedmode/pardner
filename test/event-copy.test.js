@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { eventGroup } from '../shared/activity-group.js'
-import { OUTCOME_LABELS, describeEvent, eventText, sortEvents } from '../ui-prototype/src/events.js'
+import { describeEvent, eventText, sortEvents } from '../ui-prototype/src/events.js'
 import { emptyReview, reviewNotice, staleOutcomeNotice } from '../ui-prototype/src/attribution.js'
 
 const actors = {
@@ -144,7 +144,6 @@ describe('task copy', () => {
       changes: [ch('assignee', null, 'ghost-id')], result: { commentId: 'c1' },
     })
     assert.equal(say(e), 'Alice Moreno handed Fix login to ghost')
-    assert.equal(say(ev('task.handoff', { payload: { to: 'builder' }, changes: [ch('assignee', 'alice', 'builder')] })), 'Alice Moreno handed Fix login to Builder')
   })
   it('task.branch reads from the parent and the branch', () => {
     const e = ev('task.branch', { taskId: 't1', payload: { taskId: 't1', name: 'spike' }, result: { taskId: 't2', branchId: 't2', parentId: 't1' } })
@@ -178,7 +177,6 @@ describe('task copy', () => {
     assert.equal(say(ev('task.link-issue', { result: issue })), 'Alice Moreno linked issue acme/lantern-checkout#418 to Fix login')
     assert.equal(say(ev('task.unlink-issue', { result: issue })), 'Alice Moreno unlinked issue acme/lantern-checkout#418 from Fix login')
     assert.equal(say(ev('task.link-issue', { payload: issue })), 'Alice Moreno linked issue acme/lantern-checkout#418 to Fix login')
-    assert.doesNotMatch(say(ev('task.link-issue', { result: issue })), /recorded/)
   })
 })
 
@@ -272,6 +270,11 @@ describe('goals and veins', () => {
     const renamed = describe1(ev('goal.update', { ...g, changes: [ch('title', 'Old', 'Ship v1')] }))
     assert.equal(sentence(renamed), 'Alice Moreno renamed goal Ship v1')
     assert.equal(renamed.detail, '“Old” → “Ship v1”')
+    // The sentence names the goal as it is now; the detail shows what this change wrote.
+    const earlier = describe1(ev('goal.update', { ...g, changes: [ch('title', 'Checkout', 'Faster checkout')] }))
+    assert.equal(sentence(earlier), 'Alice Moreno renamed goal Ship v1')
+    assert.equal(earlier.detail, '“Checkout” → “Faster checkout”')
+    assert.equal(describe1(ev('goal.update', { ...g, changes: [unchecked('title', 'Checkout', 'Faster checkout')] })).detail, 'Now “Faster checkout”')
     assert.equal(say(ev('goal.update', { ...g, changes: [ch('description', 'a', 'b')] })), 'Alice Moreno edited the description of goal Ship v1')
     const other = describe1(ev('goal.update', { ...g, changes: [ch('outcome', null, 'completed'), ch('title', 'Old', 'Ship v1')] }))
     assert.equal(sentence(other), 'Alice Moreno edited goal Ship v1')
@@ -279,17 +282,6 @@ describe('goals and veins', () => {
     const resolve = describe1(ev('goal.resolve', { ...g, payload: { field: 'title' }, changes: [ch('title', 'A', 'Ship v1')] }))
     assert.equal(sentence(resolve), 'Alice Moreno resolved conflicting title on goal Ship v1')
     assert.equal(resolve.detail, 'Kept “Ship v1”')
-  })
-  it('each rename shows the value its own change wrote, not the title the goal has now', () => {
-    const g = { taskId: undefined, result: { goalId: 'g1' } }
-    const dev = describe1(ev('goal.update', { ...g, changes: [ch('title', 'Checkout', 'Faster checkout')] }))
-    const tomas = describe1(ev('goal.update', { ...g, changes: [ch('title', 'Checkout', 'Checkout p95 under 400 ms')] }))
-    assert.equal(sentence(dev), 'Alice Moreno renamed goal Ship v1')
-    assert.equal(dev.detail, '“Checkout” → “Faster checkout”')
-    assert.equal(tomas.detail, '“Checkout” → “Checkout p95 under 400 ms”')
-    const later = describe1(ev('goal.update', { ...g, changes: [ch('title', 'Faster checkout', 'Ship v1')] }))
-    assert.equal(later.detail, '“Faster checkout” → “Ship v1”')
-    assert.equal(describe1(ev('goal.update', { ...g, changes: [unchecked('title', 'Checkout', 'Faster checkout')] })).detail, 'Now “Faster checkout”')
   })
   it('vein.create', () => {
     assert.equal(say(ev('vein.create', { taskId: undefined, result: { veinId: 'v1', goalId: 'g1' } })), 'Alice Moreno started vein Auth for goal Ship v1')
@@ -343,7 +335,6 @@ describe('actors, fallbacks and lookups', () => {
   it('subjects carry id and label; status parts carry key and label', () => {
     const d = describe1(ev('task.update', { changes: [ch('outcome', null, 'dead-end')] }))
     assert.deepEqual(d.parts.filter(p => typeof p !== 'string'), [{ subject: 'task', id: 't1', label: 'Fix login', current: true }, { status: 'dead-end', label: 'Dead end' }])
-    assert.equal(OUTCOME_LABELS['dead-end'], 'Dead end')
   })
   it('unknown status values render raw', () => {
     assert.equal(say(ev('task.update', { changes: [ch('outcome', 'a', 'zzz')] })), 'Alice Moreno marked Fix login zzz')

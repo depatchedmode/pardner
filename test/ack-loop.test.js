@@ -272,13 +272,6 @@ it('keeps the last error and records nothing when the hub session changes while 
   assert.equal(runtime.acknowledgementError, 'prior failure')
 })
 
-it('keeps the last error and records nothing when this machine is removed while the hub answers', async () => {
-  const { runtime } = standIn({ hooks: { request: runtime => { runtime.removed = true } } })
-  await runtime.synchronizeAcknowledgement()
-  assert.deepEqual(runtime.acknowledgedHeads, [])
-  assert.equal(runtime.acknowledgementError, 'prior failure')
-})
-
 it('keeps the last error when the session changes or this machine is removed while the hub answers, whatever it answers', async () => {
   const replies = [{ acknowledged: false }, { acknowledged: true }, { acknowledged: true, hubHeads: 'x' }, null]
   for (const [name, during] of [['session', runtime => { runtime.hubSession = {} }], ['removal', runtime => { runtime.removed = true }]]) {

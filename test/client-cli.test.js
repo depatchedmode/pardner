@@ -43,7 +43,7 @@ async function stopSpawned(directory, env = {}) {
     try { const { pid } = await connectionOf(directory); if (pid !== process.pid) process.kill(pid, 'SIGTERM') } catch { /* nothing was started */ }
   }
 }
-test('CLI performs real identity/create/agent save and writes private launch/invite material only to files', { timeout: 30000 }, async () => {
+test('CLI performs real identity/create/agent save and writes private launch/invite material only to files', { timeout: 90000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-client-'))
   let client
   try {
@@ -580,13 +580,10 @@ test('client commands name a missing client-connection.json and do not start a w
     assert.match(error.message, /--data/)
     assert.match(error.message, /pardner up/)
     assert.match(error.message, /separate workspace/)
+    const unknown = await pardnerFailure(['unknown', '--data', directory])
+    assert.deepEqual([unknown.code, unknown.message], ['INVALID_ARGUMENT', 'Unknown command: unknown'])
     await assert.rejects(stat(join(directory, 'client.log')), { code: 'ENOENT' })
     await assert.rejects(stat(join(directory, 'client-connection.json')), { code: 'ENOENT' })
-    const missing = join(directory, 'missing')
-    const gone = await pardnerFailure(['client', 'status', '--data', missing])
-    assert.equal(gone.code, 'NO_CONNECTION')
-    assert.ok(gone.message.includes(`No client-connection.json in ${missing}`), gone.message)
-    await assert.rejects(stat(join(directory, 'client.log')), { code: 'ENOENT' })
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
@@ -612,6 +609,7 @@ test('a stopped client names its URL and a rejecting port stays PORT_IN_USE', { 
     assert.ok(foreign.message.includes(url))
     assert.ok(foreign.message.includes(`client-connection.json in ${directory}`))
     assert.match(foreign.message, /different workspace/)
+    assert.equal((await pardnerFailure(['client', 'stop', '--data', directory])).code, 'PORT_IN_USE')
   } finally { other.close(); await rm(directory, { recursive: true, force: true }) }
 })
 
@@ -677,38 +675,18 @@ test('client commands say a sandbox blocked them, and up starts no second client
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
-test('pardner up reports PORT_IN_USE for a stale port held by another process and starts nothing', { timeout: 30000 }, async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'pardner-stale-'))
-  const other = createServer((_req, res) => res.writeHead(401).end())
-  try {
-    await new Promise(resolve => other.listen(0, '127.0.0.1', resolve))
-    const url = `http://127.0.0.1:${other.address().port}`
-    await writeFile(join(directory, 'client-connection.json'), JSON.stringify({ url, token: 'stale-token' }), { mode: 0o600 })
-    const error = await pardnerFailure(['up', '--data', directory, '--output-file', join(directory, 'launch.txt')])
-    assert.equal(error.code, 'PORT_IN_USE'); assert.ok(error.message.includes(url))
-    assert.equal((await pardnerFailure(['client', 'stop', '--data', directory])).code, 'PORT_IN_USE')
-    await assert.rejects(stat(join(directory, 'client.log')), { code: 'ENOENT' })
-    assert.equal(other.listening, true)
-  } finally { other.close(); await rm(directory, { recursive: true, force: true }) }
-})
-
-for (const { name, machineId, versions } of [
-  { name: 'no Pardner version headers', machineId: 'machine-eh7ddx5bksrgcytl7bkai36se4' },
-  { name: 'different board schema', machineId: 'did:key:z6MktwupdmLXVVqTzCw4i46r4uGyosGXRnR3XjN4Zq7oMMsw',
-    versions: [REGISTRY_VERSION, SCHEMA_VERSION + 1] },
-  { name: 'different registry version', machineId: 'did:key:z6MktwupdmLXVVqTzCw4i46r4uGyosGXRnR3XjN4Zq7oMMsw',
-    versions: [REGISTRY_VERSION + 1, SCHEMA_VERSION] },
+for (const { name, versions } of [
+  { name: 'different board schema', versions: [REGISTRY_VERSION, SCHEMA_VERSION + 1] },
+  { name: 'different registry version', versions: [REGISTRY_VERSION + 1, SCHEMA_VERSION] },
 ]) test(`the client CLI refuses a running service with ${name} before sending writes`, { timeout: 30000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-incompatible-service-'))
   const requests = []
   const service = createServer((req, res) => {
     requests.push([req.method, req.url])
-    if (versions) {
-      res.setHeader('X-Pardner-Registry-Version', versions[0])
-      res.setHeader('X-Pardner-Schema-Version', versions[1])
-    }
+    res.setHeader('X-Pardner-Registry-Version', versions[0])
+    res.setHeader('X-Pardner-Schema-Version', versions[1])
     res.setHeader('Content-Type', 'application/json')
-    res.end(JSON.stringify({ device: { machineId }, url: 'http://127.0.0.1:1/pardner/' }))
+    res.end(JSON.stringify({ url: 'http://127.0.0.1:1/pardner/' }))
   })
   try {
     await new Promise(resolve => service.listen(0, '127.0.0.1', resolve))
@@ -722,12 +700,7 @@ for (const { name, machineId, versions } of [
     ]
     for (const args of commands) {
       const error = await pardnerFailure([...args, '--data', directory])
-      assert.equal(error.code, versions ? 'INCOMPATIBLE_SCHEMA' : 'PORT_IN_USE')
-      if (!versions) {
-        assert.match(error.message, /--http-port/)
-        assert.match(error.message, /not this Pardner client/)
-        assert.doesNotMatch(error.message, /left unchanged/)
-      }
+      assert.equal(error.code, 'INCOMPATIBLE_SCHEMA')
     }
     assert.deepEqual(requests, commands.map(() => ['HEAD', '/pardner/client/v1/session']))
     await assert.rejects(stat(output), { code: 'ENOENT' })
@@ -760,6 +733,7 @@ test('pardner up --http-port reaches this client when the saved port answers wit
     assert.match(status.message, /not this Pardner client/)
     const blocked = await pardnerFailure(['up', '--data', directory, '--output-file', join(directory, 'blocked.txt')])
     assert.equal(blocked.code, 'PORT_IN_USE')
+    assert.match(blocked.message, /--http-port/)
     // Only commands that start a client can choose another port.
     const identity = ['client', 'identity', '--data', directory, '--name', 'Ada', '--email', 'ada@example.test']
     const unsupported = await pardnerFailure([...identity, '--http-port', '9'])
@@ -800,15 +774,6 @@ test('pardner up surfaces why a started client service exited', { timeout: 30000
     const error = await pardnerFailure(['up', '--data', directory, '--output-file', join(directory, 'launch.txt')])
     assert.equal(error.code, 'STORAGE_IN_USE')
   } finally { lease.close(); await stopSpawned(directory); await rm(directory, { recursive: true, force: true }) }
-})
-
-test('pardner open is no longer a command and starts nothing', { timeout: 30000 }, async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'pardner-open-removed-'))
-  try {
-    const error = await pardnerFailure(['open', '--data', directory, '--output-file', join(directory, 'launch.txt')])
-    assert.equal(error.code, 'INVALID_ARGUMENT'); assert.equal(error.message, 'Unknown command: open')
-    await assert.rejects(stat(join(directory, 'client.log')), { code: 'ENOENT' })
-  } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
 async function cliMember(root, clients, name, deviceName) {

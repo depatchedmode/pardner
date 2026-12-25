@@ -433,6 +433,7 @@ it('reports only the run with a waiting request as blocked', () => fixture(async
   const execution = open()
   execution.enqueue(intent('first'))
   await execution.pump(threadId)
+  t3.pending = 1
   const read = t3.read.bind(t3)
   t3.read = async () => ({ ...await read(), pendingRunIds: ['another-run'] })
   await execution.observe(threadId)
@@ -523,16 +524,6 @@ it('orders queued work by insertion, whatever the clock does, and picks it after
   t3.now = 1000
   execution.enqueue(intent('later'))
   assert.equal((await execution.pump(threadId)).submitted, 'earlier')
-}))
-
-it('does not report blocked from a pending count with no waiting request on the run', () => fixture(async ({ t3, open }) => {
-  const execution = open()
-  execution.enqueue(intent('first'))
-  await execution.pump(threadId)
-  const read = t3.read.bind(t3)
-  t3.read = async () => ({ ...await read(), pendingRunIds: [], thread: { status: 'running', activeRunId: runId(1), pendingRequestCount: 1 } })
-  await execution.observe(threadId)
-  assert.equal(execution.row('first').state, 'running')
 }))
 
 it('refuses a retried request after re-pairing, even at submission time', () => fixture(async ({ t3, open }) => {

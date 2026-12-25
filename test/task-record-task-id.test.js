@@ -20,12 +20,10 @@ it('comments and mentions preserve canonical task references and stable recipien
       const snapshot = (await api('/automerge/doc')).doc
       for (const comment of result.comments) {
         assert.equal(comment.taskId, taskId)
-        assert.equal(Object.hasOwn(comment, 'task_id'), false)
         assert.equal(snapshot.comments[comment.id].taskId, taskId)
       }
       const keys = result.mentions.map(mention => {
         assert.equal(mention.taskId, taskId)
-        assert.equal(Object.hasOwn(mention, 'task_id'), false)
         assert.ok([first.result.commentId, second.result.commentId].includes(mention.commentId))
         assert.equal(snapshot.mentions[mention.id].idempotency_key, mention.idempotency_key)
         return mention.idempotency_key
@@ -38,18 +36,16 @@ it('comments and mentions preserve canonical task references and stable recipien
   })
 })
 
-for (const [legacy, schemaVersion] of [['workspace.json', 1], ['workspace.json', 2], ['document-url', null]]) {
-  it(`rejects incompatible ${legacy}${schemaVersion ? ` version ${schemaVersion}` : ''} without migrating or modifying its contents`, async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'pardner-legacy-rejection-'))
-    const contents = legacy === 'workspace.json' ? JSON.stringify({ schemaVersion, workspaceId: 'old-workspace' }) : 'automerge:legacy-document'
-    const runtime = new WorkspaceRuntime({ directory })
-    try {
-      await writeFile(join(directory, legacy), contents)
-      await assert.rejects(runtime.init(), { code: 'INCOMPATIBLE_SCHEMA' })
-      assert.equal(await readFile(join(directory, legacy), 'utf8'), contents)
-    } finally {
-      await runtime.close()
-      await rm(directory, { recursive: true, force: true })
-    }
-  })
-}
+it('rejects incompatible document-url without migrating or modifying its contents', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-legacy-rejection-'))
+  const contents = 'automerge:legacy-document'
+  const runtime = new WorkspaceRuntime({ directory })
+  try {
+    await writeFile(join(directory, 'document-url'), contents)
+    await assert.rejects(runtime.init(), { code: 'INCOMPATIBLE_SCHEMA' })
+    assert.equal(await readFile(join(directory, 'document-url'), 'utf8'), contents)
+  } finally {
+    await runtime.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})

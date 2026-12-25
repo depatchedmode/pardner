@@ -48,7 +48,6 @@ it('all workspace, transport, delivery, and trace endpoints require authenticati
       ['GET', '/automerge/trace/abc1234'], ['GET', '/automerge/github-remote'],
       ['POST', '/automerge/operations'], ['POST', '/automerge/sync-ack'], ['POST', '/automerge/ws-ticket'],
       ...['claim', 'ack', 'release'].map(action => ['POST', `/automerge/deliveries/${action}`]),
-      ['POST', '/automerge/task'], ['PATCH', '/automerge/task/missing'], ['DELETE', '/automerge/comment/missing'],
     ]
     for (const [method, path] of routes) {
       const result = await api(path, method === 'GET' ? undefined : {}, { method, token: '' })

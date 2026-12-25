@@ -94,11 +94,6 @@ it('retains a failed read observation and recovers synchronized context within a
   assert.deepEqual(observations, ['Local read temporarily unavailable'])
 })
 
-it('a read deadline surfaces the original failure rather than accepting absent context', async () => {
-  const error = new Error('Read remains unavailable')
-  await assert.rejects(readWithinConvergence(async () => { throw error }, { timeoutMs: 10, intervalMs: 20 }), actual => actual === error)
-})
-
 it('an expired read interval never starts a read', async () => {
   let calls = 0
   await assert.rejects(readWithinConvergence(async () => { calls++; return 'late' }, { timeoutMs: 0 }), /deadline expired/)

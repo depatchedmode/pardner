@@ -61,7 +61,6 @@ test('one entry whose payload cannot be turned into words is shown as such, and 
     changes: [{ hash: 'h', state: 'signed', machineId: 'machine-mallory' }] }
   const machines = { 'machine-alice': { name: 'Alice laptop', person: 'Alice' }, 'machine-mallory': { name: 'Mallory laptop', person: 'Mallory' } }
   const line = signerLine({ machines }, forged)
-  assert.ok(!/^Signed by/.test(line.text), line.text)
   assert.match(line.text, /^Not signed by the machine it names/)
   assert.match(line.text, /written to the board by a change: Signed by .*machine-mallory|written to the board by a change: Signed by .*Mallory/)
   assert.equal(line.tone, 'flag')

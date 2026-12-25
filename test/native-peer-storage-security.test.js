@@ -43,7 +43,7 @@ it('rejects unsafe native join metadata from enrolled replicas before Repo or st
         assert.equal(code, 1006)
         assert.deepEqual(candidates, [])
         assert.deepEqual(syncWrites, [])
-        assert.equal(server.store.repo.peerMetadataByPeerId.attacker, undefined)
+        assert.equal(server.store.repo.peerMetadataByPeerId[ws.peerIdFor('attacker')], undefined)
         assert.equal(await fs.readFile(outside, 'utf8'), 'keep this file')
       } finally {
         ws.terminate()

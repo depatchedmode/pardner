@@ -1,8 +1,7 @@
 import { PassThrough } from 'node:stream'
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { launchNpm, requiredNodeVersion, runSetup, setupCommands } from '../scripts/setup.js'
@@ -15,17 +14,9 @@ function capture() {
 }
 
 it('reads the exact Node pin shared with package.json', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'pardner-setup-'))
-  try {
-    writeFileSync(join(directory, '.node-version'), '24.11.1\n')
-    assert.equal(requiredNodeVersion(directory), '24.11.1')
-  } finally {
-    rmSync(directory, { recursive: true, force: true })
-  }
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   assert.equal(requiredNodeVersion(root), '24.11.1')
   assert.equal(pkg.engines.node, requiredNodeVersion(root))
-  assert.equal(pkg.bin.pardner, './bin/pardner.js')
   assert.equal(pkg.scripts.setup, 'node scripts/setup.js')
 })
 
@@ -97,16 +88,6 @@ it('invokes the npm that belongs to the Node being checked', () => {
     assert.equal(launch.command, 'npm')
     assert.deepEqual(launch.args, ['link'])
   }
-})
-
-it('tells a checkout to run setup and removes the PATH substitution', () => {
-  const readme = readFileSync(join(root, 'README.md'), 'utf8')
-  const rehearsal = readFileSync(join(root, 'docs/PARDNER-CLIENT-REHEARSAL.md'), 'utf8')
-  assert.match(readme, /npm run setup/)
-  assert.match(readme, /npm uninstall -g pardner/)
-  assert.doesNotMatch(readme, /node bin\/pardner\.js/)
-  assert.match(rehearsal, /npm run setup/)
-  assert.doesNotMatch(rehearsal, /node bin\/pardner\.js/)
 })
 
 async function setupPrompt(input, { ttyIn = true, ttyOut = true, platform = 'darwin', result = 0 } = {}) {

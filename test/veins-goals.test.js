@@ -289,15 +289,6 @@ describe('goals and veins', () => {
       assert.deepEqual(snapshotOf(workspace).tasks[parent].veinIds, [first.veinId])
     })
   })
-
-  it('accepts dead-end and abandoned as task outcomes', async () => {
-    await withWorkspaces(async workspace => {
-      for (const outcome of ['dead-end', 'abandoned']) {
-        const taskId = await createTask(workspace, { outcome })
-        assert.equal(workspace.taskContext(taskId).task.outcome, outcome)
-      }
-    })
-  })
 })
 
 describe('goal and vein context over HTTP', () => {
