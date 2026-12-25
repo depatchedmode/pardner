@@ -335,6 +335,36 @@ it('reopens a signed board and its signature document without rewriting either, 
   })
 })
 
+it('saves the signatures made while closing and leaves no timer that holds the process open', { timeout: 60000 }, async t => {
+  const { storedSignatures } = await import('../lib/change-signatures.js')
+  const { hubRuntime, testProject } = await import('../support/machines.js')
+  const { eventually } = await import('../support/signed-hub.js')
+  const actors = [{ id: 'writer', handle: 'writer', kind: 'human' }]
+  const project = testProject({ members: 1 })
+  await withStorage(async directory => {
+    let runtime = await hubRuntime(directory, { actors, project }).init(), hash
+    try {
+      // Let the opening's own delayed save finish, so only closing could arm another.
+      await eventually(() => runtime.signatureSaveTimer && !runtime.signatureSave, 'the signature document was never saved')
+      const signature = () => storedSignatures(runtime.workspace.signatures.doc(), hash).length
+      const saved = await runtime.execute({ operationId: 'signed-while-closing', actorId: 'writer', type: 'task.create', payload: { title: 'Signed while closing' } })
+      hash = saved.heads[0]
+      assert.equal(signature(), 0, 'the signature reached its document before closing began')
+      const set = globalThis.setTimeout, held = []
+      t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => { const timer = set(fn, ms, ...args); held.push({ timer, ms }); return timer })
+      await runtime.close()
+      assert.equal(signature(), 1)
+      // Repo passes on the signature document's last change up to 100 ms later.
+      await new Promise(resolve => set(resolve, 300))
+      assert.deepEqual(held.filter(({ timer }) => timer.hasRef() && !timer._destroyed).map(({ ms }) => ms), [], 'a timer outlived close()')
+    } finally { t.mock.restoreAll(); await runtime.close() }
+    runtime = await hubRuntime(directory, { actors, project }).init()
+    try {
+      assert.equal(storedSignatures(runtime.workspace.signatures.doc(), hash).length, 1, 'the signature made while closing was not saved')
+    } finally { await runtime.close() }
+  })
+})
+
 it('opens a stored document without announcing every patch, and computes any later diff', async () => {
   const A = await import('@automerge/automerge')
   await withStorage(async directory => {

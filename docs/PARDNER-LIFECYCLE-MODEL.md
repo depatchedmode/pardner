@@ -1363,3 +1363,12 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
 and `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
+
+## Prompt close mapping review (2026-12-25)
+
+`lib/workspace-runtime.js` changed only in `paceSignatureSaves`. Once closing
+starts, a signature document save is no longer delayed by the once-a-second
+pace, so no timer outlives `close()`. Closing still adds the last signatures and
+flushes both documents before the storage lease is released
+(`StoreCloseBegin`, `StoreCloseComplete`), and saves are never skipped. No guard,
+effect, atomicity note, anchor, invariant, witness or mutation text changed.
