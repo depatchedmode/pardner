@@ -91,7 +91,8 @@ export function createClientApi(config, { fetcher = (...args) => fetch(...args) 
   const id = value => encodeURIComponent(value)
   return {
     bootstrap: grant => call(bootstrapPath(config), { grant }, { absolute: true }),
-    session: () => call('/session'),
+    // Without waiting for any project; one marked `settled: false` has not answered yet, so ask again.
+    session: () => call('/session?wait=no'),
     setIdentity: ({ name, email, operationId }) => call('/identity', { name, email, operationId }),
     createProject: ({ name, operationId }) => call('/projects', { name, operationId }),
     join: ({ invitation, operationId }) => call('/join', { invitation, operationId }),
