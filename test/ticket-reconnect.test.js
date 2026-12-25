@@ -233,7 +233,7 @@ it('reads what arrives together with the upgrade', { timeout: 5000 }, async () =
     handshake: socket => new Promise(() => socket.on('message', data => received.resolve(data.toString()))) })
   try {
     adapter.connect('replica', {})
-    assert.equal(await Promise.race([received.promise, delay(2000)]), 'hi')
+    assert.equal(await Promise.race([received.promise, delay(2000, null, { ref: false })]), 'hi')
   } finally {
     adapter.disconnect()
     raw?.destroy()

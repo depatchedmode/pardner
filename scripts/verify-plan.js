@@ -50,7 +50,7 @@ const groups = [
     files: names(`automerge-sync-server.js lib/local-service.js lib/actor-token.js lib/actor-credentials.js lib/workspace-runtime.js lib/ack-step.js lib/machine-channel.js lib/machine-handshake.js lib/machine-session.js lib/machine-response.js lib/native-network.js
       lib/hub-note-replica.js lib/hub-route.js lib/hub-address.js lib/sync-client.js lib/sync-protocol.js lib/ticket-network-adapter.js lib/validated-websocket-server-adapter.js
       lib/first-download.js lib/first-download-pins.js lib/first-download-receiver.js lib/first-download-session.js lib/first-download-staging.js
-      support/resources.js support/workspace-service-process.js support/machines.js support/hub-state-process.js lib/native-peer-client.js support/replica-credentials.js`),
+      support/resources.js support/workspace-service-process.js support/machines.js support/hub-state-process.js support/concurrent-tests.js lib/native-peer-client.js support/replica-credentials.js`),
   },
   {
     name: 'delivery', scripts: ['test:runtime', 'test:cli'], qualification: 'Durable delivery, leases, or replay',

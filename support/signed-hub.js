@@ -11,7 +11,7 @@ import { Repo } from '@automerge/automerge-repo'
 import AutomergeSyncServer from '../automerge-sync-server.js'
 import { machineActor, signaturesDocumentUrl } from '../lib/change-signatures.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
-import { admitMembers, advertiseRoutes, hubRuntime, memberAdapter, replicaRuntime, testProject } from './machines.js'
+import { admitMembers, advertiseRoutes, hubRuntime, memberAdapter, replicaRuntime, saveSignatures, testProject } from './machines.js'
 
 // Test-only: a hub with member replicas in one process, over real sockets, for the signed-change rules
 // (docs/PARDNER-TRUST-DESIGN.md, section 3). Keys come from the fixture project, never from flags or the environment.
@@ -48,6 +48,7 @@ export async function withHub(run, { members = 3, hubOptions = {} } = {}) {
     const replica = async (index, { directory = join(root, `replica-${index}-${randomUUID()}`), ...options } = {}) => {
       const runtime = replicaRuntime(directory, project, index, { hub: server, actors, retryMs: 100, attribution: timing, ...options })
       opened.push(runtime)
+      await saveSignatures(server.store)
       await runtime.init()
       await eventually(() => runtime.status().hubConnected && !runtime.status().syncPending, `replica ${index} never synced`)
       return runtime
