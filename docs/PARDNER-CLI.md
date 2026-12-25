@@ -605,7 +605,8 @@ assignment keeps the task out until the conflict is resolved.
 Each scan compares the eligible task IDs at the last scan (initially `--after`)
 with the latest locally saved version. It skips tasks already available at both
 versions and tasks already claimed or ended when scanned. Changes that come and
-go between scans can therefore be absent. A wake neither assigns nor reserves
+go between scans can therefore be absent. While edits are still being saved, a
+scan waits up to a second for them. A wake neither assigns nor reserves
 work. Use `show` to check the current revisions before claiming a task.
 
 An assignment gives one `{ "type": "assigned", "actorId": ..., "task": ... }` event,
