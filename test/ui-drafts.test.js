@@ -433,3 +433,198 @@ for (const engine of [chromium, webkit]) it(`keeps a refused verdict reason avai
       assert.equal((await task(taskId)).task.outcomeReason, 'Tested on both machines.')
     })
   })
+
+// Records which components React ran for each commit, by the first element each one drew. React calls this hook in
+// production builds too; a component that ran has PerformedWork (1) in its flags, and an untouched subtree is shared.
+const watchRenders = () => {
+  window.drawn = []
+  const element = fiber => {
+    for (let at = fiber; at; at = at.child) if (at.tag === 5) return at.stateNode
+    return null
+  }
+  const visit = fiber => {
+    for (let at = fiber; at; at = at.sibling) {
+      if ([0, 11, 14, 15].includes(at.tag) && at.flags & 1) window.drawn.push(element(at))
+      if (at.child && at.child !== at.alternate?.child) visit(at.child)
+    }
+  }
+  window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = { supportsFiber: true, inject: () => 1, onCommitFiberUnmount() {}, onPostCommitFiberRoot() {},
+    onCommitFiberRoot: (_id, root) => visit(root.current.child) }
+}
+
+// Every field a person types more than a word in: how to reach it, and the part of the page a key may draw again.
+const TYPED = {
+  'New task': { form: '.side-panel > *', open: async ({ page }) => {
+    await page.getByRole('button', { name: 'New task', exact: true }).click()
+    return page.getByRole('dialog', { name: 'New task' }).locator('textarea')
+  } },
+  comment: { form: '.comment-composer', open: async board => { await openHome(board); return board.details.getByLabel('Comment', { exact: true }) } },
+  handoff: { form: '.task-handoff form', open: async board => { const { start, field } = handoff(board); await start(); return field() } },
+  'to-do': { form: '.side-panel section form', open: async board => {
+    await openHome(board)
+    await showTaskActions(board.details)
+    await board.details.getByRole('button', { name: 'Assign to-do', exact: true }).click()
+    return board.details.getByRole('textbox', { name: 'To-do', exact: true })
+  } },
+  'verdict reason': { form: '.task-secondary-actions', open: async board => {
+    await openHome(board)
+    await showTaskActions(board.details)
+    await board.details.getByRole('button', { name: 'Add reason', exact: true }).click()
+    return board.details.getByRole('textbox', { name: 'Verdict reason', exact: true })
+  } },
+  'task edit': { form: '.editor', open: async board => { const { start, field } = taskEdit(board); await start(); return field() } },
+}
+const KEYS = 'typed text'
+
+async function withTypingBoard(engine, body) {
+  await withClientWorkspace(engine, { actors: [BUILDER] }, async ({ page, operate, open }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Draft home' })
+    for (let index = 0; index < 12; index++) {
+      await operate('task.create', { title: `Beside it ${index}` })
+      await operate('comment.add', { taskId, text: `Note ${index}` })
+    }
+    await page.addInitScript(watchRenders)
+    await open()
+    await body({ page, details: page.getByRole('dialog', { name: 'Task details' }), home: page.locator('.task-card', { hasText: 'Draft home' }) })
+  })
+}
+
+for (const engine of [chromium, webkit]) for (const [name, { form, open }] of Object.entries(TYPED)) {
+  it(`draws only the ${name} form for each key in ${engine.name()}`, { timeout: 120000 }, async () => {
+    await withTypingBoard(engine, async board => {
+      const { page } = board
+      const field = await open(board)
+      await field.fill('')
+      await field.press('a')
+      const keys = []
+      for (const key of KEYS) {
+        await page.evaluate(() => { window.drawn = [] })
+        await field.press(key === ' ' ? 'Space' : key)
+        keys.push(await page.evaluate(form => {
+          const outside = window.drawn.filter(element => element && !element.closest(form))
+          return { inside: window.drawn.length - outside.length, outside: outside.map(element => element.getAttribute('class') || element.tagName) }
+        }, form))
+      }
+      assert.equal(await field.inputValue(), `a${KEYS}`)
+      assert.ok(keys.every(({ inside }) => inside > 0), `each key draws its form: ${JSON.stringify(keys)}`)
+      // A presence or status reply may draw the board during a key or two; typing itself must not.
+      assert.ok(keys.filter(({ outside }) => outside.length > 0).length <= 2, `a key drew more than its form: ${JSON.stringify(keys)}`)
+    })
+  })
+}
+
+it('restyles only the field for a key typed beside the board', { timeout: 120000 }, async () => {
+  await withTypingBoard(chromium, async board => {
+    const { page } = board
+    const field = await TYPED.comment.open(board)
+    await field.fill('a')
+    const browser = page.context().browser()
+    const restyled = []
+    for (const key of KEYS.replace(' ', '')) {
+      await browser.startTracing(page, { categories: ['devtools.timeline'] })
+      await field.press(key)
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0))))
+      const { traceEvents } = JSON.parse(await browser.stopTracing())
+      const counts = traceEvents.filter(event => event.name === 'UpdateLayoutTree').map(event => event.args.elementCount)
+      assert.ok(counts.length > 0, 'the trace holds the style work')
+      restyled.push(Math.max(...counts))
+    }
+    const typical = restyled.sort((a, b) => a - b)[Math.floor(restyled.length / 2)]
+    assert.ok(typical < 40, `a key restyled ${typical} of ${await page.locator('*').count()} elements`)
+  })
+})
+
+/** The drafts this tab holds in session storage, by name, each with the storage key that names its project and Actor. */
+const keptDrafts = page => page.evaluate(() => Object.fromEntries(Object.entries({ ...sessionStorage })
+  .filter(([key]) => key.includes(':draft:')).map(([key, value]) => [key.slice(key.indexOf(':draft:') + 7), { key, value: JSON.parse(value) }])))
+
+for (const engine of [chromium, webkit]) it(`keeps drafts as they are typed, one per task and per tab, in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, operate, open, actorId }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Draft home' })
+    const { result: { taskId: otherId } } = await operate('task.create', { title: 'Another card' })
+    const second = await page.context().newPage()
+    const tab = of => ({
+      page: of,
+      comment: of.getByRole('dialog', { name: 'Task details' }).getByLabel('Comment', { exact: true }),
+      card: id => of.locator(`.task-card[data-task-id="${id}"]`),
+    })
+    const [one, two] = [tab(page), tab(second)]
+    for (const { page: of } of [one, two]) await open(of)
+
+    await one.card(taskId).click()
+    for (const typed of ['f', 'fi', 'fir']) {
+      await one.comment.press(typed.at(-1))
+      const { comments } = await keptDrafts(page)
+      assert.deepEqual(comments.value, { [taskId]: typed }, 'each key is kept as it is typed')
+      assert.ok(comments.key.endsWith(`:${actorId}:draft:comments`), 'under the signed-in Actor')
+    }
+    await one.card(otherId).click()
+    await one.page.getByRole('dialog').getByRole('heading', { name: 'Another card', exact: true }).waitFor()
+    assert.equal(await one.comment.inputValue(), '', 'another task has its own draft')
+    await one.comment.fill('for the other task')
+    await two.card(taskId).click()
+    assert.equal(await two.comment.inputValue(), '', 'another tab has its own drafts')
+    await two.comment.fill('second tab')
+
+    for (const { page: of } of [one, two]) {
+      await of.reload()
+      await of.getByRole('button', { name: /^Project status, / }).waitFor({ timeout: 30000 })
+    }
+    assert.deepEqual((await keptDrafts(page)).comments.value, { [taskId]: 'fir', [otherId]: 'for the other task' })
+    assert.deepEqual((await keptDrafts(second)).comments.value, { [taskId]: 'second tab' })
+    await one.card(taskId).click()
+    await one.page.getByRole('dialog').getByRole('heading', { name: 'Draft home', exact: true }).waitFor()
+    assert.equal(await one.comment.inputValue(), 'fir')
+    await two.card(taskId).click()
+    assert.equal(await two.comment.inputValue(), 'second tab')
+  })
+})
+
+for (const engine of [chromium, webkit]) it(`clears a comment and a New task draft only once Retry confirms them in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, operate, open, task, doc }) => {
+    const { result: { taskId } } = await operate('task.create', { title: 'Draft home' })
+    await open()
+    const details = page.getByRole('dialog', { name: 'Task details' }), creating = page.getByRole('dialog', { name: 'New task' })
+    const comment = details.getByLabel('Comment', { exact: true }), title = creating.getByLabel('Title', { exact: true })
+    const retry = page.getByRole('button', { name: 'Retry saved request', exact: true })
+    const home = page.locator(`.task-card[data-task-id="${taskId}"]`)
+    const offline = () => page.route('**/automerge/operations', route => route.abort('failed'))
+
+    await offline()
+    await home.click()
+    await comment.fill('Sent by Retry')
+    await details.getByRole('button', { name: 'Add comment', exact: true }).click()
+    await retry.waitFor()
+    assert.equal(await comment.inputValue(), 'Sent by Retry', 'a failed save keeps the text')
+    await details.getByRole('button', { name: 'Close', exact: true }).click()
+    await details.waitFor({ state: 'detached' })
+    assert.deepEqual((await keptDrafts(page)).comments.value, { [taskId]: 'Sent by Retry' })
+    await page.unroute('**/automerge/operations')
+    await retry.click()
+    await retry.waitFor({ state: 'hidden' })
+    assert.equal((await keptDrafts(page)).comments, undefined, 'the confirmed comment is no longer a draft')
+    await home.click()
+    assert.equal(await comment.inputValue(), '')
+    assert.equal((await task(taskId)).comments.filter(({ content }) => content === 'Sent by Retry').length, 1)
+    await details.getByRole('button', { name: 'Close', exact: true }).click()
+
+    await offline()
+    await page.getByRole('button', { name: 'New task', exact: true }).click()
+    await title.fill('Created by Retry')
+    await creating.getByRole('button', { name: 'Create task', exact: true }).click()
+    await retry.waitFor()
+    assert.equal(await title.inputValue(), 'Created by Retry')
+    assert.equal(await title.isEditable(), false, 'the form waits for its saved request')
+    await page.reload()
+    await retry.waitFor()
+    assert.equal((await keptDrafts(page))['new-task'].value.fields.title, 'Created by Retry')
+    await page.unroute('**/automerge/operations')
+    await retry.click()
+    await details.getByRole('heading', { name: 'Created by Retry', exact: true }).waitFor()
+    assert.equal((await keptDrafts(page))['new-task'], undefined, 'the created task is no longer a draft')
+    await details.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.getByRole('button', { name: 'New task', exact: true }).click()
+    assert.equal(await title.inputValue(), '')
+    assert.equal(Object.values((await doc()).tasks).filter(({ title: name }) => name === 'Created by Retry').length, 1)
+  })
+})

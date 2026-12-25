@@ -164,6 +164,11 @@ the warning that the draft couldn't be kept on this device, and it goes once a w
 succeeds. A comment or handoff refused for good shows its text beside **Discard saved
 request** after a reload; after discarding and another reload the draft, as typed or
 edited, is still editable and sends exactly one write.
+It also types in New task, a comment, a handoff, a to-do, a verdict reason and a task
+edit in both browsers and counts the components React ran: a key may draw only its own
+form, and in Chromium may restyle only a few elements. Comment drafts must reach
+sessionStorage with each key and stay separate per task and per tab, and a comment or
+New task draft must go only once Retry confirms it.
 Inspect the resulting UI for presentation changes.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to
 move between Tasks, Goals and Activity. It verifies selection, focus and which

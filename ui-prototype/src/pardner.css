@@ -2006,10 +2006,11 @@ form > .draft-restored { margin: 0; }
   .app[data-client] {
     --desktop-panel-width: clamp(480px, 50%, var(--panel-width));
   }
-  .app[data-client]:has(> .side-panel) .board-content > :not(.client-header, .new-task-fab) {
+  /* An attribute, not :has(> .side-panel): with :has, every key typed in the panel restyled the whole page. */
+  .app[data-client][data-panel-open] .board-content > :not(.client-header, .new-task-fab) {
     margin-inline-end: var(--desktop-panel-width);
   }
-  .app[data-client]:has(> .side-panel) nav > label {
+  .app[data-client][data-panel-open] nav > label {
     flex: 1 1 var(--filter-min);
     max-inline-size: var(--filter-width);
   }
