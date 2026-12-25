@@ -17,6 +17,11 @@ with separate reported models and a union of focused task IDs. Snapshots are
 project-scoped and omit private principal IDs. An Actor absent from a live
 snapshot is offline; the persistent Actor record remains independent.
 
+A report looks up only the tasks it names. The suite compares those answers
+with the whole board view over generated concurrent, damaged and reopened
+histories, and drives accepted and refused focus lists through one real client,
+including a project runtime that died or cannot start.
+
 These assertions establish the module's behavior. They do not establish HTTP
 authentication, cross-replica presence, real agent activity, browser focus,
 transport reachability, or rendering. Those paths require real client API and
