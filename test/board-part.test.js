@@ -334,7 +334,7 @@ it('an entry whose stored derivation is damaged is still listed, whichever read 
   })
 })
 
-it('a save through the client does not wait behind reads of Activity whose index has fallen behind', { timeout: 120000 }, async () => {
+it('a save through the client does not wait behind reads of Activity or of the changes to review whose index has fallen behind', { timeout: 120000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-activity-wait-'))
   const client = await startClient({ directory: join(root, 'client'), gitDirectory: root })
   let lock
@@ -362,13 +362,14 @@ it('a save through the client does not wait behind reads of Activity whose index
     assert.ok((await titles()).includes('Second'))
     const wait = performance.now() - began
     assert.ok(wait >= 400, `the read did not wait for its index: ${wait} ms`)
-    const reads = Array.from({ length: 10 }, titles)
+    const reads = Array.from({ length: 10 }, titles), reviews = Array.from({ length: 10 }, () => call(`${api}/doc?part=review`))
     await delay(100) // Until the reads have reached the project service.
     const saving = performance.now()
     await save('Third')
     const saved = performance.now() - saving
-    assert.ok(saved < 5 * wait, `the save took ${saved} ms behind ten reads of ${wait} ms`)
+    assert.ok(saved < 5 * wait, `the save took ${saved} ms behind reads of ${wait} ms`)
     assert.ok((await Promise.all(reads)).every(read => read.includes('Second')))
+    assert.ok((await Promise.all(reviews)).every(({ doc }) => doc.part === 'review' && doc.attribution.review.length === 0))
   } finally {
     lock?.close()
     await client.stop()
