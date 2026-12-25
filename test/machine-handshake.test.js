@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
+import { deflateRawSync } from 'node:zlib'
 import { WebSocket, WebSocketServer } from 'ws'
 import {
   aheadOf, answerHello, checkpointValid, createHello, HandshakeError, initiateHandshake, newRun, readConfirm, readHello, readReply, refusalFrame, respondHandshake,
@@ -117,6 +118,77 @@ test('a member that holds every record gets a welcome without them, and still ju
   try {
     respondHandshake(pair.socket, { key: project.owner, projectId: project.projectId, role: 'hub', acceptRoute: () => true, admit: async () => ({ records: wrong }) }).catch(() => {})
     await assert.rejects(initiateHandshake(pair.client, { key: project.keys[0], projectId: project.projectId, route: ROUTE, role: 'replica', knownRecords: () => wrong }), { code: 'NOT_MEMBER' })
+  } finally { await pair.close() }
+})
+
+/** An open sync session between a member and its hub. */
+async function openFrames(project, pair) {
+  const responding = respondHandshake(pair.socket, { key: project.owner, projectId: project.projectId, role: 'hub', acceptRoute: () => true,
+    admit: async () => ({ records: project.all }) })
+  const initiating = initiateHandshake(pair.client, { key: project.keys[0], projectId: project.projectId, route: ROUTE, role: 'replica' })
+  const [member, hub] = await Promise.all([initiating, responding])
+  return { member: member.frames, hub: hub.frames }
+}
+
+test('long sync messages cross compressed in both directions, short ones as they are', async () => {
+  const project = testProject()
+  const pair = await socketPair()
+  try {
+    const { member, hub } = await openFrames(project, pair)
+    const long = Buffer.from('task.create title description '.repeat(2000)), short = Buffer.from('short')
+    for (const [from, to, socket] of [[member, hub, pair.socket], [hub, member, pair.client]]) {
+      const received = [], sizes = []
+      socket.on('message', data => sizes.push(data.length))
+      const arrived = new Promise(resolve => to.attach(frame => { received.push(frame); if (received.length === 2) resolve() }))
+      from.send(FRAME.sync, long)
+      from.send(FRAME.sync, short)
+      await arrived
+      assert.deepEqual(received.map(({ type, payload }) => [type, Buffer.from(payload)]), [[FRAME.sync, long], [FRAME.sync, short]])
+      assert.ok(sizes[0] < long.length / 20, `${sizes[0]} bytes on the wire`)
+      assert.equal(sizes[1], short.length + 17)
+    }
+  } finally { await pair.close() }
+})
+
+test('a compressed frame that was not agreed, is malformed or expands past the limit cuts the session', async () => {
+  const project = testProject()
+  for (const [payload, agreed] of [[deflateRawSync(Buffer.alloc(1000)), false], [Buffer.from('not deflate'), true], [deflateRawSync(Buffer.alloc(17 * 1024 * 1024)), true]]) {
+    const pair = await socketPair()
+    try {
+      const { member, hub } = await openFrames(project, pair)
+      assert.equal(member.deflates && hub.deflates, true)
+      hub.deflates = agreed
+      hub.attach(() => assert.fail('the frame was dispatched'))
+      const closed = once(pair.client, 'close')
+      member.send(FRAME.deflated, payload)
+      await closed
+      assert.equal(hub.failure.code, 'CHANNEL_INVALID')
+    } finally { await pair.close() }
+  }
+})
+
+test('an end that does not offer or accept compression is sent plain sync frames', async () => {
+  const project = testProject()
+  const pair = await socketPair()
+  const key = project.keys[0]
+  try {
+    const responding = respondHandshake(pair.socket, { key: project.owner, projectId: project.projectId, role: 'hub', acceptRoute: () => true,
+      admit: async () => ({ records: project.all }) })
+    // An earlier version's confirmation: the signature alone.
+    const ephemeral = ephemeralKey()
+    const hello = createHello(key, { projectId: project.projectId, route: ROUTE, role: 'replica', ephemeral: ephemeral.wireKey })
+    pair.client.send(JSON.stringify(hello))
+    const reply = JSON.parse((await once(pair.client, 'message'))[0].toString())
+    const { transcript, responder, confirm } = readReply(key, hello, reply, { expectRole: 'hub' })
+    const old = deriveChannel(ephemeral.privateKey, responder.ephemeral, transcript, true)
+    pair.client.send(old.seal(FRAME.control, Buffer.from(JSON.stringify(confirm))))
+    const welcome = JSON.parse(old.open((await once(pair.client, 'message'))[0]).payload.toString())
+    assert.equal(welcome.records.length, project.all.length)
+    assert.equal('deflate' in welcome, false)
+    const { frames } = await responding
+    frames.send(FRAME.sync, Buffer.alloc(5000))
+    const frame = old.open((await once(pair.client, 'message'))[0])
+    assert.deepEqual([frame.type, frame.payload.length], [FRAME.sync, 5000])
   } finally { await pair.close() }
 })
 
