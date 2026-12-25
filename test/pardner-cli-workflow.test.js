@@ -1,8 +1,10 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { cli, startCliService } from '../support/cli-resources.js'
 import { SCHEMA_VERSION } from '../lib/workspace-schema.js'
 
@@ -262,4 +264,21 @@ it('shows task, vein and goal reasons with each verdict and retains their histor
     await service.stop()
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+it('loads into each process only the packages it uses', () => {
+  // Every command and every project is its own process, so each one pays again for whatever it loads.
+  const loaded = entry => execFileSync(process.execPath, ['--input-type=module', '--eval', `
+    import { registerHooks } from 'node:module'
+    registerHooks({ resolve(name, context, next) { const module = next(name, context); console.log(module.url); return module } })
+    await import('./lib/${entry}')
+    process.exit()`], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  for (const entry of ['cli.js', 'client-cli.js']) {
+    const modules = loaded(entry)
+    assert.match(modules, /lib\/workspace-rules\.js/)
+    assert.doesNotMatch(modules, /node_modules\/(@automerge|express|undici|ws)\//, entry)
+  }
+  const runtime = loaded('client-runtime-child.js')
+  assert.match(runtime, /automerge_wasm\.cjs/)
+  assert.doesNotMatch(runtime, /node_modules\/undici\//)
 })
