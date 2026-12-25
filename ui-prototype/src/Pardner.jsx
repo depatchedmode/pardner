@@ -17,6 +17,7 @@ import { isNewComment, newReceipts } from './comments.js'
 import { mentionHint, remarkMentionChips, unmatchedHandles } from './mentions.js'
 import { describeEvent, sortEvents, table } from './events.js'
 import { boardData, dictionary } from './board-data.js'
+import { BY_ID, WithDraft, createDraftStore, putDraft, useKeptDraft, useStored } from './draft-store.js'
 import { openRequests, verdictReason, verdictsDue } from '../../shared/requests.js'
 import RequestEntry, { entryPlace, requestFocusTarget } from './RequestEntry.jsx'
 import { emptyFields, unreadableLines } from './unreadable.js'
@@ -434,31 +435,14 @@ export function Workspace({ config, reloadConfiguration, session }) {
     <p>Your latest draft couldn’t be kept on this device. It stays while this page is open, but reloading or switching
       projects loses it.</p>
   </div>
-  const [verdictDrafts, setVerdictDrafts] = useState(() => new Map(Object.entries(readDraft(VERDICT_DRAFTS) ?? {})))
-  useEffect(() => { saveDraft(VERDICT_DRAFTS, verdictDrafts.size ? Object.fromEntries(verdictDrafts) : null) }, [saveDraft, verdictDrafts])
-  const verdicts = {
-    drafts: verdictDrafts,
-    set: (id, draft) => setVerdictDrafts(current => {
-      const next = new Map(current)
-      if (draft) next.set(id, draft)
-      else next.delete(id)
-      return next
-    }),
-  }
-  const [commentDrafts, setCommentDrafts] = useState(() => new Map(Object.entries(readDraft(COMMENT_DRAFTS) ?? {})))
-  useEffect(() => { saveDraft(COMMENT_DRAFTS, commentDrafts.size ? Object.fromEntries(commentDrafts) : null) }, [saveDraft, commentDrafts])
-  const updateCommentDraft = (taskId, text) => setCommentDrafts(current => {
-    const next = new Map(current)
-    if (text) next.set(taskId, text)
-    else next.delete(taskId)
-    return next
-  })
+  // These drafts live in stores that Workspace only holds, so a key renders the form that reads one and not the board.
+  const verdictDrafts = useKeptDraft(VERDICT_DRAFTS, readDraft, saveDraft, BY_ID)
+  const commentDrafts = useKeptDraft(COMMENT_DRAFTS, readDraft, saveDraft, BY_ID)
   const fullWidth = useFullWidthPanel()
   const panelOpen = Boolean(selected || creating)
   const modalPanel = fullWidth && panelOpen
   // The New task draft ({ fields, tags }); null means the defaults.
-  const [newTaskDraft, setNewTaskDraft] = useState(() => readDraft(NEW_TASK_DRAFT))
-  useEffect(() => { saveDraft(NEW_TASK_DRAFT, newTaskDraft) }, [saveDraft, newTaskDraft])
+  const newTaskDraft = useKeptDraft(NEW_TASK_DRAFT, readDraft, saveDraft)
   const [view, setView] = useState(() => {
     const saved = client.preferences().view
     return saved === 'goals' || saved === 'activity' ? saved : 'board'
@@ -777,10 +761,10 @@ export function Workspace({ config, reloadConfiguration, session }) {
     // A confirmed retry may arrive after the editor closed. Clear only the submitted draft.
     const target = outcomeSelectTarget(operation)
     if (target) {
-      const draft = verdictDrafts.get(target.id)
+      const draft = verdictDrafts.get().get(target.id)
       const { updates, reason, expectedRevisions } = operation.payload
       if (draft && draft.outcome === updates.outcome && draft.reason === (reason ?? '') &&
-        JSON.stringify(draft.base) === JSON.stringify(expectedRevisions.outcome)) verdicts.set(target.id, null)
+        JSON.stringify(draft.base) === JSON.stringify(expectedRevisions.outcome)) verdictDrafts.set(current => putDraft(current, target.id, null))
     }
     let editDraft
     if (operation.type === 'task.update') {
@@ -797,12 +781,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     setConfirmedOperation({ ...operation, editDraft })
     if (operation.type === 'comment.add') {
       const { taskId, text } = operation.payload
-      setCommentDrafts(current => {
-        if (current.get(taskId) !== text) return current
-        const next = new Map(current)
-        next.delete(taskId)
-        return next
-      })
+      commentDrafts.set(current => current.get(taskId) === text ? putDraft(current, taskId, null) : current)
     }
     // A handoff or to-do confirmed while its panel is closed (Retry from the page) must not come back as a draft.
     if (operation.type === 'task.handoff' || operation.type === 'todo.add') {
@@ -814,7 +793,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     }
     if (operation.type === 'task.create') openPanel({ taskId: stored.taskId }, () => {
       setCreating(false)
-      setNewTaskDraft(null)
+      newTaskDraft.set(null)
       setSelected(stored.taskId)
     })
     client.savePending(null)
@@ -1190,7 +1169,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
         <TabsPanel value="goals" keepMounted>
           {view === 'goals' && (
           <Goals
-            verdicts={verdicts}
+            verdictDrafts={verdictDrafts}
             goals={goals}
             veins={veins}
             openTodos={openTodos}
@@ -1251,23 +1230,23 @@ export function Workspace({ config, reloadConfiguration, session }) {
     </div>
   )
   return (
-    <Tabs className="app" data-client value={view} onValueChange={setView} style={{ '--client-header-height': `${headerHeight}px` }}>
+    <Tabs className="app" data-client data-panel-open={panelOpen || undefined} value={view} onValueChange={setView} style={{ '--client-header-height': `${headerHeight}px` }}>
       {boardContent}
       {creating && (
         <TaskPanel label="New task" modal={fullWidth} onClose={closeCreate} notice={unkeptNotice}>
-          <TaskForm
+          <WithDraft store={newTaskDraft}>{draft => <TaskForm
             actors={actors}
             actor={actor}
             busy={busy}
             pending={Boolean(pending)}
-            draft={newTaskDraft}
-            onDraftChange={setNewTaskDraft}
+            draft={draft}
+            onDraftChange={newTaskDraft.set}
             notice={errorSlot === 'create' && errorNotice}
             onClose={closeCreate}
             onSubmit={async (fields) => {
               return submit('task.create', fields)
             }}
-          />
+          />}</WithDraft>
         </TaskPanel>
       )}
       {canControl && session.agentSetupOrigin && <AgentSetupDialog request={request} actors={actors} tasks={doc.tasks} actor={actor}
@@ -1275,11 +1254,10 @@ export function Workspace({ config, reloadConfiguration, session }) {
       {selected && (
         <TaskPanel key={`${selected}:${actor}`} label="Task details" modal={fullWidth} onClose={closeDetails} notice={unkeptNotice}>
           <TaskDetail
-            verdicts={verdicts}
+            verdictDrafts={verdictDrafts}
             pickupSession={pickupSession}
             taskId={selected}
-            message={commentDrafts.get(selected) ?? ''}
-            onMessageChange={text => updateCommentDraft(selected, text)}
+            commentDrafts={commentDrafts}
             actors={actors}
             lookups={lookups}
             actor={actor}
@@ -1325,10 +1303,10 @@ function OutcomeReason({ reason }) {
 
 // The quick selector still saves immediately. Opening the reason editor stages both
 // fields against the same observed revision, even across a reload or a live edit.
-function OutcomeControl({ kind, record, revisions, submit, disabled, verdicts }) {
+function OutcomeControl({ kind, record, revisions, submit, disabled, verdictDrafts }) {
   const [choice, setChoice] = useState(null)
   const [select, refocus] = useRefocus()
-  const draft = verdicts.drafts.get(record.id)
+  const draft = useStored(verdictDrafts, drafts => drafts.get(record.id))
   const restored = useRef(draft)
   const reasonInput = useRef(null)
   const entering = useRef(false)
@@ -1336,7 +1314,7 @@ function OutcomeControl({ kind, record, revisions, submit, disabled, verdicts })
     if (entering.current) reasonInput.current?.focus()
     entering.current = false
   }, [draft])
-  const setDraft = next => verdicts.set(record.id, next)
+  const setDraft = next => verdictDrafts.set(current => putDraft(current, record.id, next))
   const stale = draft && JSON.stringify(draft.base) !== JSON.stringify(revisions.outcome)
   const task = kind === 'task'
   const Select = task ? BoardSelect : 'select'
@@ -1389,7 +1367,7 @@ function OutcomeControl({ kind, record, revisions, submit, disabled, verdicts })
   </>
 }
 
-function Goals({ verdicts, goals, veins, openTodos, showVein, actor, actors, attribution = null, submit, busy, pending, errorNotice, errorOrigin }) {
+function Goals({ verdictDrafts, goals, veins, openTodos, showVein, actor, actors, attribution = null, submit, busy, pending, errorNotice, errorOrigin }) {
   const list = Object.values(goals).sort((a, b) =>
     Number(a.state === 'ended') - Number(b.state === 'ended') || a.created_at.localeCompare(b.created_at))
   // Keyed by board data: a Map, so a goal ID such as __proto__ is only a key.
@@ -1403,7 +1381,7 @@ function Goals({ verdicts, goals, veins, openTodos, showVein, actor, actors, att
       ? <span className="record-status" data-status="disputed">{disputedOutcomeText(record.conflicts.outcome, LABELS)}</span>
       : <div className="record-outcome">
           <span className="record-status" data-status={record.state}>{LABELS[record.state]}</span>
-          {actor ? <OutcomeControl kind={kind} record={record} revisions={record.revisions} submit={submit} disabled={disabled} verdicts={verdicts} />
+          {actor ? <OutcomeControl kind={kind} record={record} revisions={record.revisions} submit={submit} disabled={disabled} verdictDrafts={verdictDrafts} />
             : record.outcome && <span>{LABELS[record.outcome]}</span>}
         </div>
   const focusAfter = useRef(null)
@@ -1762,11 +1740,10 @@ function PickupEntry({ row, lookups, taskId, canWrite, submit, sessionRef }) {
 }
 
 function TaskDetail({
-  verdicts,
+  verdictDrafts,
   pickupSession,
   taskId,
-  message,
-  onMessageChange,
+  commentDrafts,
   actors,
   lookups,
   actor,
@@ -1817,22 +1794,19 @@ function TaskDetail({
     const current = readDraft(taskId)
     if (current) saveDraft(taskId, { ...current, edited, tagsText })
   }, [readDraft, saveDraft, taskId])
-  const [commentFocused, setCommentFocused] = useState(false)
-  // A restored form says so until its text is gone; text typed after the panel opened is not marked.
-  const [commentRestored, setCommentRestored] = useState(() => message.trim() !== '')
-  if (commentRestored && !message.trim()) setCommentRestored(false)
-  const commentField = useRef(null)
   // A handoff or to-do draft is kept like an edit draft, with the assignment revision it was written against.
   const [storedHandoff] = useState(() => readDraft(handoffDraftName(taskId)))
   const [to, setTo] = useState(storedHandoff?.to ?? '')
-  const [handoffMessage, setHandoffMessage] = useState(storedHandoff?.message ?? '')
+  const [handoffMessage] = useState(() => createDraftStore(storedHandoff?.message ?? ''))
   const [failure, setFailure] = useState(null)
   const [handoffBase, setHandoffBase] = useState(storedHandoff?.base ?? null)
   const [handoffMode, setHandoffMode] = useState(storedHandoff?.mode ?? null)
-  useEffect(() => {
-    saveDraft(handoffDraftName(taskId), handoffMode && (to || handoffMessage.trim())
-      ? { mode: handoffMode, to, message: handoffMessage, base: handoffBase } : null)
+  const keepHandoff = useCallback(() => {
+    const message = handoffMessage.get()
+    saveDraft(handoffDraftName(taskId), handoffMode && (to || message.trim())
+      ? { mode: handoffMode, to, message, base: handoffBase } : null)
   }, [saveDraft, taskId, handoffMode, to, handoffMessage, handoffBase])
+  useEffect(keepHandoff, [keepHandoff])
   const [handoffRestored, setHandoffRestored] = useState(Boolean(storedHandoff))
   const handoffOpen = handoffMode !== null
   if (handoffRestored && !handoffOpen) setHandoffRestored(false)
@@ -1842,7 +1816,7 @@ function TaskDetail({
   const focusRecipient = useRef(false)
   // Latest values for async completions, which must not act on a stale closure.
   const handoffLive = useRef({})
-  handoffLive.current = { mode: handoffMode, message: handoffMessage, to }
+  handoffLive.current = { mode: handoffMode, to }
   useEffect(() => {
     if (!handoffOpen || !focusRecipient.current) return
     focusRecipient.current = false
@@ -1851,12 +1825,12 @@ function TaskDetail({
   const finishHandoff = useCallback((mode, sentTo) => {
     setHandoffMode(null)
     setTo('')
-    setHandoffMessage('')
+    handoffMessage.set('')
     setHandoffBase(null)
     setHandoffDone({ to: sentTo, mode })
     if (mode === 'todo') heading.current?.focus({ preventScroll: true })
     else refocusActions()
-  }, [refocusActions])
+  }, [handoffMessage, refocusActions])
   // A confirmation acts once, on the forms open when it arrives. One that came before this panel opened has already
   // settled the stored drafts (applyConfirmed), so a draft restored now is newer and must not be closed by it.
   const appliedConfirmation = useRef(confirmedOperation)
@@ -1871,11 +1845,12 @@ function TaskDetail({
       setDraftState(confirmedOperation.editDraft)
       if (!confirmedOperation.editDraft) refocusActions()
     }
-    const { mode, message: current } = handoffLive.current
+    const { mode } = handoffLive.current
+    const current = handoffMessage.get()
     const { type, payload } = confirmedOperation
     if (mode === 'transfer' && type === 'task.handoff' && current === payload.message && handoffLive.current.to === payload.to) finishHandoff(mode, payload.to)
     if (mode === 'todo' && type === 'todo.add' && current === payload.text && handoffLive.current.to === payload.to) finishHandoff(mode, payload.to)
-  }, [confirmedOperation, taskId, finishHandoff, readDraft, refocusActions])
+  }, [confirmedOperation, taskId, finishHandoff, handoffMessage, readDraft, refocusActions])
   useEffect(() => {
     let stale = false
     request(
@@ -1950,7 +1925,6 @@ function TaskDetail({
   const deliveredFor = (commentId) => new Map(context.mentions
     .filter(mention => mention.commentId === commentId && actors[mention.toActorId])
     .map(mention => [String(actors[mention.toActorId].handle).toLowerCase(), labelActor(actors[mention.toActorId])]))
-  const hint = mentionHint(unmatchedHandles(message, actors, { focused: commentFocused }))
   const handoffRevisions = { assignee: revisions.assignee }
   const openHandoff = mode => {
     actionSummary.current?.parentElement.removeAttribute('open')
@@ -1995,13 +1969,14 @@ function TaskDetail({
       }}
       onSubmit={async (event) => {
         event.preventDefault()
+        const message = handoffMessage.get()
         const sent = assigningTodo
-          ? { taskId, to, text: handoffMessage }
-          : { taskId, to, message: handoffMessage, expectedRevisions: handoffBase }
+          ? { taskId, to, text: message }
+          : { taskId, to, message, expectedRevisions: handoffBase }
         const receipt = await submit(assigningTodo ? 'todo.add' : 'task.handoff', sent)
-        const { mode, message: current, to: recipient } = handoffLive.current
+        const { mode, to: recipient } = handoffLive.current
         if (!receipt) refocusHandoff()
-        else if (mode === handoffMode && current === handoffMessage && recipient === to) finishHandoff(mode, to)
+        else if (mode === handoffMode && handoffMessage.get() === message && recipient === to) finishHandoff(mode, to)
       }}
     >
       {handoffRestored && <RestoredDraft />}
@@ -2025,24 +2000,24 @@ function TaskDetail({
         value={to}
         onChange={setTo}
       />
-      <label>
+      <WithDraft store={handoffMessage}>{message => <><label>
         {assigningTodo ? 'To-do' : 'Handoff message'}
         <textarea
           aria-label={assigningTodo ? 'To-do' : 'Handoff message'}
           required
-          value={handoffMessage}
-          onChange={(event) => setHandoffMessage(event.target.value)}
+          value={message}
+          onChange={(event) => { handoffMessage.set(event.target.value); keepHandoff() }}
         />
       </label>
       {noticeFor(assigningTodo ? 'todo.add' : 'task.handoff')}
       <div className="actions">
-        <button className="primary" ref={handoffButton} disabled={!canWrite || !to || handoffStale || !handoffMessage.trim()}>{assigningTodo ? 'Assign to-do' : 'Hand off'}</button>
+        <button className="primary" ref={handoffButton} disabled={!canWrite || !to || handoffStale || !message.trim()}>{assigningTodo ? 'Assign to-do' : 'Hand off'}</button>
         <button
           type="button"
           onClick={() => {
             setHandoffMode(null)
             setTo('')
-            setHandoffMessage('')
+            handoffMessage.set('')
             setHandoffBase(null)
             clearError()
             if (assigningTodo && todos.length > 0) refocusTodoOpener()
@@ -2051,7 +2026,7 @@ function TaskDetail({
         >
           Cancel
         </button>
-      </div>
+      </div></>}</WithDraft>
     </form>
   )
   const details = (
@@ -2077,7 +2052,7 @@ function TaskDetail({
             <summary className="quiet-button" ref={actionSummary}>Task actions <Chevron /></summary>
             <div className="task-secondary-actions">
               {!handoffOpen && !conflicts.outcome && (
-                <OutcomeControl kind="task" record={task} revisions={revisions} submit={submit} disabled={!canWrite} verdicts={verdicts} />
+                <OutcomeControl kind="task" record={task} revisions={revisions} submit={submit} disabled={!canWrite} verdictDrafts={verdictDrafts} />
               )}
               <div className="actions">
                 <button type="button" className="quiet-button" disabled={!canWrite} onClick={() => setDraft({
@@ -2391,39 +2366,54 @@ function TaskDetail({
     <>
       {panelHeading}
       {details}
-      <form className="comment-composer"
-        onSubmit={async (event) => {
-          event.preventDefault()
-          const receipt = await submit('comment.add', { taskId, text: message })
-          if (!receipt) refocusComment()
-        }}
-      >
-        {commentRestored && <RestoredDraft>
-          <button type="button" className="quiet-button" onClick={() => { onMessageChange(''); commentField.current?.focus() }}>
-            Discard draft
-          </button>
-        </RestoredDraft>}
-        <label>
-          Comment
-          <textarea
-            ref={commentField}
-            aria-label="Comment"
-            rows={2}
-            required
-            value={message}
-            onChange={(event) => onMessageChange(event.target.value)}
-            onFocus={() => setCommentFocused(true)}
-            onBlur={() => setCommentFocused(false)}
-            aria-describedby={hint ? 'comment-mention-hint' : undefined}
-            placeholder="Share progress or mention an Actor with @handle"
-          />
-        </label>
-        {hint && <p id="comment-mention-hint" className="muted mention-hint">{hint}</p>}
-        {noticeFor('comment.add')}
-        <button className={draft || handoffOpen ? undefined : 'primary'} ref={commentButton} disabled={!canWrite || !message.trim()}>
-          Add comment
-        </button>
-      </form>
+      <CommentComposer drafts={commentDrafts} taskId={taskId} actors={actors} submit={submit} canWrite={canWrite}
+        primary={!draft && !handoffOpen} notice={noticeFor('comment.add')} button={commentButton} refocus={refocusComment} />
     </>
+  )
+}
+
+function CommentComposer({ drafts, taskId, actors, submit, canWrite, primary, notice, button, refocus }) {
+  const message = useStored(drafts, current => current.get(taskId) ?? '')
+  const setMessage = text => drafts.set(current => putDraft(current, taskId, text))
+  const [focused, setFocused] = useState(false)
+  // A restored form says so until its text is gone; text typed after the panel opened is not marked.
+  const [restored, setRestored] = useState(() => message.trim() !== '')
+  if (restored && !message.trim()) setRestored(false)
+  const field = useRef(null)
+  const hint = mentionHint(unmatchedHandles(message, actors, { focused }))
+  return (
+    <form className="comment-composer"
+      onSubmit={async (event) => {
+        event.preventDefault()
+        const receipt = await submit('comment.add', { taskId, text: message })
+        if (!receipt) refocus()
+      }}
+    >
+      {restored && <RestoredDraft>
+        <button type="button" className="quiet-button" onClick={() => { setMessage(''); field.current?.focus() }}>
+          Discard draft
+        </button>
+      </RestoredDraft>}
+      <label>
+        Comment
+        <textarea
+          ref={field}
+          aria-label="Comment"
+          rows={2}
+          required
+          value={message}
+          onChange={(event) => setMessage(event.target.value)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          aria-describedby={hint ? 'comment-mention-hint' : undefined}
+          placeholder="Share progress or mention an Actor with @handle"
+        />
+      </label>
+      {hint && <p id="comment-mention-hint" className="muted mention-hint">{hint}</p>}
+      {notice}
+      <button className={primary ? 'primary' : undefined} ref={button} disabled={!canWrite || !message.trim()}>
+        Add comment
+      </button>
+    </form>
   )
 }
