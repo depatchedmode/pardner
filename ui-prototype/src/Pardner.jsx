@@ -752,7 +752,13 @@ export function Workspace({ config, reloadConfiguration, session }) {
       const receipt = await request('/automerge/operations', operation)
       applyConfirmed(operation, { operationId: receipt.operationId, taskId: receipt.result?.taskId }, Boolean(replay))
       // Keep the retry disabled until the view can reflect the confirmed write. The open socket brings it.
-      try { if (!await progress.holds(receipt.status?.heads)) await refresh() } finally { setPending(null) }
+      try {
+        if (!await progress.holds(receipt.status?.heads)) {
+          await refresh()
+          // An open socket that never brought it has stopped working.
+          if (progress.behind(receipt.status?.heads)) setRetryGeneration(value => value + 1)
+        }
+      } finally { setPending(null) }
       setError(null)
       return receipt
     } catch (failure) {

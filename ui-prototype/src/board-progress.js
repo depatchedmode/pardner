@@ -40,5 +40,7 @@ export function createBoardProgress({ remember = 200, setTimer = setTimeout, cle
         waiting = [...waiting, waiter]
       })
     },
+    /** Whether the socket is open and still hasn't shown version `heads`. */
+    behind: heads => live && Array.isArray(heads) && !shown.includes(heads.join()),
   }
 }
