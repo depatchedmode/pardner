@@ -231,7 +231,7 @@ it('a task missing from the local replica does not starve later context and disp
     bridge = new AgentBridge({ config, inbox, source, adapterFactory: () => harness })
     // The hub can deliver a receipt before its task reaches the local replica.
     inbox.receive('builder', { mention: firstMention }, mapping)
-    assert.equal((await source.actors()).tasks[first], undefined)
+    assert.equal((await source.tasks()).tasks[first], undefined)
     await assert.rejects(source.context(firstMention), { status: 404, code: 'NOT_FOUND' })
     inbox.receive('builder', { mention: secondMention }, mapping)
     assert.deepEqual(inbox.rows().map(row => row.id), [firstMention.id, secondMention.id])
@@ -244,7 +244,7 @@ it('a task missing from the local replica does not starve later context and disp
     assert.deepEqual(calls, [secondMention.id])
     const adapter = replica.store.adapter
     adapter.connect(adapter.peerId, adapter.peerMetadata)
-    await eventually(async () => (await source.actors()).tasks[first])
+    await eventually(async () => (await source.tasks()).tasks[first])
     await bridge.dispatch(mapping); await bridge.dispatch(mapping)
     assert.deepEqual(calls, [secondMention.id, firstMention.id])
     assert.ok(inbox.rows().every(row => row.state === 'accepted'))

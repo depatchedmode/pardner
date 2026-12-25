@@ -6,6 +6,8 @@ import { promisify } from 'node:util'
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { BOARD_PARTS } from '../lib/board-part.js'
+import { activityItems } from '../lib/cli.js'
 import { startClient } from '../lib/client-service.js'
 import { ClientPresence } from '../lib/client-presence.js'
 import { verifyHubNote } from '../lib/hub-note.js'
@@ -260,6 +262,37 @@ test('an agent Actor runs coordination commands through the client proxy with --
     const unsupported = await agentRead(`/automerge/work?kind=tasks&assignee=${grant.actorId}&view=board`)
     assert.equal(unsupported.status, 403)
     assert.equal((await unsupported.json()).code, 'FORBIDDEN')
+    // One part of the board through the proxy holds what the whole board does, with this computer's names for its
+    // Actors and machines.
+    const { doc: whole } = await (await agentRead('/automerge/doc')).json()
+    for (const [part, maps] of Object.entries(BOARD_PARTS)) {
+      const { doc: read } = await (await agentRead(`/automerge/doc?part=${part}`)).json()
+      for (const map of maps) assert.deepEqual(read[map], whole[map], `${part}: ${map}`)
+      assert.deepEqual(read.heads, whole.heads)
+      if (part === 'activity') {
+        assert.deepEqual(activityItems(read), activityItems(whole))
+        assert.deepEqual(read.attribution.machines, whole.attribution.machines)
+        assert.ok(Object.values(read.attribution.machines).every(machine => machine.name && machine.shortId))
+      }
+    }
+    for (const query of ['part=tasks&view=board', 'part=tasks&actor=anyone', 'limit=1']) {
+      const refused = await agentRead(`/automerge/doc?${query}`)
+      assert.deepEqual([refused.status, (await refused.json()).code], [403, 'FORBIDDEN'], query)
+    }
+    // --actor takes an ID or a handle here, never a display name.
+    const own = await pardner(['activity', '--actor', handle, '--limit', '100', '--token-file', grantFile])
+    assert.deepEqual(own.activity, JSON.parse(JSON.stringify(activityItems(whole, entry => entry.actorId === grant.actorId))))
+    // Access that ends while a part is being read refuses what was read, as for the whole board.
+    const runtime = await client.runtime(client.project(project.id)), request = runtime.request
+    const binding = client.binding
+    runtime.request = async (...args) => {
+      const read = await request.apply(runtime, args)
+      client.binding = () => { throw Object.assign(new Error('Access ended'), { code: 'ACTOR_REVOKED' }) }
+      return read
+    }
+    const ended = await agentRead('/automerge/doc?part=tasks')
+    client.binding = binding; runtime.request = request
+    assert.equal((await ended.json()).code, 'ACTOR_REVOKED')
     // A file holding only the token works with an explicit --server; the Actor comes from the client session.
     const rawFile = join(directory, 'agent-token')
     await writeFile(rawFile, `${grant.token}\n`, { mode: 0o600 })
