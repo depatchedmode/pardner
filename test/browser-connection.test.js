@@ -15,6 +15,7 @@ it('resolves separate LAN ports and HTTPS same-origin subscription paths without
   assert.equal(websocketUrl(config, 'http://192.168.1.5:8004/pardner/?old=1#token', 'ticket'), 'ws://192.168.1.5:8005/?ticket=ticket')
   assert.equal(websocketUrl({ ...config, wsPath: '/pardner/ws', wsPort: undefined }, 'https://review.example/pardner/', 'fresh'),
     'wss://review.example/pardner/ws?ticket=fresh')
+  assert.equal(websocketUrl(config, 'http://127.0.0.1:8004/pardner/', 'ticket', { changes: true }), 'ws://127.0.0.1:8005/?ticket=ticket&changes=1')
 })
 
 it('keeps preferences and pending operations per project and Actor, authenticating with the session cookie', async () => {

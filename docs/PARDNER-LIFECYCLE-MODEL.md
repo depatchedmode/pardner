@@ -1388,3 +1388,11 @@ the previous one, and read again only the records that later changes wrote. It i
 the same synchronous read of the same heads, held in memory only. It writes and
 acknowledges nothing, and no model action maps it. No guard, effect, atomicity
 note, anchor, invariant, witness or mutation text changed.
+
+## Board change frames mapping review (2026-12-25)
+
+`automerge-sync-server.js` sends a page that asks with `changes=1` each board
+update as the records that differ from the update before it on that socket. When
+an update is sent, to whom, and the admission of the socket are unchanged. It
+writes and acknowledges nothing, and no model action maps it. No guard, effect,
+atomicity note, anchor, invariant, witness or mutation text changed.

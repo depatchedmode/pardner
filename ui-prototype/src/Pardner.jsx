@@ -17,6 +17,7 @@ import { isNewComment, newReceipts } from './comments.js'
 import { mentionHint, remarkMentionChips, unmatchedHandles } from './mentions.js'
 import { describeEvent, sortEvents, table } from './events.js'
 import { boardData, dictionary } from './board-data.js'
+import { withBoardChanges } from '../../shared/board-changes.js'
 import { openRequests, verdictReason, verdictsDue } from '../../shared/requests.js'
 import RequestEntry, { entryPlace, requestFocusTarget } from './RequestEntry.jsx'
 import { emptyFields, unreadableLines } from './unreadable.js'
@@ -562,7 +563,9 @@ export function Workspace({ config, reloadConfiguration, session }) {
         if (stopped) return
         const { ticket } = await request('/automerge/ws-ticket', {})
         if (stopped) return
-        socket = new WebSocket(websocketUrl(currentConfig, location.href, ticket))
+        socket = new WebSocket(websocketUrl(currentConfig, location.href, ticket, { changes: true }))
+        // The last board this socket sent: a later update can name only what differs from it.
+        let sent = null
         openingTimer = setTimeout(() => socket?.close(), 10000)
         socket.onopen = () => {
           clearTimeout(openingTimer)
@@ -580,7 +583,14 @@ export function Workspace({ config, reloadConfiguration, session }) {
               void reloadConfiguration().catch(failure => { if (!stopped) setConnectionError(failure) })
               return
             }
-            if (message.doc) { docUpdates.current++; setDoc(boardData(message.doc)) }
+            if (message.doc) {
+              const next = withBoardChanges(sent, message)
+              // An update that does not follow the last one: a new socket starts from the whole board.
+              if (!next) return socket.close()
+              sent = boardData(next)
+              docUpdates.current++
+              setDoc(sent)
+            }
             if (message.status) { statusUpdates.current++; setStatus(message.status) }
           } catch {
             setConnectionError(new Error('The service sent an unreadable update. Reconnecting…'))
