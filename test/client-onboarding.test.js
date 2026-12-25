@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
@@ -910,6 +910,25 @@ test('a revoked invitation cannot be approved, and an approval in progress canno
   const late = await revocation
   assert.equal(late.response.status, 409); assert.equal(late.result.code, 'REQUEST_CLOSED')
   assert.equal(alice.client.registry.read().invites[second.invite.id].state, 'redeemed')
+})
+
+test('a browser may keep the built assets, whose names change with their content, and nothing else', { timeout: 30000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-client-assets-')), uiDirectory = join(directory, 'ui')
+  await mkdir(join(uiDirectory, 'assets'), { recursive: true })
+  await writeFile(join(uiDirectory, 'index.html'), '<script src="/pardner/assets/index-1.js"></script>')
+  await writeFile(join(uiDirectory, 'assets', 'index-1.js'), 'export {}')
+  const client = await startClient({ directory: join(directory, 'client'), port: 0, gitDirectory: directory, uiDirectory })
+  t.after(async () => { await client.stop(); await rm(directory, { recursive: true, force: true }) })
+  const get = path => fetch(`${client.url}${path}`)
+  const asset = await get('/pardner/assets/index-1.js')
+  assert.equal(asset.status, 200)
+  assert.equal(asset.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+  assert.equal(asset.headers.get('x-frame-options'), 'DENY')
+  // The page names the current assets, so it is always asked for; so is everything that holds project data or fails.
+  for (const [path, status] of [['/pardner/', 200], ['/pardner/index.html', 200], ['/pardner/config', 200], ['/pardner/assets/index-0.js', 404], [`${CLIENT_API}/session`, 401]]) {
+    const response = await get(path)
+    assert.deepEqual([response.status, response.headers.get('cache-control')], [status, 'no-store'], path)
+  }
 })
 
 test('an unauthenticated WebSocket upgrade cannot restart a dead project runtime', { timeout: 30000 }, async t => {
