@@ -164,6 +164,11 @@ the warning that the draft couldn't be kept on this device, and it goes once a w
 succeeds. A comment or handoff refused for good shows its text beside **Discard saved
 request** after a reload; after discarding and another reload the draft, as typed or
 edited, is still editable and sends exactly one write.
+`test/ui-tab-return.test.js` returns to the browser tab. A connection that answers is
+kept: no board is read, and focus, scroll and a half-typed comment stay as they were.
+A silent connection is replaced, also when an earlier return still waits for a request.
+A return during a retry reconnects at once, and an ended session, a removal, a changed
+status or a renamed machine still shows.
 Inspect the resulting UI for presentation changes.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to
 move between Tasks, Goals and Activity. It verifies selection, focus and which

@@ -485,7 +485,10 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     // The board remounts only when its identity or routes change.
     [current.id, current.apiBase, current.wsPath, current.actorId]) // eslint-disable-line react-hooks/exhaustive-deps
   const reloadConfiguration = useCallback(async () => {
-    try { return projectConfiguration((await load()).project) }
+    try {
+      const { project, actors } = await load()
+      return { ...projectConfiguration(project), actors }
+    }
     catch (error) { if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed(); throw error }
   }, [load, onAuthLost, removed])
   const index = useMemo(() => presenceIndex(presence), [presence])
