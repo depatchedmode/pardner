@@ -136,9 +136,10 @@ function perform(replica, request, operationId) {
 function syncOnline(all) {
   const online = all.filter(replica => replica.online)
   if (online.length < 2) return
-  let merged = online[0].doc
-  for (const replica of online.slice(1)) merged = A.merge(A.clone(merged), replica.doc)
+  let merged = A.clone(online[0].doc)
+  for (const replica of online.slice(1)) merged = A.merge(merged, replica.doc)
   for (const replica of online) replica.doc = A.merge(replica.doc, merged)
+  A.free(merged)
 }
 
 function history(seed) {
