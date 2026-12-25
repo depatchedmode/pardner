@@ -107,15 +107,15 @@ const groups = [
   { name: 'control-pane', scripts: ['test:runtime', 'test:ui'], files: names('lib/control-pane.js support/fake-t3-server.js') },
   {
     name: 'client-presence', scripts: ['test:runtime'], files: ['lib/client-presence.js'],
-    focused: [{ command: 'node --test test/client-presence.test.js', note: 'Ephemeral session ownership, expiry, replay and cross-device Actor aggregation; API and browser behavior need separate exercises' }],
+    focused: [{ command: 'node --test test/client-presence.test.js', note: 'Ephemeral session ownership, expiry, replay and cross-device Actor aggregation, and the check of a report’s tasks through a real client; browser behavior needs a separate exercise' }],
   },
   {
     name: 'client-onboarding', scripts: ['test:qualification', 'test:runtime', 'test:cli', 'test:ui'],
     qualification: 'Private client persistence, authenticated admission and resumable project enrollment',
     files: names(`shared/harness.js lib/client-identity.js lib/client-registry.js lib/client-runtime.js lib/client-runtime-child.js
       lib/client-auth.js lib/client-invites.js lib/client-people.js lib/client-projects.js lib/client-proxy.js lib/client-service.js lib/client-cli.js lib/client-autostart.js`),
-    focused: [{ command: 'node --test test/client-registry.test.js test/client-onboarding.test.js test/client-cli.test.js test/client-recovery.test.js test/client-shutdown.test.js test/client-control.test.js test/onboarding-flow.test.js test/client-local-admission.test.js test/trust-people.test.js',
-      note: 'Real client enrollment, authority boundaries, CLI privacy, cold restoration, revocation, offline restart, project isolation, the People view, leaving and the removed state' }],
+    focused: [{ command: 'node --test test/client-registry.test.js test/client-onboarding.test.js test/client-cli.test.js test/client-recovery.test.js test/client-shutdown.test.js test/client-control.test.js test/onboarding-flow.test.js test/client-local-admission.test.js test/trust-people.test.js test/client-presence.test.js',
+      note: 'Real client enrollment, authority boundaries, CLI privacy, cold restoration, revocation, offline restart, project isolation, the People view, leaving and the removed state, and the check of a presence report’s tasks' }],
   },
   {
     name: 'client-share', scripts: ['test:runtime', 'test:ui'],
