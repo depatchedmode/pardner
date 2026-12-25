@@ -10,7 +10,7 @@ import { chromium, webkit } from 'playwright'
 import { bootstrapPath, createClientApi, projectConfiguration, takeBootstrapGrant } from '../ui-prototype/src/client-api.js'
 import { createConnection } from '../ui-prototype/src/connection.js'
 import { collectPageErrors, sameComputerRoute, showTaskActions, withClientWorkspace } from '../support/client-workspace.js'
-import { fakeTunnel } from '../support/fake-tunnel.js'
+import { fakeTunnel, holdAdvertisedPort } from '../support/fake-tunnel.js'
 import { joinApproved } from '../support/enrollment.js'
 import { buildOffer, encodeInvitation } from '../lib/enrollment.js'
 import { generateMachineKey } from '../lib/machine-key.js'
@@ -216,6 +216,7 @@ async function person(t, startClient, name, agent, { route = true, tunnel } = {}
     await rm(directory, { recursive: true, force: true })
     await rm(gitDirectory, { recursive: true, force: true })
   })
+  if (tunnel) await holdAdvertisedPort(client)
   const call = async (path, body, token = client.registry.read().operatorToken) => {
     const response = await fetch(`${client.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { connect } from 'node:net'
+import { connect, createServer } from 'node:net'
 import { WebSocket } from 'ws'
 import { startClient } from '../lib/client-service.js'
 import { CLIENT_API } from '../lib/client-identity.js'
@@ -11,7 +11,7 @@ import { invitationData } from '../lib/client-invites.js'
 import { decodeInvitation, encodeInvitation, tunnelRefusal } from '../lib/enrollment.js'
 import { TAILCAT_VERSION } from '../lib/tailcat.js'
 import { joinApproved } from '../support/enrollment.js'
-import { TUNNEL_ADDRESS as ADDRESS, fakeTunnel } from '../support/fake-tunnel.js'
+import { TUNNEL_ADDRESS as ADDRESS, fakeTunnel, holdAdvertisedPort } from '../support/fake-tunnel.js'
 
 // Sharing a hosted project over a managed route (lib/client-share.js, prototype of #251). The tunnel driver here is
 // a stand-in: `serve` hands out an address and `forward` is a plain TCP relay between two loopback ports, so these
@@ -23,6 +23,7 @@ async function person(t, name, options = {}) {
   const client = await startClient({ directory, port: 0, deviceName: `${name} laptop`, tunnel, tunnelProbeMs: 150, commit: 'c'.repeat(40),
     setupAgent: { harnessId: 'openai-codex', name: `${name} agent` } })
   t.after(async () => { await client.stop(); await rm(directory, { recursive: true, force: true }) })
+  if (!options.directory) await holdAdvertisedPort(client)
   const send = async (path, body, token = client.registry.read().operatorToken) => {
     const response = await fetch(`${client.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
@@ -41,6 +42,15 @@ async function createTask(who, projectId, title) {
   const { token } = await who.call(`/projects/${projectId}/agent-grant`, {})
   return who.call(`/projects/${projectId}/api/automerge/operations`, { type: 'task.create', operationId: `task-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, payload: { title } }, token)
 }
+
+test('no other process can take a hub’s advertised port before a machine joins through it', { timeout: 30000 }, async t => {
+  const { client } = await person(t, 'Alice')
+  const other = createServer()
+  await assert.rejects(new Promise((resolve, reject) => {
+    t.after(() => other.close())
+    other.once('error', reject); other.listen(client.registry.read().share.advertisedPort, '127.0.0.1', resolve)
+  }), { code: 'EADDRINUSE' })
+})
 
 test('a hosted project is shared by a switch, joined through the route, and reaches nothing else on the hub', { timeout: 60000 }, async t => {
   const alice = await person(t, 'Alice'), bob = await person(t, 'Bob')

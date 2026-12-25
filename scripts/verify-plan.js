@@ -120,7 +120,7 @@ const groups = [
   {
     name: 'client-share', scripts: ['test:runtime', 'test:ui'],
     qualification: 'The route other machines reach a hosted project by, and what that route admits',
-    files: names('lib/client-share.js lib/tailcat.js support/fake-tunnel.js'),
+    files: names('lib/client-share.js lib/tailcat.js support/fake-tunnel.js support/ports.js'),
     focused: [{ command: 'node --test test/client-share.test.js', note: 'The sharing switch, the shared listener’s route filter, joining and syncing through a stand-in tunnel, restart and stale-forward replacement; the real tailcat route needs a separate two-client exercise' }],
   },
   {
