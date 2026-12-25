@@ -514,7 +514,9 @@ now also saves each document's latest sync state, at most once a second per
 document and peer, through the same `background()` path, which drops it once closing. These
 are background jobs of a kind the model already has (`SyncUp`, `PersistRun`); no
 request waits on them, and no guard or effect changed. The mapping was accepted
-again.
+again. Repo's own requests now join those per-document saves, which come at most
+every ten seconds after a document's first and only when the shared heads moved,
+so a busy hub queues fewer of the same background jobs ahead of a write.
 
 Fresh default check: 174614 states, 679456 transitions, all four invariants and
 `ShutdownCompletes` hold; all ten witnesses remain reachable. The mutation
