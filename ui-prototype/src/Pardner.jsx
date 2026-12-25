@@ -22,6 +22,7 @@ import RequestEntry, { entryPlace, requestFocusTarget } from './RequestEntry.jsx
 import { emptyFields, unreadableLines } from './unreadable.js'
 import { useActivityPages } from './activity-pages.js'
 import { activityRows, alternativeChangedBySomeoneElse, authorshipNote, changedBySomeoneElse, describeChange, describeRecord, emptyReview, newerAuthors, reviewNotice, rootAuthorshipNote, signerLine, staleOutcomeNotice } from './attribution.js'
+import { dateFormat, dayHeadings } from './dates.js'
 
 const OutcomeOptions = () => <><option value="">No outcome</option>{OUTCOMES.map(value =>
   <option key={value} value={value}>{LABELS[value]}</option>)}</>
@@ -32,15 +33,6 @@ const ACTIVITY_SHOWS = [
   ['commits', 'Commits and branches'], ['plans', 'Goals and veins'], ['members', 'People and machines'], ['actors', 'Actors registered'], ['reads', 'Read receipts'],
 ]
 const ACTIVITY_PAGE = 100
-const dayStart = date => new Date(date.getFullYear(), date.getMonth(), date.getDate())
-function dayHeading(date, now = new Date()) {
-  const days = Math.round((dayStart(now) - dayStart(date)) / 86400000)
-  if (days === 0) return 'Today'
-  if (days === 1) return 'Yesterday'
-  return date.toLocaleDateString(undefined, {
-    weekday: 'long', month: 'long', day: 'numeric', ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
-  })
-}
 function hasTypedText(target) {
   const typed = target?.tagName === 'TEXTAREA' ||
     (target?.tagName === 'INPUT' && ['', 'text', 'search', 'url', 'email'].includes(target.getAttribute('type') ?? ''))
@@ -882,6 +874,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const shownActivityActor = actors[activityActor] ? activityActor : ''
   const visibleEvents = sortEvents(activityRows({ activity: feed.entries, attribution: doc.attribution }))
   const visibleCount = visibleEvents.length
+  const dayHeading = dayHeadings(), eventTime = dateFormat({ hour: 'numeric', minute: '2-digit' })
   const showOlder = () => feed.older(id => { activityFocus.current = id })
   const lookups = { actors, tasks: doc.tasks, veins, goals, comments: doc.comments, attribution: doc.attribution ?? null, deletions: doc.attribution?.deletions ?? null,
     activityVersion: doc.activityPage?.version, activityRefreshing: doc.activityPage?.refreshing || doc.attribution?.summary?.activityRefreshing }
@@ -1233,7 +1226,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
                     lookups={lookups}
                     data-operation-id={event.operationId}
                     tabIndex={-1}
-                    formatTime={time => time.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
+                    formatTime={eventTime}
                     onTask={(element, id) => openPanel(element, () => { setCreating(false); setSelected(id) })}
                     onVein={openVein}
                     onGoal={openGoal}
@@ -1940,6 +1933,7 @@ function TaskDetail({
     comment.id === confirmedOperation.payload.commentId && comment.todo.completion)
   // History is the task's Activity entries, each derived from the change that wrote it, newest first.
   const historyRows = sortEvents(activityRows({ activity: taskActivity.entries, attribution: lookups.attribution }))
+  const recordTime = dateFormat({ dateStyle: 'medium', timeStyle: 'short' })
   const canWrite = Boolean(actor) && !busy
   const pickupRows = activityRows({ activity: pickups.entries, attribution: lookups.attribution }).filter(row => row.type === 'mention.pickup')
   const pickupEntry = row => <PickupEntry key={row.operationId} row={row} lookups={lookups} taskId={taskId}
@@ -2291,7 +2285,7 @@ function TaskDetail({
                   <strong><bdi>{labelActor(actors[comment.actorId])}</bdi></strong>
                   {isNew && <span className="comment-tag">New</span>}
                 </div>
-                <time dateTime={comment.timestamp} dir="auto">{new Date(comment.timestamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>
+                <time dateTime={comment.timestamp} dir="auto">{recordTime(new Date(comment.timestamp))}</time>
               </div>
               {/* The comment as it is now names its recorded author, with no signer line; a change by anyone else to it says so. */}
               <AuthorshipNote attribution={lookups.attribution} author="its author" link="See Activity for who made each change."
@@ -2308,7 +2302,7 @@ function TaskDetail({
                   }}>To-do for <bdi>{actorName(actors, todo.assignee)}</bdi></button>
                 ) : <span>To-do for <bdi>{actorName(actors, todo.assignee)}</bdi></span>}
                 {todo.completions.map(completion => <div key={completion.operationId}><span>Done by <bdi>{actorName(actors, completion.actorId)}</bdi></span> · <time dateTime={completion.timestamp} dir="auto">
-                  {new Date(completion.timestamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+                  {recordTime(new Date(completion.timestamp))}
                 </time></div>)}
               </div>}
               {hasConflict && comment.actorId !== actor && (
@@ -2379,7 +2373,7 @@ function TaskDetail({
               event={event}
               lookups={lookups}
               within={taskId}
-              formatTime={when => when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+              formatTime={recordTime}
             />
           ))}
           {taskActivity.cursor && <button type="button" disabled={taskActivity.loadingOlder} onClick={() => taskActivity.older()}>Show older history</button>}

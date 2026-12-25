@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { eventGroup } from '../shared/activity-group.js'
 import { OUTCOME_LABELS, describeEvent, eventText, sortEvents } from '../ui-prototype/src/events.js'
 import { emptyReview, reviewNotice, staleOutcomeNotice } from '../ui-prototype/src/attribution.js'
+import { dateFormat, dayHeadings } from '../ui-prototype/src/dates.js'
 
 const actors = {
   alice: { id: 'alice', handle: 'alice', kind: 'human', displayName: 'Alice Moreno' },
@@ -480,4 +481,22 @@ describe('a refused Outcome select', () => {
   it('names a cleared outcome as no outcome', () => {
     assert.equal(notice({ read: { ...read, record: { id: 'vein-1', outcome: null } } }).heading, 'Builder · agent changed Outcome to No outcome')
   })
+})
+
+it('formats every date as toLocaleString does', () => {
+  const dates = ['2026-01-01T00:00:00Z', '2026-07-15T23:59:59Z', '1999-12-31T12:00:00Z', '', 'never'].map(value => new Date(value))
+  for (const options of [{ hour: 'numeric', minute: '2-digit' }, { dateStyle: 'medium', timeStyle: 'short' }]) {
+    const format = dateFormat(options)
+    for (const date of dates) assert.equal(format(date), 'hour' in options ? date.toLocaleTimeString(undefined, options) : date.toLocaleString(undefined, options))
+  }
+})
+
+it('names days as seen now', () => {
+  const now = new Date(2026, 11, 25, 9), heading = dayHeadings(now), day = { weekday: 'long', month: 'long', day: 'numeric' }
+  assert.equal(heading(new Date(2026, 11, 25, 0, 1)), 'Today')
+  assert.equal(heading(new Date(2026, 11, 24, 23, 59)), 'Yesterday')
+  const earlier = new Date(2026, 2, 3), before = new Date(2025, 2, 3)
+  assert.equal(heading(earlier), earlier.toLocaleDateString(undefined, day))
+  assert.equal(heading(before), before.toLocaleDateString(undefined, { ...day, year: 'numeric' }))
+  assert.equal(heading(new Date('')), 'Invalid Date')
 })
