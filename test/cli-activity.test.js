@@ -59,5 +59,21 @@ it('activity, timeline, trace task and diff print each entry with the signer of 
     const copied = changes.filter(change => change.new === 'A title nobody chose')
     assert.deepEqual(copied.map(change => [change.review, Boolean(change.flags.keyMismatch), change.signers[0].machineId]), [[true, true, project.keys[1].machineId]], 'a flagged change keeps its warnings')
     for (const command of ['activity', 'timeline']) assert.ok((await cli([command, '--limit', '100'])).activity.every(carries))
+    // The service sends only matching entries. What is printed is what the whole board, an older service's answer, gives.
+    const { store } = server, whole = store.getDoc.bind(store)
+    const mentioned = await writer.execute({ operationId: randomUUID(), actorId: 'alice', type: 'comment.add', payload: { taskId, text: '@bob please look' } })
+    await eventually(() => whole().operations[mentioned.operationId], 'the mention never arrived')
+    await eventually(() => store.attribution.summary().checking === 0, 'the hub never finished checking')
+    for (const args of [['activity'], ['activity', '--limit', '2'], ['timeline', '--task', taskId], ['activity', '--actor', 'alice', '--limit', '3'],
+      ['activity', '--task', 'task-none'], ['diff', taskId], ['trace', 'task', taskId], ['mentions', 'pickups'], ['mentions', 'pickups', 'mention-none', '--task', taskId]]) {
+      store.getDoc = () => assert.fail(`${args.join(' ')} read the whole board`)
+      const scoped = await cli(args)
+      store.getDoc = whole
+      const { getActivity, getCollections } = store
+      store.getActivity = store.getCollections = () => whole()
+      try { assert.deepEqual(scoped, await cli(args), args.join(' ')) } finally { Object.assign(store, { getActivity, getCollections }) }
+    }
+    assert.equal(store.getActivity({ activity: 'entries', limit: '2' }).activity.length, 2)
+    for (const query of [{ activity: 'all' }, { activity: 'entries', limit: '0' }, { activity: 'entries', task: ['a', 'b'] }]) assert.throws(() => store.getActivity(query), { code: 'INVALID_ARGUMENT' })
   })
 })

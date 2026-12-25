@@ -1380,3 +1380,12 @@ collections. It is the same synchronous read behind the same admission checks,
 returning less. It writes and acknowledges nothing, and no model action maps it.
 No guard, effect, atomicity note, anchor, invariant, witness or mutation text
 changed.
+
+## Activity entry reads mapping review (2026-12-25)
+
+`automerge-sync-server.js` reads `activity` and its filters on
+`GET /automerge/doc`, and `lib/workspace.js` and `lib/workspace-runtime.js`
+answer with the matching Activity entries and what they are printed with. It is
+the same synchronous read behind the same admission checks, returning less. It
+writes and acknowledges nothing, and no model action maps it. No guard, effect,
+atomicity note, anchor, invariant, witness or mutation text changed.
