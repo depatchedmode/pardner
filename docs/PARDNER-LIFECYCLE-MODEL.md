@@ -1395,3 +1395,20 @@ and upgrades; a read is none of them. Re-reviewed `Arrive`, `UpgradeArrive`,
 `Handle`, `BackgroundEnqueue`, `Respond`, `ReclaimIdle`, `ListenerClosed`,
 `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive` and `ReplicaAckCommit`: no
 guard, effect, atomicity note, anchor, invariant, witness or mutation text changed.
+
+## Review part read mapping review
+
+One mapped file changed, for `GET /automerge/doc?part=review`, one more part of the
+board read above.
+
+- `lib/workspace-runtime.js`: `partOfDoc()` hands that part to `reviewPart()`, which
+  waits for the Activity index through `currentActivityIndex()` as the `activity`
+  part does, then reads the entries, the names, the counts and the heads in one
+  synchronous step. When the index cannot be used, that step reads every entry
+  through `everyEntry()`, as the `activity` part does. The client's project runtime
+  runs this read beside its request queue too (`readsActivityPart()`), so a save does
+  not wait behind it there.
+
+The read changes no board, joins no operation queue, flushes nothing and
+acknowledges nothing. Re-reviewed the same actions as for the board part read: no
+guard, effect, atomicity note, anchor, invariant, witness or mutation text changed.

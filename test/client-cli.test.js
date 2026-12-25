@@ -1033,6 +1033,21 @@ test('client review lists the changes whose signer could not be confirmed, in wo
     // As every CLI item: its entry's flags, its review state, and its signer as data.
     assert.deepEqual([typeof data.changes[0].flags, data.changes[0].review, data.changes[0].signers.map(signer => [signer.hash, signer.state])], ['object', true, [[data.changes[0].change, 'unattributed']]])
     assert.equal(data.listing, undefined)
+    // It reads only its part of the board, and prints the same from a service that knows other parts but not this one.
+    const runtime = await alice.client.runtime(alice.client.project(project.id)), { request } = runtime, asked = []
+    let older = false
+    runtime.request = async (...args) => {
+      if (args[0].startsWith('/automerge/doc')) asked.push(args[0])
+      if (older && args[0].includes('part=review')) throw Object.assign(new Error('Choose part=goals, veins, tasks, actors, activity'), { code: 'INVALID_ARGUMENT' })
+      return request.apply(runtime, args)
+    }
+    const print = async () => [await alice.text(['review', '--project', project.id]), await alice.text(['review', '--project', project.id, '--json'])]
+    const narrow = await print()
+    assert.deepEqual(asked.splice(0), ['/automerge/doc?part=review', '/automerge/doc?part=review'])
+    older = true
+    assert.deepEqual(await print(), narrow)
+    assert.deepEqual(asked, ['/automerge/doc?part=review', '/automerge/doc', '/automerge/doc?part=review', '/automerge/doc'])
+    runtime.request = request
   } finally {
     await peer?.repo.shutdown()
     for (const client of clients.reverse()) await client.stop()

@@ -74,6 +74,10 @@ gate.
   "Changed by someone other than its author".
 - **CLI.** `client review` says no change needs review, then lists the unsigned
   change in words, with the change hash only as a detail; `--json` gives the data.
+  It reads one part of the board (`GET /automerge/doc?part=review`).
+  `test/review-part.test.js` (in `test:runtime`) compares what it prints with the
+  full board over generated histories, as changes become overdue and are signed,
+  after a reopen, and while the Activity index is rebuilt, behind or damaged.
   `pardner activity`, `timeline`, `trace task` and `diff` print each entry with its
   change's signer line, and every item carries its flags, review state and signers
   as data; a forged copy appears under its own signer with its warnings, also in
