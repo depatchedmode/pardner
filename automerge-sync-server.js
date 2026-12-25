@@ -17,6 +17,7 @@ import { serveDownload } from './lib/first-download-session.js'
 import { WorkspaceRuntime } from './lib/workspace-runtime.js'
 import { WorkspaceWaits } from './lib/workspace-wait.js'
 import { WORK_PARAMS } from './lib/work-read.js'
+import { PART_PARAMS } from './lib/board-part.js'
 import express from 'express'
 import crypto from 'crypto'
 import { createServer } from 'node:http'
@@ -869,6 +870,17 @@ class AutomergeSyncServer {
     })
 
     this.app.get(AUTOMERGE_PATHS.doc, async (req, res) => {
+      // The one list a command prints, read without the rest of the board (lib/board-part.js).
+      if (req.query.part !== undefined) {
+        try {
+          const query = Object.fromEntries(PART_PARAMS.filter(name => req.query[name] !== undefined).map(name => [name, req.query[name]]))
+          if (Object.values(query).some(value => typeof value !== 'string' || value.length > 4096)) {
+            throw Object.assign(new Error('Invalid board filters'), { code: 'INVALID_ARGUMENT' })
+          }
+          res.json({ success: true, doc: await this.store.partOfDoc(query) })
+        } catch (error) { operationFailure(res, error) }
+        return
+      }
       try {
         const doc = this.store.getDoc({ paged: req.query.view === 'board' })
         res.json({ success: true, doc })

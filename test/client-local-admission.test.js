@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { BOARD_PARTS } from '../lib/board-part.js'
 import { startClient } from '../lib/client-service.js'
 import { joinApproved } from '../support/enrollment.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
@@ -111,6 +112,10 @@ test('board reads and writes are refused locally after machine removal, includin
     const work = await bob.request(workPath)
     assert.equal(work.status, 403)
     assert.equal(work.result.code, 'REVOKED')
+    for (const part of Object.keys(BOARD_PARTS)) {
+      const read = await bob.request(`${readPath}?part=${part}`)
+      assert.deepEqual([read.status, read.result.code, read.result.doc], [403, 'REVOKED', undefined], `${part} was read after removal`)
+    }
     await alice.client.stop(); alice = null
     const directory = bob.client.registry.directory
     await bob.client.stop()
@@ -121,6 +126,8 @@ test('board reads and writes are refused locally after machine removal, includin
     assert.equal(after.status, 403)
     const afterRead = await fetch(`${bob.client.url}/pardner/client/v1${readPath}`, { headers: { Authorization: `Bearer ${token}` } })
     assert.equal(afterRead.status, 403)
+    const afterPart = await fetch(`${bob.client.url}/pardner/client/v1${readPath}?part=tasks`, { headers: { Authorization: `Bearer ${token}` } })
+    assert.equal(afterPart.status, 403)
     const afterWork = await fetch(`${bob.client.url}/pardner/client/v1${workPath}`, { headers: { Authorization: `Bearer ${token}` } })
     assert.equal(afterWork.status, 403)
   } finally {

@@ -1363,3 +1363,35 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
 and `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
+
+## Board part read mapping review
+
+Three mapped files changed, all for `GET /automerge/doc?part=`, one more board read.
+
+- `automerge-sync-server.js`: the `doc` route answers a request that names a part
+  through `partOfDoc()`, behind the same first middleware (stopping refuses it with
+  503) and the same Actor-route admission as the rest of the route. A request that
+  names no part takes the path it took before.
+- `lib/workspace-runtime.js`: `partOfDoc()` reads the in-memory board at its current
+  heads. Unlike the other reads its handler can wait: `currentActivityIndex()` polls
+  for up to 500 ms while the Activity index takes in changes already saved. The wait
+  holds no lock and no queue: the client's project runtime runs requests one at a time
+  (`lib/client-runtime-child.js`), and runs this read beside that queue, so a save does
+  not wait behind it there. The wait is followed by one synchronous step that
+  reads the entries, the names and the heads. When the index cannot be read, that step
+  first derives a small remainder of changes in memory (`everyEntry()`), as a received
+  change already does. A read still waiting when `stop()` begins is a
+  request in flight like any other, so the listener closes after its reply, at most
+  that much later: `Respond` and `ListenerClosed` already allow a reply after
+  `StopBegin`.
+  `signingMachines()` is moved out of `attributionView()` unchanged.
+- `lib/workspace.js`: `snapshot()` can read only the maps it is asked for. Without
+  that option it reads the same maps, in the same order.
+
+The read changes no board, joins no operation queue, flushes nothing and
+acknowledges nothing. The model's requests are operations, sync acknowledgements
+and upgrades; a read is none of them. Re-reviewed `Arrive`, `UpgradeArrive`,
+`ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `StopBegin`, `IdleConnectionEnds`,
+`Handle`, `BackgroundEnqueue`, `Respond`, `ReclaimIdle`, `ListenerClosed`,
+`StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive` and `ReplicaAckCommit`: no
+guard, effect, atomicity note, anchor, invariant, witness or mutation text changed.
