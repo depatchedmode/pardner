@@ -1,11 +1,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import * as A from '@automerge/automerge'
+import { ACTIVITY_INDEX_FILE } from '../lib/activity-index.js'
 import { deriveAll } from '../lib/change-log.js'
 import { activityView } from '../lib/activity.js'
 import { OperationError, commentView, issueLinkIndex, linkAlternatives, plain, recordState, taskState } from '../lib/workspace-schema.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
-import { ALICE, BOB, actorsOf, board, signedByActor } from '../support/activity-fixture.js'
+import { WorkspaceRuntime } from '../lib/workspace-runtime.js'
+import { storageValue } from '../lib/workspace-values.js'
+import { ACTORS, ALICE, BOB, actorsOf, board, signedByActor } from '../support/activity-fixture.js'
+import { hubRuntime, projectFor } from '../support/machines.js'
 
 // Rule: honest work is never flagged. Over seeded random histories of several replicas working as the real write path
 // does (offline periods, concurrent edits of one field, comments and links, retries of one request on two replicas,
@@ -204,4 +212,224 @@ test('seeded histories of four replicas working offline, concurrently and with r
   assert.ok(concurrent >= SEEDS, `only ${concurrent} merges of concurrent work`)
   assert.ok(entries > SEEDS * 40, `only ${entries} entries`)
   assert.ok(resolved > 0 && joined > 0, `only ${resolved} conflicts resolved and ${joined} retries shown as one entry`)
+})
+
+// Rule: a task, vein or goal reads the same whether the operation index names its operations or every operation on the
+// board is read. `runtime.workspace` always reads them all; `runtime` uses the index, unless it cannot stand in for the
+// board. Compared as the text a client receives: the same entries, in the same order, with the same unreadable list.
+
+const kindOf = id => id.split('-')[0]
+const threadsOf = runtime => Object.keys(runtime.docHandle.doc().threads)
+const scanned = (runtime, id) => (kindOf(id) === 'task' ? runtime.workspace.taskContext(id, 'alice') : runtime.workspace[`${kindOf(id)}Context`](id))
+const read = (runtime, id, paged = false) => (kindOf(id) === 'task' ? runtime.taskContext(id, 'alice', paged) : runtime.recordContext(kindOf(id), id, paged))
+
+/** Reads each record both ways and returns how many of the answers came from the index. */
+function compareReads(runtime, label, ids = threadsOf(runtime)) {
+  const { readCurrentOperationIndex } = runtime
+  let indexed = 0
+  for (const id of ids) {
+    const expected = scanned(runtime, id)
+    runtime.readCurrentOperationIndex = (...args) => { const answer = readCurrentOperationIndex.apply(runtime, args); if (answer) indexed++; return answer }
+    try { assert.equal(JSON.stringify(read(runtime, id)), JSON.stringify(expected), `${label}: ${id}`) } finally { delete runtime.readCurrentOperationIndex }
+    // The browser reads a task without its history, and a vein or goal with it.
+    const { history, ...task } = expected
+    const { revisionActivity, ...shown } = read(runtime, id, true)
+    assert.equal(JSON.stringify(shown), JSON.stringify(kindOf(id) === 'task' ? task : expected), `${label}: ${id} in the browser`)
+  }
+  return indexed
+}
+
+const RUNTIMES = {
+  'a signing hub': directory => hubRuntime(directory, { actors: ACTORS }),
+  'a standalone service': directory => new WorkspaceRuntime({ directory, actors: ACTORS }),
+}
+
+for (const [name, open] of Object.entries(RUNTIMES)) test(`one record reads the same from the operation index as from every operation, on ${name}`, { timeout: 600000 }, async () => {
+  let checked = 0, indexed = 0
+  const seen = { collisions: 0, conflicts: 0, unlinked: 0, deleted: 0, merged: 0, evidence: 0 }
+  for (let seed = 1; seed <= 2; seed++) {
+    const root = await mkdtemp(join(tmpdir(), 'pardner-record-reads-')), directory = join(root, 'hub')
+    let runtime = await open(directory).init()
+    try {
+      const rand = random(seed), next = requests(rand)
+      const all = replicas(runtime.docHandle.doc())
+      const receive = replica => runtime.docHandle.update(doc => A.merge(doc, A.clone(replica.doc)))
+      const compare = (label, ids = threadsOf(runtime)) => { indexed += compareReads(runtime, `seed ${seed}, ${label}`, ids); checked += ids.length }
+      for (let step = 0; step < STEPS; step++) {
+        const roll = rand(), replica = all[Math.floor(rand() * all.length)]
+        if (roll < 0.08) replica.online = !replica.online
+        else if (roll < 0.2) syncOnline(all)
+        else {
+          const actorId = replica.actorIds[Math.floor(rand() * replica.actorIds.length)]
+          const ask = from => { try { return next(from.doc, actorId) } catch (error) { if (error instanceof OperationError) return null; throw error } }
+          const request = ask(replica), operationId = `op-${seed}-${step}`
+          if (request) perform(replica, request, operationId)
+          // The same request on another replica, or another request that reuses its ID.
+          const twin = all.find(other => other !== replica && other.actorIds.includes(actorId))
+          if (request && twin && rand() < 0.25) perform(twin, rand() < 0.5 ? request : ask(twin) ?? request, operationId)
+        }
+        // The service receives what one replica holds, and one record is read before that is saved.
+        if (rand() < 0.15) {
+          receive(replica)
+          const ids = threadsOf(runtime)
+          if (ids.length) compare(`step ${step}`, [ids[Math.floor(rand() * ids.length)]])
+        }
+        if (step % 60 === 59) compare(`step ${step}`)
+      }
+      for (const replica of all) receive(replica)
+      compare('everything received')
+      await runtime.repo.flush([runtime.docHandle.documentId])
+      compare('saved')
+      for (const id of threadsOf(runtime).filter(id => kindOf(id) === 'task')) {
+        const { integrityConflicts, conflicts, evidence, task, history } = runtime.taskContext(id, 'alice', false)
+        seen.collisions += integrityConflicts.length
+        seen.conflicts += Object.keys(conflicts).length
+        seen.evidence += evidence.length
+        seen.merged += task.merged ? 1 : 0
+        seen.unlinked += history.filter(event => event.type === 'task.unlink-issue').length
+        seen.deleted += history.filter(event => event.type === 'comment.delete').length
+      }
+      await runtime.close()
+      runtime = await open(directory).init()
+      compare('reopened')
+    } finally {
+      await runtime.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+  // The index gave every answer, and the histories hold what the rule is about.
+  assert.equal(indexed, checked, `only ${indexed} of ${checked} reads used the index`)
+  for (const [what, count] of Object.entries(seen)) assert.ok(count > 0, `no ${what} in the histories`)
+})
+
+/** Runs `run` with a hub that holds one goal, vein and task, the task with an issue link, a commit and a comment. */
+async function withRecords(run) {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-record-reads-')), directory = join(root, 'hub'), project = projectFor(directory)
+  const opened = []
+  const open = async at => { const runtime = hubRuntime(at, { actors: ACTORS, project }); opened.push(runtime); return runtime.init() }
+  try {
+    const runtime = await open(directory)
+    let count = 0
+    const execute = (type, payload) => runtime.execute({ operationId: `op-${++count}`, actorId: 'alice', type, payload })
+    const { goalId } = (await execute('goal.create', { title: 'Goal' })).result
+    const { veinId } = (await execute('vein.create', { title: 'Vein', goalId })).result
+    const { taskId } = (await execute('task.create', { title: 'Task', veinIds: [veinId] })).result
+    await execute('task.link-issue', { taskId, repository: 'example/pardner', number: 7 })
+    await execute('task.link-commit', { taskId, commit: { hash: 'abc1234', message: 'Evidence' } })
+    await execute('comment.add', { taskId, text: 'Hello' })
+    await run({ root, directory, runtime, open, execute, taskId })
+  } finally {
+    await Promise.allSettled(opened.map(runtime => runtime.close()))
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+test('one record reads the same from the index beside operations no write path makes', { timeout: 60000 }, () => withRecords(async ({ runtime, taskId }) => {
+  const stored = type => Object.values(plain(runtime.docHandle.doc().operations)).find(event => event.type === type)
+  const link = stored('task.link-issue'), commit = stored('task.link-commit')
+  const put = (key, event) => runtime.boardChange(doc => { doc.operations[key] = storageValue({ ...event, operationId: event.operationId ?? key }) })
+  const check = (label, used = 3) => assert.equal(compareReads(runtime, label), used, `${label}: reads from the index`)
+  const step = (label, write, used) => { write(); check(label, used) }
+  check('as written')
+
+  // Unreadable entries are listed in the order a scan meets them: JavaScript sorts these two the other way from SQLite.
+  step('unreadable entries', () => { for (const key of ['\uE000', '\u{1F600}', 'plain']) put(key, { ...link, operationId: undefined, requestId: key, recordIds: 'not a list' }) })
+  step('an entry that is not a map', () => runtime.boardChange(doc => { doc.operations.text = storageValue('not an entry') }))
+  step('an entry with no operation ID', () => put('nameless', { ...link, operationId: 7 }))
+  // Node cuts a text column off at a NUL character, so this key must not be read back as one.
+  step('a key that holds a NUL character', () => put('cut\0off', { ...link, operationId: undefined, requestId: 'cut\0off', recordIds: threadsOf(runtime), result: { ...link.result, number: 8 } }))
+  assert.deepEqual(runtime.taskContext(taskId, 'alice', false).issues.map(issue => issue.number), [7, 8])
+  step('a link that names its task only in its result', () => put('result-only', { ...link, operationId: undefined, requestId: 'result-only', recordIds: [], result: { ...link.result, number: 9 } }))
+  assert.deepEqual(runtime.taskContext(taskId, 'alice', false).issues.map(issue => issue.number), [7, 8, 9])
+  step('a commit that is not a map', () => put('bad-commit', { ...commit, operationId: undefined, requestId: 'bad-commit', payload: { ...commit.payload, commit: 'abc1234' } }))
+  step('a request ID reused by an operation on nothing', () => put('reused', { ...commit, operationId: undefined, fingerprint: 'other', recordIds: [] }))
+  assert.equal(runtime.taskContext(taskId, 'alice', false).integrityConflicts.length, 1)
+  step('a stored operation altered', () => runtime.boardChange(doc => { doc.operations[commit.operationId].recordIds = [] }))
+  step('a stored operation deleted', () => runtime.boardChange(doc => { delete doc.operations[link.operationId] }))
+  // Two keys that name one operation are read together: the index cannot say which, so every operation is read.
+  step('an operation under another key', () => put('alias', commit), 0)
+  step('that key removed', () => runtime.boardChange(doc => { delete doc.operations.alias }))
+  // One that cannot be read in full is listed after the others that sort before it, on every read.
+  step('an unreadable operation under another key', () => put('zz', { ...commit, operationId: 'other', requestId: 'zz', recordIds: 'not a list' }), 0)
+  step('that operation under its own key', () => put('zz', { ...commit, operationId: 'zz', requestId: 'zz', recordIds: 'not a list' }))
+  step('the index damaged', () => runtime.activityIndex.db.exec('DROP TABLE operation_keys'), 0)
+  step('operations that are not a map', () => runtime.boardChange(doc => { doc.operations = storageValue('gone') }), 0)
+}))
+
+test('one record reads the same from an index that names an operation the board does not hold', { timeout: 60000 }, () => withRecords(async ({ runtime, taskId }) => {
+  assert.equal(compareReads(runtime, 'as written'), 3)
+  const damage = type => runtime.activityIndex.db.prepare("UPDATE operation_keys SET key = 'gone' WHERE type = ? AND subject = ?").run(type, taskId)
+  for (const type of ['comment.add', 'task.link-issue', 'task.link-commit']) {
+    assert.equal(damage(type).changes, 1)
+    // The read that meets the damage reads every operation instead, and the next one builds the index again.
+    assert.equal(compareReads(runtime, `a damaged ${type}`, [taskId]), 0)
+    assert.equal(compareReads(runtime, `${type} rebuilt`), 3)
+  }
+  damage('task.link-issue')
+  const issues = () => runtime.getDoc({ paged: true }).tasks[taskId].issues.map(issue => issue.number)
+  assert.deepEqual([issues(), issues()], [[7], [7]], 'the board lists the link')
+}))
+
+test('one record reads the same after a restart on an index file damaged where SQLite does not notice', { timeout: 60000 }, () => withRecords(async ({ directory, runtime, open, taskId }) => {
+  assert.equal(compareReads(runtime, 'as written'), 3)
+  await runtime.close()
+  const path = join(directory, ACTIVITY_INDEX_FILE), db = new DatabaseSync(path)
+  const { rootpage } = db.prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'operation_subject'").get()
+  const { page_size: size } = db.prepare('PRAGMA page_size').get()
+  db.close()
+  // The task's ID altered in the one index its history is looked up by.
+  const bytes = await readFile(path), page = bytes.subarray((rootpage - 1) * size, rootpage * size)
+  for (let at; (at = page.indexOf(taskId)) >= 0;) page[at] = 0x58
+  await writeFile(path, bytes)
+  const damaged = new DatabaseSync(path)
+  assert.equal(damaged.prepare('SELECT count(*) AS found FROM operation_keys WHERE subject = ?').get(taskId).found, 0, 'a lookup misses them silently')
+  damaged.close()
+  const reopened = await open(directory)
+  assert.equal(compareReads(reopened, 'reopened'), 3)
+  assert.equal(reopened.taskContext(taskId, 'alice', false).history.length, 4)
+}))
+
+test('one record reads the same from the index while a save is pending, and after a crash loses that save', { timeout: 60000 }, () => withRecords(async ({ root, directory, runtime, open, execute, taskId }) => {
+  assert.equal(compareReads(runtime, 'saved'), 3)
+  const entered = Promise.withResolvers(), released = Promise.withResolvers(), save = runtime.repo.saveDocument
+  runtime.repo.saveDocument = async (id, doc) => {
+    if (id === runtime.docHandle.documentId) { entered.resolve(); await released.promise }
+    return save(id, doc)
+  }
+  const texts = from => from.taskContext(taskId, 'alice', false).history.map(event => event.payload.text).filter(Boolean)
+  const pending = execute('comment.add', { taskId, text: 'Not saved yet' })
+  try {
+    await entered.promise
+    assert.equal(compareReads(runtime, 'pending'), 3)
+    assert.deepEqual(texts(runtime), ['Hello', 'Not saved yet'])
+    // What a crash leaves here: an index that already covers a change the board has lost.
+    await cp(directory, join(root, 'crashed'), { recursive: true })
+  } finally {
+    runtime.repo.saveDocument = save
+    released.resolve()
+    await pending
+  }
+  assert.equal(compareReads(runtime, 'saved later'), 3)
+  const recovered = await open(join(root, 'crashed'))
+  const { value } = recovered.activityIndex.db.prepare("SELECT value FROM metadata WHERE key = 'operation-heads'").get()
+  assert.equal(A.hasHeads(recovered.docHandle.doc(), JSON.parse(value)), false, 'the index is ahead of the board')
+  assert.equal(compareReads(recovered, 'after the crash'), 3)
+  assert.deepEqual(texts(recovered), ['Hello'])
+  await recovered.execute({ operationId: 'again', actorId: 'alice', type: 'comment.add', payload: { taskId, text: 'Written again' } })
+  assert.equal(compareReads(recovered, 'written again'), 3)
+  assert.deepEqual(texts(recovered), ['Hello', 'Written again'])
+}))
+
+test('an agent reading a record starts no Activity work on a standalone service', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-record-reads-'))
+  const runtime = await new WorkspaceRuntime({ directory, actors: ACTORS }).init()
+  try {
+    const { result: { goalId } } = await runtime.execute({ operationId: 'goal', actorId: 'alice', type: 'goal.create', payload: { title: 'Goal' } })
+    const { result: { taskId } } = await runtime.execute({ operationId: 'task', actorId: 'alice', type: 'task.create', payload: { title: 'Task' } })
+    for (const id of [goalId, taskId]) assert.equal(read(runtime, id).history.length, 1)
+    assert.equal(Boolean(runtime.standaloneActivityRequested), false)
+  } finally {
+    await runtime.close()
+    await rm(directory, { recursive: true, force: true })
+  }
 })
