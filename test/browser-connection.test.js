@@ -87,6 +87,11 @@ it('shows a restored hub that waits, two copies of one machine and a hub catchin
   const synced = { role: 'replica', savedLocally: true, syncPending: false, hubConnected: true }
   assert.equal(syncLabel(synced), null)
   assert.equal(syncLabel({ ...synced, role: 'hub' }), null)
+  // The list of projects does not wait for one that is starting or silent, which is not the same as unavailable.
+  const silent = { savedLocally: false, syncPending: true, available: false }
+  assert.equal(syncLabel({ ...silent, error: 'STARTING' }), 'Starting…')
+  assert.equal(syncLabel({ ...silent, error: 'CHECKING' }), 'Checking project status…')
+  assert.equal(syncLabel({ ...silent, error: 'LOCAL_SERVICE_UNAVAILABLE' }), 'Project service unavailable')
   assert.equal(syncLabel({ ...synced, hubConnected: false }), null)
   assert.equal(syncLabel({ ...synced, hubConnected: false, syncPending: true }), 'Waiting to replicate')
   assert.equal(syncLabel({ ...synced, savedLocally: false, syncPending: true }), null)

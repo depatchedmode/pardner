@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { WebSocketServer } from 'ws'
 import { startClient } from '../lib/client-service.js'
+import { ClientRuntime } from '../lib/client-runtime.js'
 import { CLIENT_API, UNSUPPORTED_HARNESS, actorId, agentName, setupAgent } from '../lib/client-identity.js'
 import { invitationData, unreachableInvitation } from '../lib/client-invites.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
@@ -1359,4 +1360,155 @@ test('an agents-only machine cannot enroll a missing agent via agent-grant, loca
   await assert.rejects(() => runnerClient.remote(runnerProject, '/agents', { record, agent: forged }, 15000),
     error => error.code === 'FORBIDDEN' && /Agent invitation/.test(error.message))
   assert.equal(alice.client.project(project.id).people[extraId], undefined)
+})
+
+/** Pauses a process, as a stuck one looks from outside; the test always resumes it, or the client could not stop. */
+async function paused(child, body) {
+  process.kill(child.pid, 'SIGSTOP')
+  try { return await body() } finally { process.kill(child.pid, 'SIGCONT') }
+}
+
+/** Pauses a project's process with every request to it given up after 40 ms, so a list, which waits 100 ms, sees them end. */
+async function silent(runtime, body) {
+  runtime.call = (method, value, options) => ClientRuntime.prototype.call.call(runtime, method, value, { ...options, timeoutMs: 40 })
+  try { return await paused(runtime.child, body) } finally { delete runtime.call }
+}
+
+test('a stuck, starting or failed project does not hold up the list of projects, and is never listed as more than it is', { timeout: 90000 }, async t => {
+  const { client, call, directory } = await fixture(t, 'Alice')
+  const { project: open } = await call('/projects', { name: 'Open', operationId: 'open' })
+  const { project: other } = await call('/projects', { name: 'Other', operationId: 'other' })
+  const entry = client.project(other.id)
+  const listed = async () => {
+    const { projects } = await call('/session?wait=no')
+    return { open: projects.find(project => project.id === open.id), other: projects.find(project => project.id === other.id) }
+  }
+  const settles = () => eventually(listed, views => !Object.hasOwn(views.other, 'settled'), 30000)
+  const answersOpenProject = async () => {
+    const { open: view } = await listed()
+    assert.equal(Object.hasOwn(view, 'settled'), false, 'the other project does not mark this one')
+    assert.equal(view.status.savedLocally, true)
+    assert.equal(view.memberRole, 'owner')
+  }
+
+  // Never asked before, so there is nothing to remember and nothing is claimed, however long it stays silent.
+  await silent(await client.runtime(entry), async () => {
+    for (let ask = 0; ask < 5; ask++) {
+      const { other: view } = await listed()
+      assert.equal(view.settled, false)
+      assert.deepEqual([view.status.available, view.status.error, view.memberRole], [false, 'CHECKING', null])
+    }
+    await answersOpenProject()
+  })
+  const { other: known } = await settles()
+  assert.equal(known.memberRole, 'owner')
+
+  // With nothing in the way, both forms of the request answer the same.
+  assert.deepEqual(await call('/session?wait=no'), await call('/session'))
+
+  const runtime = await client.runtime(entry)
+  await paused(runtime.child, async () => {
+    // Its last known state stays, however often it is asked for, and asking again leaves one question waiting.
+    for (let ask = 0; ask < 5; ask++) assert.deepEqual((await listed()).other, { ...known, settled: false })
+    assert.equal(runtime.pending.size, 1)
+    await answersOpenProject()
+    assert.equal((await call(`/projects/${open.id}`)).project.id, open.id)
+    // A command that names a project needs only the names.
+    const { runClientCommand } = await import('../lib/client-cli.js')
+    assert.equal((await runClientCommand('show', { data: directory, project: 'open' })).project.id, open.id)
+  })
+  await settles()
+
+  // Silence for longer than a request may take is still silence: the last known state stays, and the list says to ask again.
+  await silent(runtime, async () => {
+    for (let ask = 0; ask < 5; ask++) assert.deepEqual((await listed()).other, { ...known, settled: false })
+    await answersOpenProject()
+  })
+  await settles()
+
+  // An error the process itself sends back is an answer, so nobody keeps asking.
+  runtime.request = () => ClientRuntime.prototype.request.call(runtime, '/automerge/nothing-here')
+  const { other: refused } = await settles()
+  assert.deepEqual([refused.status.available, refused.memberRole], [false, null])
+  delete runtime.request
+  assert.equal((await eventually(listed, views => views.other.status.savedLocally)).other.memberRole, 'owner')
+
+  // Whoever needs settled answers still waits for them.
+  let settled = null
+  await paused(runtime.child, async () => {
+    const asked = call('/session').then(session => { settled = session })
+    await new Promise(resolve => setTimeout(resolve, 600))
+    assert.equal(settled, null)
+    return { asked }
+  }).then(({ asked }) => asked)
+  assert.ok(settled.projects.every(project => project.status.savedLocally && project.memberRole === 'owner' && !Object.hasOwn(project, 'settled')))
+
+  // A project whose process died starts again, and says so instead of repeating what the old process said.
+  runtime.child.kill('SIGKILL')
+  await new Promise(resolve => runtime.child.once('exit', resolve))
+  await listed()
+  await paused(client.starting.get(entry.key).runtime.child, async () => {
+    const { other: view } = await listed()
+    assert.equal(view.settled, false)
+    assert.deepEqual([view.status.available, view.status.error, view.memberRole], [false, 'STARTING', null])
+    await answersOpenProject()
+  })
+  assert.equal((await settles()).other.status.savedLocally, true, 'it is listed as ready once it is')
+  assert.equal(client.observing.size, 0)
+
+  // A process that dies with a question open: how that question ended says nothing about the process that replaces it.
+  const dying = await client.runtime(entry)
+  process.kill(dying.child.pid, 'SIGSTOP')
+  await listed()
+  dying.child.kill('SIGKILL')
+  await new Promise(resolve => dying.child.once('exit', resolve))
+  await eventually(() => client.starting.has(entry.key), Boolean)
+  const replacement = await client.starting.get(entry.key).promise
+  const asking = await paused(replacement.child, async () => {
+    const views = listed()
+    await new Promise(resolve => setTimeout(resolve, 30))
+    return { views }
+  })
+  const { other: replaced } = await asking.views
+  assert.ok(replaced.settled === false ? replaced.status.error === 'CHECKING' : replaced.status.savedLocally, JSON.stringify(replaced))
+  assert.equal((await settles()).other.status.savedLocally, true)
+
+  // A project that failed to start is unavailable, which is a settled answer.
+  const restarted = await client.runtime(entry)
+  client.options.restartBackoffMs = 60000
+  client.options.runtimeStartTimeoutMs = 1
+  restarted.child.kill('SIGKILL')
+  await new Promise(resolve => restarted.child.once('exit', resolve))
+  const { other: failed } = await settles()
+  assert.deepEqual([failed.status.available, failed.status.error, failed.memberRole], [false, 'LOCAL_SERVICE_UNAVAILABLE', null])
+  await answersOpenProject()
+})
+
+test('a remembered project view grants nothing: a removed machine and a revoked agent stay refused while the project is silent', { timeout: 60000 }, async t => {
+  const alice = await fixture(t, 'Alice'), bob = await fixture(t, 'Bob')
+  const { project } = await alice.call('/projects', { name: 'Shared', operationId: 'create' })
+  const { invitation } = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+  await enroll(bob, alice, invitation)
+  const { token, actorId: agent } = await bob.call(`/projects/${project.id}/agent-grant`, {})
+  const list = (credential = bob.client.registry.read().operatorToken) =>
+    bob.api('/session?wait=no', undefined, { failure: true, headers: { Authorization: `Bearer ${credential}` } })
+  await eventually(list, ({ result }) => result.projects[0]?.memberRole === 'member' && !Object.hasOwn(result.projects[0], 'settled'))
+  assert.equal((await list(token)).result.projects.length, 1)
+
+  // From here the project never answers the list, so everything it shows about its state is remembered.
+  bob.client.observe = () => new Promise(() => {})
+  await alice.call(`/projects/${project.id}/revoke`, { kind: 'machine', id: bob.client.registry.machineKey.machineId, operationId: 'remove' })
+  const remembered = (await list()).result.projects[0]
+  assert.deepEqual([remembered.memberRole, remembered.settled], ['member', false])
+  await bob.call(`/projects/${project.id}/revoke`, { kind: 'agent', id: agent, operationId: 'stop-agent' })
+  const refusedAgent = await list(token)
+  assert.deepEqual([refusedAgent.response.status, refusedAgent.result.code], [401, 'AUTH_REQUIRED'])
+
+  // The remembered role lets nothing through: the change is refused, and the project is listed as removed from then on.
+  const write = operationId => bob.api(`/projects/${project.id}/api/automerge/operations`,
+    { type: 'task.create', operationId, payload: { title: 'After removal' } }, { failure: true })
+  await eventually(() => bob.api(`/projects/${project.id}`, undefined, { failure: true }), ({ result }) => result.code === 'REVOKED')
+  assert.equal((await write('after')).result.code, 'REVOKED')
+  const { result: after } = await list()
+  assert.deepEqual([after.projects.length, after.removedProjects.map(entry => entry.id)], [0, [project.id]])
 })

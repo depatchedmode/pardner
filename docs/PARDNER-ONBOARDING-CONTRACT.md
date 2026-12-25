@@ -93,6 +93,7 @@ responses or normal status output.
 | Route | Request / response |
 | --- | --- |
 | `GET /session` | `{ identity: null or {id,name,email}, device: {id,name}, suggestedIdentity: {name,email}, setupAgent: {harnessId,name,model,managedBy}, projects: Project[], removedProjects: RemovedProject[] }`; once an identity exists, an unnamed setup agent's `name` is its default, such as “Maya’s Codex” |
+| `GET /session?wait=no` | the same shape without waiting for any project, for a list that one starting, busy or stuck project must not hold up. A project that did not answer at once has `settled: false` and its last known `status` and `memberRole`, or `status.available: false` with `status.error` `STARTING` (its process is still starting) or `CHECKING` (it has not answered yet), however long it stays silent. Only an answer, or a failed start, settles it. Ask again until no project is marked; plain `GET /session` waits for settled answers |
 | `POST /identity` | `{name,email,operationId}` → session shape; initialize once, preserve stable identity |
 | `POST /projects` | `{name,operationId}` → `{project: Project}`; register human and configured setup agent before ready |
 | `GET /projects/:id` | `{project: Project, actors: Actor[], presence: PresenceSnapshot, membership}`; `membership` is computed from this client's record store, read-only |
