@@ -4,7 +4,9 @@ import fs from 'node:fs/promises'
 import { join } from 'node:path'
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
+import { initSyncState } from '@automerge/automerge'
 import { DurableRepo } from '../lib/durable-repo.js'
 import { withStorage, noise, storedChunks, fileHashes } from '../support/storage-fixtures.js'
 
@@ -12,6 +14,31 @@ import { withStorage, noise, storedChunks, fileHashes } from '../support/storage
 const key = ['abcdef', 'snapshot', 'a1'.repeat(32)]
 
 describe('local persistence qualification', () => {
+  it('a busy peer\'s sync states are saved once per document, at their latest shared heads', { timeout: 10000 }, async () => {
+    await withStorage(async directory => {
+      const storage = new NodeFSStorageAdapter(directory)
+      const saves = [], save = storage.save.bind(storage)
+      storage.save = (key, bytes) => { if (key[1] === 'sync-state') saves.push(key[0]); return save(key, bytes) }
+      const repo = new DurableRepo({ storage })
+      try {
+        await repo.ready
+        const documents = [repo.create({ board: true }), repo.create({ signatures: true })].map(handle => handle.documentId)
+        const head = index => index.toString(16).padStart(64, '0')
+        const report = async index => {
+          for (const documentId of documents) await repo.storageSubsystem.saveSyncState(documentId, 'peer', { ...initSyncState(), sharedHeads: [head(index)] })
+        }
+        for (let index = 1; index <= 8; index++) { await report(index); await delay(50) }
+        while (saves.length < documents.length) await delay(20)
+        await repo.flush()
+        for (const documentId of documents) assert.deepEqual((await repo.storageSubsystem.loadSyncState(documentId, 'peer')).sharedHeads, [head(8)])
+        // A state that keeps moving is not saved again every second.
+        for (let index = 9; index <= 20; index++) { await report(index); await delay(100) }
+        await repo.flush()
+        assert.deepEqual(saves.sort(), documents.sort())
+      } finally { await repo.shutdown() }
+    })
+  })
+
   it('reports background failures, rejects unsaved flushes, and retries without losing operations', async () => {
     await withStorage(async directory => {
       let fail = false
