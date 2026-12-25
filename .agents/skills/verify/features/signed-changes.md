@@ -1,6 +1,6 @@
 # Signed changes and attribution
 
-Run `node --test test/change-signatures.test.js test/signed-changes.test.js test/attribution-rules.test.js
+Run `node --test test/activity-index.test.js test/activity-members.test.js test/change-signatures.test.js test/signed-changes.test.js test/attribution-rules.test.js
 test/change-log.test.js test/activity-property.test.js test/signed-entries.test.js test/automerge-history-reads.test.js
 test/change-content.test.js test/entry-failures.test.js test/operation-writes.test.js` (all in `test:runtime`),
 `node --test test/event-copy.test.js`, `node --test test/signed-changes-ui.test.js` (in `test:ui`,
@@ -104,10 +104,20 @@ gate.
 - **Activity index after a large batch** (`activity-index`). Forked, retried and
   unsigned changes that arrive together are published in one step, and match a
   rebuild from nothing, as do signatures that arrive later. Readers keep the
-  previous cut meanwhile. A deletion, a write into another change's event or a
-  membership record rebuilds the index, with nothing rendered twice and every edit
-  that arrived meanwhile in it. So does a batch that would replace too many shown
-  entries at once. An interrupted update leaves no rows behind.
+  previous cut meanwhile. New membership records add only their own rows. A deletion,
+  a write into another change's event or a replaced record rebuilds the index, with
+  nothing rendered twice and every edit that arrived meanwhile in it. So does a batch
+  that would replace too many shown entries at once. An interrupted update leaves no
+  rows behind.
+- **Activity after a membership record** (`activity-members`). Three computers go
+  through new agents, agents and guests that write before their record, changed names
+  and roles, concurrent records, removals, a removed person admitted again and records
+  that cannot be read. After each step every row, filter, count, warning, task History
+  and authorship matches a render from nothing on every computer, and only a step that
+  can alter any row rebuilds the index. A record that arrives during an update rebuilds
+  it, and so does one that can alter more rows than an update may replace. Records
+  whose signer stays unknown are not verified again. After a crash between
+  a record and its rows, the next start rebuilds; a normal restart keeps the index.
 - **Content read through Automerge** (`automerge-history-reads`, `change-content`,
   `entry-failures`). getAll, keys and length with heads are faithful at a past head;
   getConflicts on a view reports the current document; materialize applies a

@@ -12,6 +12,7 @@ import { ChangeLog, DERIVATION_VERSION } from '../lib/change-log.js'
 import { shardOf, signChange } from '../lib/change-signatures.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { canonical, commentView, taskState } from '../lib/workspace-schema.js'
+import { storageValue } from '../lib/workspace-values.js'
 import { SIGNATURE_CACHE_FILE } from '../lib/signature-cache.js'
 import { ALICE, BOB, actorsOf, board, signedByActor, writeRecords } from '../support/activity-fixture.js'
 import { eventually, execute, unsignedTiming, withHub, writeTask } from '../support/signed-hub.js'
@@ -210,7 +211,6 @@ it('rebuilds when a large batch holds a change that can alter other entries', { 
   const pick = random(4)
   const start = startingBoard(pick, 80)
   const victim = Object.keys(start.operations)[20]
-  const project = testProject({ members: 1 })
   const unusual = {
     'a write into another change’s event': draft => { draft.operations[victim].payload.title = 'Altered later' },
     'a deleted operation': draft => { delete draft.operations[victim] },
@@ -221,15 +221,17 @@ it('rebuilds when a large batch holds a change that can alter other entries', { 
         { replicaId: 'replica-bob', timestamp: '2026-11-02T00:00:00.000Z' }).change(draft)
       delete draft.operations[victim]
     },
+    'a membership record at another key': draft => { draft.membership.misfiled = storageValue({ recordId: 'elsewhere' }) },
+    'more membership records than one step writes': draft => { for (let n = 0; n < 65; n++) draft.membership[`many-${n}`] = storageValue({ recordId: `many-${n}` }) },
   }
-  for (const [name, vandalise] of [...Object.entries(unusual), ['membership records', null]]) {
+  for (const [name, vandalise] of Object.entries(unusual)) {
     const indexed = indexedBoard(start)
     const { index } = indexed
     try {
       await indexed.update()
       const floor = index.floor
       const batch = edits(start, 70, pick, { actor: BOBS, actorId: 'bob' }).doc
-      indexed.receive(vandalise ? change(batch, draft => vandalise(draft, batch)) : writeRecords(batch, project.records))
+      indexed.receive(change(batch, draft => vandalise(draft, batch)))
       const rendered = new Set(), writeRow = index.write
       index.write = (...args) => { rendered.add(args[2]); return writeRow.apply(index, args) }
       await updateInSlices(indexed, turn => {
@@ -271,6 +273,96 @@ it('rebuilds when a batch would replace too many shown entries in the step that 
     assert.equal(await indexed.update(), true)
     assert.notEqual(index.floor, floor)
     await assertRebuildAgrees(indexed, 'past the limit')
+
+    for (const count of [30, 31]) {
+      const { floor } = index, records = Array.from({ length: count }, (_, n) => ({ recordId: `${count} records, ${n}` }))
+      indexed.receive(writeRecords(indexed.state.doc, records))
+      await indexed.update()
+      assert.equal(index.floor, floor, 'new records replace nothing')
+      indexed.verdict(getHeads(indexed.state.doc)[0], VERDICTS[2])
+      await indexed.update()
+      assert.equal(index.floor === floor, count === 30, `${count} records shown with another verdict`)
+      await assertRebuildAgrees(indexed, `${count} records`)
+    }
+  } finally { index.close() }
+})
+
+it('adds the rows of membership records that a large batch holds, and joins each to its other writers', { timeout: 120_000 }, async () => {
+  const pick = random(6), project = testProject({ members: 4 }), [first, second, third, fourth] = project.records
+  const indexed = indexedBoard(startingBoard(pick, 80))
+  const { index, state, log } = indexed
+  try {
+    await indexed.update()
+    const { floor } = index
+    const receive = async (doc, message) => {
+      indexed.receive(edits(doc, 30, pick, { actor: BOBS, actorId: 'bob' }).doc)
+      while (index.dirty.size) await updateInSlices(indexed)
+      await assertRebuildAgrees(indexed, message)
+    }
+    const write = (records, actor) => writeRecords(state.doc, records, { actor })
+    await receive(merge(write([first, second], LAPTOP), write([second, third], BOBS)), 'two changes that share a record')
+    const earlier = state.doc
+    await receive(write([fourth], DESKTOP), 'one more record')
+    // A computer that was away holds the record before the change that wrote it, and writes it back.
+    await receive(merge(clone(state.doc), writeRecords(earlier, [fourth], { actor: `${BOB}${'04'.repeat(8)}` })), 'records written back')
+    // Another computer's copy of a record arrives during the update that adds it. It is not saved yet, so it waits.
+    const [fifth] = testProject({ members: 1 }).records, copy = writeRecords(state.doc, [fifth], { actor: `${BOB}${'05'.repeat(8)}` })
+    indexed.receive(writeRecords(edits(state.doc, 90, pick, { actor: BOBS, actorId: 'bob' }).doc, [fifth], { actor: DESKTOP }))
+    assert.equal(await updateInSlices(indexed, turn => {
+      if (turn > 1) return
+      log.save = () => {}
+      indexed.receive(merge(clone(state.doc), copy))
+      delete log.save
+    }), true)
+    assert.equal(index.dirty.size, 1)
+    await receive(state.doc, 'a copy that arrived during an update')
+    // Any member can choose a record's key. SQLite's text functions stop at a NUL.
+    const odd = writeRecords(state.doc, [{ recordId: 'x\0y' }, { recordId: 'é\0' }])
+    indexed.verdict(getHeads(odd)[0], VERDICTS[0])
+    await receive(odd, 'records whose keys contain a NUL')
+    indexed.verdict(getHeads(odd)[0], { state: 'signed', machineId: null })
+    await receive(state.doc, 'another verdict on them')
+    await receive(write([{ recordId: 'x' }, { recordId: 'é' }], BOBS), 'records at the part before the NUL')
+    const records = [...log.entries.keys()].filter(hash => index.derivedEntry(hash).kind === 'records')
+    for (const verdict of VERDICTS) {
+      for (const hash of records) if (pick() < 0.6) indexed.verdict(hash, verdict)
+      await indexed.update()
+      await assertRebuildAgrees(indexed, `records whose change is ${verdict.state}`)
+    }
+    assert.equal(index.floor, floor, 'every pass was incremental')
+
+    for (const [name, vandalise] of Object.entries({
+      'a record at another key': draft => { draft.membership.misfiled = structuredClone(first) },
+      'a record that replaces another': draft => { draft.membership[first.recordId] = structuredClone(second) },
+      'a value that is no record': draft => { draft.membership.broken = 7 },
+      'more records than one step writes': draft => { for (let n = 0; n < 65; n++) draft.membership[`many-${n}`] = storageValue({ recordId: `many-${n}` }) },
+      'a deletion beside a record': draft => { draft.membership.beside = { recordId: 'beside' }; delete draft.membership[third.recordId] },
+    })) {
+      const before = index.floor
+      await receive(change(state.doc, vandalise), name)
+      assert.notEqual(index.floor, before, `${name} needs a rebuild`)
+      await receive(write([testProject({ members: 1 }).records[0]], LAPTOP), `${name}, then an ordinary record`)
+    }
+  } finally { index.close() }
+})
+
+it('leaves records with many or large other writers to a rebuild, since one step reads all of them', { timeout: 60_000 }, async () => {
+  const start = startingBoard(random(7), 80), indexed = indexedBoard(start), { index, state } = indexed
+  const writeAs = (n, count, name) => writeRecords(start, Array.from({ length: count }, (_, record) => ({ recordId: `${name}-${record}` })),
+    { actor: `${BOB}${(256 + n).toString(16).padStart(16, '0')}` })
+  try {
+    await indexed.update()
+    for (const [name, docs, rebuilds] of [
+      ['64 copies of a record', Array.from({ length: 64 }, (_, n) => writeAs(n, 1, 'copied')), false], ['one copy more', [writeAs(64, 1, 'copied')], true],
+      ['32 records written twice', [writeAs(65, 32, 'twice'), writeAs(66, 32, 'twice')], false], ['33 records written twice', [writeAs(67, 33, 'more'), writeAs(68, 33, 'more')], true],
+      ['a large change', [writeAs(69, 65, 'large')], true], ['a copy of one of its records', [writeAs(70, 1, 'large')], true],
+    ]) {
+      const { floor } = index
+      indexed.receive(docs.reduce((doc, next) => merge(doc, next), clone(state.doc)))
+      await indexed.update()
+      assert.equal(index.floor !== floor, rebuilds, name)
+      await assertRebuildAgrees(indexed, name)
+    }
   } finally { index.close() }
 })
 
