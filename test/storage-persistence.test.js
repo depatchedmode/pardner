@@ -27,7 +27,7 @@ describe('local persistence qualification', () => {
         const report = async index => {
           for (const documentId of documents) await repo.storageSubsystem.saveSyncState(documentId, 'peer', { ...initSyncState(), sharedHeads: [head(index)] })
         }
-        for (let index = 1; index <= 8; index++) { await report(index); await delay(50) }
+        for (let index = 1; index <= 8; index++) await report(index)
         while (saves.length < documents.length) await delay(20)
         await repo.flush()
         for (const documentId of documents) assert.deepEqual((await repo.storageSubsystem.loadSyncState(documentId, 'peer')).sharedHeads, [head(8)])
