@@ -285,6 +285,29 @@ test('two real clients create, invite, join, save and share authenticated presen
   assert.equal(response.status, 403); assert.equal(spoof.code, 'ACTOR_MISMATCH')
 })
 
+test('a presence report reads only the tasks it names, and refuses a focus that is not a task here', { timeout: 30000 }, async t => {
+  const alice = await fixture(t, 'Alice')
+  const { project } = await alice.call('/projects', { name: 'Presence', operationId: 'create' })
+  const operate = async (type, payload) => (await alice.call(`/projects/${project.id}/api/automerge/operations`, { operationId: type.replace('.', '-'), type, payload })).result
+  const { taskId } = await operate('task.create', { title: 'In focus' })
+  const { goalId } = await operate('goal.create', { title: 'Not a task' })
+  const { sessionId } = await alice.call(`/projects/${project.id}/sessions`, { kind: 'browser' })
+  const report = (seq, focusTaskIds, options) => alice.api(`/projects/${project.id}/sessions/${sessionId}/report`, { seq, active: true, focusTaskIds }, options)
+  const runtime = await alice.client.runtime(alice.client.project(project.id))
+  const asked = [], call = runtime.call.bind(runtime)
+  runtime.call = (method, value, ...rest) => { asked.push(method === 'request' ? value.path : method); return call(method, value, ...rest) }
+  await report(1, [])
+  await report(2, [taskId, taskId])
+  assert.deepEqual(asked, ['holds-tasks', 'holds-tasks'], 'a report never reads the board')
+  for (const focus of [undefined, taskId, [goalId], [taskId, 'task-000000000000000000000000'], ['__proto__'], [null], [7]]) {
+    const { result, response } = await report(3, focus, { failure: true })
+    assert.equal(response.status, 400)
+    assert.deepEqual([result.code, result.error], ['INVALID_ARGUMENT', 'Focus must name tasks in this project'], JSON.stringify(focus))
+  }
+  const { actors } = await alice.call(`/projects/${project.id}/presence`)
+  assert.deepEqual(actors[0].focusTaskIds, [taskId], 'a refused report changes nothing')
+})
+
 test('member-issued device and agent invitations preserve Bob and reuse enrolled projects', { timeout: 60000 }, async t => {
   const alice = await fixture(t, 'Alice'), bob = await fixture(t, 'Bob')
   const { result: { project } } = await alice.api('/projects', { name: 'Members', operationId: 'create' })
