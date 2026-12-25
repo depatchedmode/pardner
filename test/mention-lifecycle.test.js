@@ -122,6 +122,28 @@ it('deleting a comment cancels its delivery and invalidates an outstanding claim
   })
 })
 
+it('polls at an unchanged board read its mentions once, and every change or failed attempt reads them again', async () => {
+  await withWorkspaceServer(async ({ server, create, operation, api }) => {
+    const ledger = server.store.deliveryLedger, reconcile = ledger.reconcile.bind(ledger)
+    let reads = 0, failing = true
+    ledger.reconcile = (...args) => { reads++; if (failing) throw new Error('disk full'); return reconcile(...args) }
+    const first = await mention(create, operation)
+    assert.equal(await pending(api, 'builder').catch(() => undefined), undefined)
+    failing = false
+    assert.equal((await pending(api, 'builder')).length, 1)
+    assert.equal(reads, 2)
+    // A lease and its release are the ledger's own: neither needs the board, and the release is offered again.
+    await finish(api, 'release', await claim(api))
+    assert.equal((await pending(api, 'builder')).length, 1)
+    assert.equal(reads, 2)
+    await mention(create, operation)
+    assert.equal((await pending(api, 'builder')).length, 2)
+    await operation('comment.delete', { commentId: first.commentId, expectedRevisions: [first.revision] })
+    assert.equal((await pending(api, 'builder')).length, 1)
+    assert.equal(reads, 4)
+  })
+})
+
 it('comments on separate tasks retain separate delivery identities and task context', async () => {
   await withWorkspaceServer(async ({ create, operation, api }) => {
     const first = await mention(create, operation)

@@ -1363,3 +1363,11 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
 and `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
+
+## Delivery poll mapping review (2026-12-25)
+
+`lib/workspace-runtime.js` changed only in `prepareDelivery`, which no model
+action maps. It skips `DeliveryLedger.reconcile` when the board heads equal those
+of its last successful reconcile. The flush before every answer stays, in the
+same order. No guard, effect, atomicity note, anchor, invariant, witness or
+mutation text changed.
