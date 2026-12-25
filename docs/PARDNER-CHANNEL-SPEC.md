@@ -98,8 +98,9 @@ for that direction. Start both at zero. No counter is sent. Counters never
 wrap. A text frame after the key transition, wrong tag, reorder, duplicate,
 unknown type, phase error or malformed native payload cuts the socket. The
 receiver never dispatches the failed or any subsequent frame. A reconnect
-performs the entire exchange with fresh keys and nonces. The replica has a
-ten-second budget from dial to the peer announcement. Local readiness is
+performs the entire exchange with fresh keys and nonces. The replica gives up
+on a dial when less than 1 KiB arrives in ten seconds before the peer
+announcement, so a large welcome over a slow link completes. Local readiness is
 released independently after one second if the hub has yet to respond.
 Production retries start at one second and reach a four-second cap.
 
@@ -115,6 +116,12 @@ the socket and dials again when nothing has arrived for 15 s, three pings, since
 a hub that sleeps or loses its network closes nothing. Any bytes count, so a long
 message is not cut. After 10 s of silence the replica sends a WebSocket ping of
 its own, so a route that keeps the hub's pings to itself is not cut for being idle.
+The hub cuts a replica's socket after three pings in which no byte arrived from
+it, about 15 to 20 s. A pong waits behind a long message, so the hub counts any
+byte, and the replica also pings every five seconds on its own, since while it
+receives one it has nothing else to send. The client service that relays a
+hosted project's sockets hands on only whole messages. It therefore pings its
+project runtime, at most once a second, while bytes arrive from the replica.
 While cut off, a replica dials after 1 s, 2 s and then every 4 s. An
 authenticated answer to one of its HTTP requests shows the hub is back, so it
 then dials at once, at most once between two of those dials. The adapter
@@ -354,8 +361,8 @@ answers with `manifest` (the signed manifest), part frames, `install-grant`,
 part and an optional `retryMs`. Each reply names its request's manifest, and a
 part also its ordinal and request ID. A reply that answers no outstanding
 request, or any other message, cuts the socket. The receiver keeps at most four
-parts outstanding and cuts the session when a part makes no progress for 30
-seconds; it resumes on a new, freshly admitted session.
+parts outstanding and cuts the session when less than 1 KiB arrives in 30
+seconds while it waits for a part; it resumes on a new, freshly admitted session.
 
 The manifest is canonical JSON signed under `pardner/first-download/manifest/v1`
 by the hub. It binds the project, both machine IDs and roles, pin and attempt

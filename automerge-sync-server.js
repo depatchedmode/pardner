@@ -583,9 +583,8 @@ class AutomergeSyncServer {
    * and only a member that saw a later state of this hub vouches for catching
    * up. Every other machine is refused.
    */
-  async acceptMachine(ws) {
-    ws.isAlive = true
-    ws.on('pong', () => { ws.isAlive = true })
+  async acceptMachine(ws, socket) {
+    this.automergeWsAdapter.watch(ws, socket)
     try {
       const { initiator, frames, phase } = await respondHandshake(ws, { key: this.store.machineKey, projectId: this.store.manifest.workspaceId, role: 'hub',
         acceptRoute: route => this.routes().ws.includes(route), phases: this.store.pins ? ['sync', 'download'] : ['sync'],
@@ -1196,7 +1195,7 @@ class AutomergeSyncServer {
       const target = pathname === NATIVE_AUTOMERGE_WS_PATH ? this.nativeWsServer : this.wssJson
       target.handleUpgrade(req, socket, head, ws => {
         // Another machine reaches Automerge only after the machine handshake on its socket.
-        if (target === this.nativeWsServer) return void this.acceptMachine(ws)
+        if (target === this.nativeWsServer) return void this.acceptMachine(ws, socket)
         target.emit('connection', ws, req)
       })
     }
