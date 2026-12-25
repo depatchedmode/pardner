@@ -32,6 +32,8 @@ const ACTIVITY_SHOWS = [
   ['commits', 'Commits and branches'], ['plans', 'Goals and veins'], ['members', 'People and machines'], ['actors', 'Actors registered'], ['reads', 'Read receipts'],
 ]
 const ACTIVITY_PAGE = 100
+/** How long a change the service already has may take to reach an open socket: a large board takes seconds to build and send. */
+const MISSED_UPDATE_MS = 5000
 const dayStart = date => new Date(date.getFullYear(), date.getMonth(), date.getDate())
 function dayHeading(date, now = new Date()) {
   const days = Math.round((dayStart(now) - dayStart(date)) / 86400000)
@@ -482,6 +484,8 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const markedRequest = useRef(null)
   const inflight = useRef(false)
   const docUpdates = useRef(0)
+  const shownHeads = useRef(null)
+  shownHeads.current = doc?.heads?.join(',')
   const statusUpdates = useRef(0)
   const refreshGeneration = useRef(0)
   const [retryGeneration, setRetryGeneration] = useState(0)
@@ -547,7 +551,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     if (observedStatus === statusUpdates.current) setStatus(state)
   }, [request, config.workspaceId, reloadConfiguration])
   useEffect(() => {
-    let stopped = false, socket, timer, openingTimer, attempt = 0, connecting = false
+    let stopped = false, socket, timer, openingTimer, missedTimer, attempt = 0, connecting = false
     const schedule = () => {
       clearTimeout(timer)
       timer = setTimeout(connect, Math.min(1000 * 2 ** attempt++, 15000))
@@ -604,9 +608,18 @@ export function Workspace({ config, reloadConfiguration, session }) {
         if (failure.code !== 'AUTH_REQUIRED') schedule()
       }
     }
+    const reconnect = () => setRetryGeneration(value => value + 1)
+    // Returning to the page reconnects a lost socket at once. An open one is sent every change, so it only compares heads
+    // with the service: a reconnect reads the whole board again, and is needed only when an update never came.
     const resume = () => {
       if (document.visibilityState === 'hidden') return
-      setRetryGeneration(value => value + 1)
+      if (socket?.readyState !== WebSocket.OPEN) return reconnect()
+      const seen = docUpdates.current
+      request('/automerge/status').then(state => {
+        if (stopped || state.heads?.join(',') === shownHeads.current) return
+        clearTimeout(missedTimer)
+        missedTimer = setTimeout(() => { if (docUpdates.current === seen) reconnect() }, MISSED_UPDATE_MS)
+      }, () => { if (!stopped) reconnect() })
     }
     window.addEventListener('online', resume)
     window.addEventListener('focus', resume)
@@ -617,6 +630,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
       refreshGeneration.current++
       clearTimeout(timer)
       clearTimeout(openingTimer)
+      clearTimeout(missedTimer)
       socket?.close()
       window.removeEventListener('online', resume)
       window.removeEventListener('focus', resume)
