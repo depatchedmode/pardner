@@ -374,6 +374,29 @@ it('opens a stored document without announcing every patch, and computes any lat
   })
 })
 
+it('holds the patches of the current document version only, and still computes a diff between earlier ones', async () => {
+  const { openRuntime } = await import('../support/soft-due-board.js')
+  const A = await import('@automerge/automerge')
+  await withStorage(async directory => {
+    const runtime = await openRuntime(directory, { signed: true }).init()
+    try {
+      const heads = []
+      for (let index = 0; index < 5; index++) {
+        await runtime.execute({ operationId: `past-${index}`, actorId: runtime.workspace.actors()[0].id, type: 'task.create', payload: { title: `Task ${index}` } })
+        heads.push(A.getHeads(runtime.docHandle.doc()))
+      }
+      // Each record keeps the bookkeeping of the version that wrote it (Automerge 3.2.3, as the test above pins).
+      const doc = runtime.docHandle.doc()
+      const holding = Object.values(doc.operations).filter(operation => operation[Symbol.for('_am_meta')].mostRecentPatch)
+      assert.equal(Object.keys(doc.operations).length, 5)
+      assert.equal(holding.length, 1, 'only the newest operation points at patches')
+      const between = A.diff(doc, heads[1], heads[2])
+      assert.ok(between.length > 0)
+      assert.deepEqual(between, A.diff(A.load(A.save(doc)), heads[1], heads[2]))
+    } finally { await runtime.close() }
+  })
+})
+
 it('reopens a published snapshot and saves later edits while obsolete files cannot be removed', async () => {
   const A = await import('@automerge/automerge')
   await withStorage(async directory => {
