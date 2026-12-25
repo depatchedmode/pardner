@@ -450,11 +450,12 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   }, [api, project.id])
   useEffect(() => {
     let stopped = false
-    load().catch(error => { if (!stopped) handle(error) })
     // A revoked or expired session ends here too, without waiting for the board's socket; so does a removal.
     const lost = error => { if (stopped) return; if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed() }
-    const presenceTimer = setInterval(() => api.presence(project.id)
-      .then(next => { if (!stopped) setPresence(next) }).catch(lost), PRESENCE_POLL_MS)
+    const loadPresence = () => api.presence(project.id).then(next => { if (!stopped) setPresence(next) }).catch(lost)
+    // The board opens without waiting for the host. When its presence has not come yet, ask at once, not at the next poll.
+    load().then(next => { if (!stopped && !next.presence) void loadPresence() }, error => { if (!stopped) handle(error) })
+    const presenceTimer = setInterval(loadPresence, PRESENCE_POLL_MS)
     const projectTimer = setInterval(() => load().catch(lost), PROJECT_POLL_MS)
     // Requests this machine may approve; an outage or an agent-only client simply shows none.
     const requests = () => api.joinRequests(project.id).then(result => { if (!stopped) setWaitingRequests(result.requests.length) }, () => {})
@@ -520,7 +521,8 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
           {waitingRequests > 0 && <span className="badge" aria-hidden="true">{waitingRequests} waiting</span>}
         </button>
       </div>
-      {remotePresenceUnavailable && <span className="muted small">Remote presence unavailable</span>}
+      {remotePresenceUnavailable ? <span className="muted small">Remote presence unavailable</span>
+        : !presence && <span className="muted small">Checking who is here…</span>}
     </div>
   )
   const refreshRequests = () => api.joinRequests(project.id).then(result => setWaitingRequests(result.requests.length), () => {})

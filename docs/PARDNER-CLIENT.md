@@ -838,7 +838,13 @@ existing hub/WebSocket synchronization path. See the plan's
 [connectivity decisions](PARDNER-ONBOARDING-PLAN.md#connectivity-outage-and-recovery).
 
 Enrolled clients retain local work during a hub outage. New enrollment and
-delivery leases need the authority. Remote presence becomes unavailable. Local
+delivery leases need the authority. Remote presence becomes unavailable. A page
+opens the board without waiting for the hub's answer, even from one that is
+asleep: it shows the saved people list and records, and the client asks the hub
+in the background. It takes about three seconds to find that a hub is silent.
+Until then several open tabs can still fill the few connections a browser allows,
+and hold up a reload for that long. A command asks once, so it waits longer for
+the hub than a page does. Local
 save acknowledgement follows the existing disk barrier; synchronization requires
 the hub's acknowledgement. An outage is any failure that is not an explicit hub
 decision: an unreachable address, a gateway error page, a non-JSON body or a hub
