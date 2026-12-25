@@ -82,7 +82,7 @@ it('calls the client API with the session cookie only and preserves backend erro
   const requests = []
   const api = createClientApi({ mode: 'client', clientApiBase: CLIENT_API }, { fetcher: async (url, init) => {
     requests.push({ url, ...init })
-    if (url.endsWith('/session')) return Response.json({ code: 'AUTH_REQUIRED', error: 'Open Pardner through client up' }, { status: 401 })
+    if (url.endsWith('/session?wait=no')) return Response.json({ code: 'AUTH_REQUIRED', error: 'Open Pardner through client up' }, { status: 401 })
     if (url.endsWith('/report')) return new Response('', { status: 410 })
     return Response.json({ ok: true })
   } })
@@ -1028,6 +1028,57 @@ it('names a project whose runtime fails to start and keeps the other projects in
   assert.equal(await page.getByRole('heading', { name: 'Broken board didn’t open.' }).count(), 0)
   assert.deepEqual(errors, [])
 })
+
+for (const engine of [chromium, webkit]) it(`opens a project beside one that is stuck or starting, and shows that one as ready by itself in ${engine.name()}`,
+  { timeout: 180000 }, async () => {
+    await withClientWorkspace(engine, { projectName: 'Open board' }, async ({ page, open, call, client, project, operate }) => {
+      await operate('task.create', { title: 'On the open board' })
+      const { project: other } = await call('/projects', { name: 'Other board', operationId: 'other' })
+      const entry = client.project(other.id)
+      const card = page.locator('.task-card', { hasText: 'On the open board' })
+      const switcher = page.getByRole('button', { name: 'Project: Open board. Switch project' })
+      const shows = detail => page.getByRole('menuitemradio', { name: new RegExp(`^Other board${detail && `\\s*${detail}`}$`) }).waitFor()
+      const paused = async (child, body) => {
+        process.kill(child.pid, 'SIGSTOP')
+        try { await body() } finally { process.kill(child.pid, 'SIGCONT') }
+      }
+
+      // Stuck before it ever answered: the board opens, and the switcher claims nothing about the other project.
+      const runtime = await client.runtime(entry)
+      // Requests to it are given up after 40 ms, so the page is answered just after one was, and must still ask again.
+      const { call: ask } = runtime
+      runtime.call = (method, value, options) => ask.call(runtime, method, value, { ...options, timeoutMs: 40 })
+      await paused(runtime.child, async () => {
+        await open()
+        await card.waitFor()
+        await switcher.click()
+        await shows('Checking project status…')
+      })
+      delete runtime.call
+      // The menu stays open: it catches up without a reload or a click.
+      await shows('')
+
+      // A reload while the other project's process starts again.
+      runtime.child.kill('SIGKILL')
+      await new Promise(resolve => runtime.child.once('exit', resolve))
+      await call('/session?wait=no')
+      await paused(client.starting.get(entry.key).runtime.child, async () => {
+        await page.reload()
+        await card.waitFor()
+        await switcher.click()
+        await shows('Starting…')
+        // The person goes to the starting project, and can come back before it opens.
+        await page.getByRole('menuitemradio', { name: /^Other board/ }).click()
+        await page.getByText('Opening project…').waitFor()
+        await page.getByRole('button', { name: 'Project: Other board. Switch project' }).click()
+        await page.getByRole('menuitemradio', { name: /^Open board/ }).click()
+        await card.waitFor()
+        await switcher.click()
+      })
+      await shows('')
+      assert.equal((await call('/session')).projects.find(view => view.id === project.id).status.savedLocally, true)
+    })
+  })
 
 // #166: a 120-character project name, with spaces or as one unbroken word, against a short-name baseline.
 const LONG_PROJECT_NAMES = {

@@ -16,6 +16,7 @@ const PENDING_CREATE = 'pardner:client:pending-create'
 const PENDING_JOIN = 'pardner:client:pending-join'
 const PRESENCE_POLL_MS = 5000
 const PROJECT_POLL_MS = 15000
+const SESSION_POLL_MS = 1000
 const JOIN_POLL_MS = 1500
 const REQUESTS_POLL_MS = 5000
 const PAIRING_DISMISSED = projectId => `pardner:${projectId}:pairing-suggestion-dismissed`
@@ -38,18 +39,29 @@ export default function ClientApp({ config }) {
   const [session, setSession] = useState(null)
   const [projectId, setProjectId] = useState(() => { try { return localStorage.getItem(LAST_PROJECT) } catch { return null } })
   const [choosing, setChoosing] = useState(false)
+  const asked = useRef(0), shown = useRef(0)
+  /** Reads the session and shows it, unless a later reading is already shown. The same answer again redraws nothing. */
+  const readSession = useCallback(async () => {
+    const turn = ++asked.current
+    const next = await api.session()
+    if (turn > shown.current) {
+      shown.current = turn
+      setSession(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)
+    }
+    return next
+  }, [api])
   const open = useCallback(async grant => {
     let bootstrapFailure = null
     if (grant) { try { await api.bootstrap(grant) } catch (failure) { bootstrapFailure = failure } }
     try {
-      setSession(await api.session())
+      await readSession()
       setPhase({ name: 'ready' })
     } catch (failure) {
       // A used link is harmless when this browser is already signed in.
       setPhase(failure.code === 'AUTH_REQUIRED' || failure.status === 401
         ? { name: 'signed-out', failure: bootstrapFailure } : { name: 'error', failure })
     }
-  }, [api])
+  }, [api, readSession])
   useEffect(() => {
     void open(consumeCapturedGrant())
     const onHash = () => { const grant = takeBootstrapGrant(); if (grant) void open(grant) }
@@ -57,9 +69,22 @@ export default function ClientApp({ config }) {
     return () => window.removeEventListener('hashchange', onHash)
   }, [open])
   const refreshSession = useCallback(async () => {
-    try { const next = await api.session(); setSession(next); return next }
+    try { return await readSession() }
     catch (failure) { if (failure.code === 'AUTH_REQUIRED') setPhase({ name: 'signed-out' }); throw failure }
-  }, [api])
+  }, [readSession])
+  // The session does not wait for a project that is starting or busy, so it is read again until each one has answered.
+  const unsettled = phase.name === 'ready' && Boolean(session?.projects?.some(project => project.settled === false))
+  useEffect(() => {
+    if (!unsettled) return
+    let stopped = false, timer
+    const again = async () => {
+      // A hidden page's timers may run a minute apart. Asking that seldom would start a project that cannot start over and over.
+      if (document.visibilityState !== 'hidden') await refreshSession().catch(() => {})
+      if (!stopped) timer = setTimeout(again, SESSION_POLL_MS)
+    }
+    timer = setTimeout(again, SESSION_POLL_MS)
+    return () => { stopped = true; clearTimeout(timer) }
+  }, [unsettled, refreshSession])
   const selectProject = useCallback(id => {
     setProjectId(id)
     setChoosing(false)
@@ -541,8 +566,10 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     onFocusChange: taskIds => reporter.current?.setFocus(taskIds),
     onTasks: setTasks, onAuthLost, onRemoved: removed, canControl,
   }), [actorsById, index, presenceAvailable, openProfile, requestedTask, onAuthLost, removed, canControl])
+  // A project that is slow to open, or does not, must not keep the person from their other projects.
+  const canLeave = switcher.projects.length > 1 && (failure || project.settled === false)
   if (!details) return <main className="connection">
-    <h1>{project.name}</h1>
+    {canLeave ? <ProjectSwitcher {...switcher} current={project} /> : <h1>{project.name}</h1>}
     <p role="status">{failure ? 'This project didn’t open.' : 'Opening project…'}</p>
     <Failure error={failure}>
       <div className="actions">

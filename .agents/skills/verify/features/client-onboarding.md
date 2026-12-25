@@ -101,6 +101,12 @@ An agent enrolled under a harness ID outside the three Pardner names (`devin`) i
 attributed on the hub and refused exactly where a known harness's agent is;
 malformed harness IDs are refused at join and agent grant.
 
+The page, and commands that only look a project up by name, read `GET /session?wait=no`, which no project may hold
+up. `client-onboarding` pauses, kills and breaks one project's process: the other project's entry stays complete, the
+silent one keeps its last known state or says that it is starting, also after a request to it has timed out, plain
+`GET /session` still waits for settled answers, and a remembered role lets neither a removed machine nor a revoked
+agent through. `client-onboarding-ui` checks in both engines that the switcher shows the silent project as ready by itself.
+
 `npm run test:ui` includes `test/client-onboarding-ui.test.js`. Its Chromium and
 WebKit journeys use two real local client services for private opening, identity,
 start/join, hidden invitations, remote saved edits, draft isolation, rebasing a

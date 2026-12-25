@@ -20,6 +20,8 @@ export function replicationStatus(status, options = {}) {
   const { connected = true } = options
   if (!connected) return { state: 'unknown', text: 'Local service disconnected' }
   if (!status) return { state: 'unknown', text: 'Status not reported' }
+  if (status.error === 'STARTING') return { state: 'unknown', text: 'Starting…' }
+  if (status.error === 'CHECKING') return { state: 'unknown', text: 'Checking project status…' }
   if (status.available === false) return { state: 'unknown', text: 'Project service unavailable' }
   if (status.storageError) return { state: 'error', text: 'Local save failed' }
   const notice = hubNotice(status)
