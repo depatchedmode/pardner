@@ -6,7 +6,8 @@ import { runCommand } from '../lib/cli.js'
 import { reviewView } from '../lib/client-review.js'
 import { shardOf, signChange } from '../lib/change-signatures.js'
 import { Workspace } from '../lib/workspace.js'
-import { commentView, plain, taskState } from '../lib/workspace-schema.js'
+import { prepareOperation } from '../lib/workspace-commands.js'
+import { commentView, containReads, issueLinkIndex, plain, taskState } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
 import { BOB, board, run } from '../support/activity-fixture.js'
 import { eventually, withHub } from '../support/signed-hub.js'
@@ -352,4 +353,44 @@ it('a board holding records of the wrong kind leaves the hub, Activity, its Acto
       }
     }
   })
+})
+
+// A task read reuses what an earlier read of the same stored records found, so each answer must still be the board's own.
+it('gives a task’s comments, issue links and unreadable records as they are now, however often it is read', () => {
+  let { doc } = board()
+  const step = (type, payload) => {
+    const prepared = prepareOperation(doc, { actorId: 'alice', operationId: randomUUID(), type, payload }, { replicaId: 'replica-alice', timestamp: new Date().toISOString() })
+    // Changed in place, not through a clone, so the records the change leaves alone stay the same objects.
+    doc = A.change(doc, prepared.change)
+    return plain(prepared.event).result
+  }
+  const damage = edit => { doc = A.change(doc, edit) }
+  const workspace = new Workspace({ handle: { doc: () => doc }, replicaId: 'replica-alice', workspaceId: plain(doc.workspaceId) })
+  const read = taskId => {
+    const { comments, issues, unreadable = [] } = workspace.taskContext(taskId)
+    return { comments: comments.map(comment => comment.id).sort(), issues: issues.map(issue => issue.number), unreadable: unreadable.map(item => item.id) }
+  }
+  const [one, two] = ['One', 'Two'].map(title => step('task.create', { title }).taskId)
+  const [first, second] = ['First', 'Second'].map(text => step('comment.add', { taskId: one, text }).commentId)
+  const issue = { taskId: one, repository: 'example/repo', number: 7 }
+  step('task.link-issue', issue)
+  const both = () => { read(one); read(two); return [read(one), read(two)] }
+  const comments = [first, second].sort()
+  assert.deepEqual(both(), [{ comments, issues: [7], unreadable: [] }, { comments: [], issues: [], unreadable: [] }])
+  damage(draft => { draft.comments[first].taskId = two })
+  assert.deepEqual(both(), [{ comments: [second], issues: [7], unreadable: [] }, { comments: [first], issues: [], unreadable: [] }])
+  damage(draft => { draft.comments[second].taskId = 7; draft.operations.odd = 'text' })
+  for (const [index, answer] of both().entries()) {
+    assert.deepEqual(answer.comments, index ? [first] : [])
+    assert.deepEqual(answer.unreadable.sort(), [second, 'odd'].sort(), 'every read lists what it could not read')
+  }
+  const listed = keys => {
+    const unreadable = []
+    issueLinkIndex(containReads({ ...doc }, unreadable), keys)
+    return unreadable.map(item => item.id)
+  }
+  assert.deepEqual([listed([]), listed(undefined)], [[], ['odd']], 'a read by known keys does not hide what a full read lists')
+  damage(draft => { delete draft.operations.odd })
+  step('task.unlink-issue', { ...issue, expectedRevisions: workspace.taskContext(one).issues[0].revisions })
+  assert.deepEqual(both().map(answer => answer.issues), [[], []])
 })
