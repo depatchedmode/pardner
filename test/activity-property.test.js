@@ -87,6 +87,8 @@ function rebuiltWrite(doc, hash, name, key) {
     if (!values.some(full => mine(full.length === 2 ? full[1] : full[2]))) continue
     found.push(values.length === 1 ? plainValue(backend, values[0]) : { not: 'several' })
   }
+  // Read once: freed here, or every rebuilt document stays in memory until the garbage collector reaches it.
+  backend.free()
   return found
 }
 

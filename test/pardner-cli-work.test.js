@@ -1,8 +1,10 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { bindActorCredential } from '../lib/actor-credentials.js'
 import { cli, startCliService } from '../support/cli-resources.js'
 import { requestJson } from '../lib/sync-client.js'
 import { encodeBoardVersion } from '../lib/board-version.js'
@@ -29,16 +31,23 @@ async function withService(body) {
     for (const [id, kind] of [['alice', 'human'], ['bob', 'human'], ['builder', 'agent'], ['reviewer', 'agent']]) {
       await run(['actors', 'register', id, '--handle', id, '--kind', kind])
     }
+    const connection = async () => JSON.parse(await readFile(join(directory, 'connection.json'), 'utf8'))
     const board = async () => {
-      const { httpUrl, token } = JSON.parse(await readFile(join(directory, 'connection.json'), 'utf8'))
+      const { httpUrl, token } = await connection()
       return (await requestJson(httpUrl, '/automerge/doc', { token, closeConnection: true })).doc
+    }
+    // The operation the CLI sends as Alice, without a process for each: for filling a board, never for what a test is about.
+    const operation = async (type, payload) => {
+      const { httpUrl, token } = await bindActorCredential({ ...await connection(), directory, useStoredActorCredentials: true }, 'alice')
+      return (await requestJson(httpUrl, '/automerge/operations', { method: 'POST', token, closeConnection: true, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operationId: randomUUID(), actorId: 'alice', type, payload }) })).result
     }
     const create = async (title, assignee, extra = []) => (await run(['task', 'create', '--title', title, '--assignee', assignee, ...extra])).result.taskId
     const restart = async () => {
       await services.pop().stop()
       services.push(await startCliService(directory))
     }
-    await body({ directory, run, fail, board, create, restart })
+    await body({ directory, run, fail, board, operation, create, restart })
   } finally {
     for (const service of services) await service.stop()
     await rm(directory, { recursive: true, force: true })
@@ -225,7 +234,7 @@ it('reads issue links without the operation index when it cannot be used, says s
 })
 
 it('lists open unassigned work compactly by goal or vein with paging and shrinks 100+ task responses', { timeout: 120000 }, async () => {
-  await withService(async ({ run, fail, board, create }) => {
+  await withService(async ({ run, fail, board, operation, create }) => {
     const { result: { veinId: veinA, goalId } } = await run(['vein', 'create', '--title', 'Crew work', '--goal', 'Make Pardner useful to a crew'])
     const { result: { veinId: veinB } } = await run(['vein', 'create', '--title', 'Follow-up work', '--goal', goalId])
     const { result: { veinId: otherVein } } = await run(['vein', 'create', '--title', 'Other work', '--goal', 'Unrelated goal'])
@@ -234,7 +243,10 @@ it('lists open unassigned work compactly by goal or vein with paging and shrinks
     const goalTaskIds = []
     for (let index = 0; index < 105; index++) {
       const vein = index < 60 ? veinA : veinB
-      const { result: { taskId } } = await run(['task', 'create', '--title', `Open item ${index}`, '--description', description, '--vein', vein])
+      const title = `Open item ${index}`
+      // The first task of each vein is made through the CLI, the rest as the operations it sends.
+      const { taskId } = index === 0 || index === 60 ? (await run(['task', 'create', '--title', title, '--description', description, '--vein', vein])).result
+        : await operation('task.create', { title, description, veinIds: [vein] })
       goalTaskIds.push(taskId)
     }
     // Add assigned, ended, and other-goal tasks that must not appear in the goal's open unassigned list.
