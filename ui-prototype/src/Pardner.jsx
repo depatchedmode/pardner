@@ -7,6 +7,7 @@ import Chevron from './Chevron.jsx'
 import './pardner.css'
 import { boardIds, createOperationId } from './operation-id.js'
 import { createConnection, loadConfiguration, websocketUrl } from './connection.js'
+import { createBoardProgress } from './board-progress.js'
 import { AgentSetupDialog, TaskAgentRuns } from './ControlPane.jsx'
 import ClientApp from './ClientApp.jsx'
 import { Failure } from './Failure.jsx'
@@ -509,6 +510,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
   // Requests for the status, numbered as they start, and the number of the one that is shown.
   const statusAsked = useRef(0)
   const statusShown = useRef(0)
+  const [progress] = useState(createBoardProgress)
   const refreshGeneration = useRef(0)
   const [retryGeneration, setRetryGeneration] = useState(0)
   // Focus: the control that opened the current panel ({ taskId } for a card, else
@@ -670,6 +672,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
               if (number >= statusShown.current) { statusShown.current = number; setStatus(message.status) }
               else question.skippedStatus = true
             }
+            progress.received(message)
           } catch {
             setConnectionError(new Error('The service sent an unreadable update. Reconnecting…'))
             socket.close()
@@ -680,6 +683,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
           forgetReturns()
           connecting = false
           if (stopped) return
+          progress.lost()
           setConnected(false)
           setConnectionError(new Error('Live updates disconnected. Reconnecting automatically.'))
           schedule()
@@ -777,12 +781,13 @@ export function Workspace({ config, reloadConfiguration, session }) {
       clearTimeout(timer)
       clearTimeout(openingTimer)
       forgetReturns()
+      progress.lost()
       socket?.close()
       window.removeEventListener('online', resume)
       window.removeEventListener('focus', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [config, refresh, readStatus, request, reloadConfiguration, retryGeneration])
+  }, [config, refresh, readStatus, request, reloadConfiguration, retryGeneration, progress])
   // The people can also change without a return: the host's list can come after the board opened.
   const sessionActors = session.actors
   useEffect(() => { namesChanged.current(sessionActors) }, [sessionActors])
@@ -899,8 +904,8 @@ export function Workspace({ config, reloadConfiguration, session }) {
     try {
       const receipt = await request('/automerge/operations', operation)
       applyConfirmed(operation, { operationId: receipt.operationId, taskId: receipt.result?.taskId }, Boolean(replay))
-      // Keep the retry disabled until the view can reflect the confirmed write.
-      try { await refresh() } finally { setPending(null) }
+      // Keep the retry disabled until the view can reflect the confirmed write. The open socket brings it.
+      try { if (!await progress.holds(receipt.status?.heads)) await refresh() } finally { setPending(null) }
       setError(null)
       return receipt
     } catch (failure) {
