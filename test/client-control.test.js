@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { startClient } from '../lib/client-service.js'
 import { hash } from '../lib/client-identity.js'
 import { FakeT3 } from '../support/fake-t3-server.js'
@@ -38,7 +39,7 @@ async function controlClient(t, runtimeOptions) {
   const agent = client.auth.agentGrant(project.id, 'builder', state.device.id)
   const human = client.auth.exchange(client.auth.browserGrant(client.url), client.url)
   const control = `/projects/${project.id}/api/pardner/control`
-  return { client, project, call, operator, agent, human, control, runtime }
+  return { client, project, call, operator, agent, human, control, runtime, directory }
 }
 
 test('control is offered to people on this computer and refused to agent credentials', { timeout: 30000 }, async t => {
@@ -110,4 +111,133 @@ test('control binds the requesting Actor to the signed-in person and maps contro
 
   assert.equal((await call(`${control}/executions/verdicts`, { id, kind: 'human', verdict: 'accepted', actorId: 'builder', evidence: 'x' },
     { token: human, status: 403 })).code, 'ACTOR_MISMATCH')
+})
+
+/** A project with one task, a T3 that has stopped answering, and one Control request waiting for it. */
+async function waitingOnT3(t, runtimeOptions) {
+  const t3 = await new FakeT3().start()
+  t.after(() => t3.stop())
+  const context = await controlClient(t, runtimeOptions)
+  const { client, project, call, control } = context
+  const board = `/projects/${project.id}/api/automerge`
+  const save = (type, payload) => call(`${board}/operations`, { operationId: randomUUID(), type, payload })
+  const { taskId } = (await save('task.create', { title: 'Saved beside T3' })).result
+  const comments = async () => (await call(`${board}/task/${taskId}/context`)).comments.map(comment => comment.content)
+  /** Sends a pairing and reports how it ended, without failing the test. */
+  const pair = async origin => {
+    const response = await fetch(`${client.url}${CLIENT_API}${control}/credential`, { method: 'POST',
+      headers: { Authorization: `Bearer ${client.registry.read().operatorToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ origin: origin ?? t3.origin, pairingCode: t3.issueCode() }) })
+    return { status: response.status, ...await response.json() }
+  }
+  t3.hold()
+  const waiting = { answered: false }
+  waiting.answer = pair().finally(() => { waiting.answered = true })
+  await eventually(() => t3.held.length === 1)
+  return { ...context, t3, board, save, taskId, comments, pair, waiting }
+}
+
+test('saves and reads are answered, in order, while a Control request waits for T3', { timeout: 60000 }, async t => {
+  const { call, control, board, runtime, project, taskId, save, comments, t3, waiting } = await waitingOnT3(t)
+  await save('comment.add', { taskId, text: 'first' })
+  assert.equal((await call(`${board}/status`)).savedLocally, true)
+  assert.equal((await call(control)).credential.status, 'missing')
+  // Sent without waiting for each other: the runtime still answers its other messages one at a time, in order.
+  const texts = Array.from({ length: 20 }, (_, index) => `ordered ${index}`), finished = []
+  await Promise.all(texts.map(text => runtime.request('/automerge/operations', { operationId: randomUUID(), actorId: project.actorId,
+    type: 'comment.add', payload: { taskId, text } }).then(() => finished.push(text))))
+  assert.deepEqual(finished, texts)
+  assert.deepEqual(await comments(), ['first', ...texts])
+  assert.equal(waiting.answered, false, 'the Control request is still waiting')
+  t3.answer()
+  assert.equal((await waiting.answer).result.status, 'valid')
+  assert.equal((await call(control)).credential.status, 'valid')
+})
+
+test('stopping the client answers a waiting Control request, keeps accepted saves, and does not wait for T3', { timeout: 60000 }, async t => {
+  const { client, runtime, directory, project, taskId, waiting } = await waitingOnT3(t)
+  const saves = Array.from({ length: 5 }, (_, index) => runtime.request('/automerge/operations', { operationId: `last-${index}`,
+    actorId: project.actorId, type: 'comment.add', payload: { taskId, text: `last ${index}` } }))
+  const began = performance.now()
+  await client.stop()
+  assert.ok(performance.now() - began < 8000, 'T3 would have held the stop for ten seconds or more')
+  assert.equal((await Promise.all(saves)).length, 5)
+  const answer = await waiting.answer
+  assert.deepEqual([answer.status, answer.code], [504, 'T3_UNKNOWN'])
+  assert.deepEqual([runtime.child.exitCode, runtime.child.signalCode], [0, null], 'the runtime ended by itself')
+
+  const reopened = await startClient({ directory, port: 0, gitDirectory: directory })
+  try {
+    const again = await reopened.runtime(reopened.project(project.id))
+    const { comments } = await again.request(`/automerge/task/${taskId}/context`)
+    assert.deepEqual(comments.map(comment => comment.content), Array.from({ length: 5 }, (_, index) => `last ${index}`))
+    assert.equal((await again.request('/pardner/control')).credential.status, 'missing')
+  } finally { await reopened.stop() }
+})
+
+test('an answer from T3 that arrives while the client stops is reported as it was saved', { timeout: 60000 }, async t => {
+  const { client, runtime, directory, project, t3, waiting } = await waitingOnT3(t)
+  const stopped = client.stop()
+  t3.answer()
+  const answer = await waiting.answer
+  await stopped
+  assert.ok([200, 504].includes(answer.status), JSON.stringify(answer))
+  assert.deepEqual([runtime.child.exitCode, runtime.child.signalCode], [0, null])
+  const reopened = await startClient({ directory, port: 0, gitDirectory: directory })
+  try {
+    const view = await (await reopened.runtime(reopened.project(project.id))).request('/pardner/control')
+    assert.equal(view.credential.status, answer.status === 200 ? 'valid' : 'missing')
+  } finally { await reopened.stop() }
+})
+
+test('a project runtime whose client disappears ends without waiting for T3', { timeout: 60000 }, async t => {
+  const { runtime, waiting } = await waitingOnT3(t)
+  const exited = new Promise(resolve => runtime.child.once('exit', resolve))
+  const began = performance.now()
+  runtime.child.disconnect()
+  assert.equal(await exited, 0)
+  assert.ok(performance.now() - began < 8000)
+  assert.equal((await waiting.answer).code, 'LOCAL_SERVICE_UNAVAILABLE')
+})
+
+test('more Control requests than may wait for T3 at once wait in line, and all are carried out', { timeout: 60000 }, async t => {
+  const { call, control, save, taskId, pair, t3, waiting } = await waitingOnT3(t)
+  const more = Array.from({ length: 19 }, () => pair())
+  await eventually(() => t3.held.length === 8)
+  await call(`${control}/projects`, { id: 'local', name: 'Local' })
+  await save('comment.add', { taskId, text: 'beside twenty' })
+  assert.equal(waiting.answered, false)
+  assert.equal(t3.held.length, 8, 'the others have not reached T3')
+  t3.answer()
+  // Of pairings side by side the one asked for last stays, so an earlier one may be told that it was replaced.
+  for (const answer of await Promise.all([waiting.answer, ...more])) assert.ok(answer.status === 200 || answer.code === 'CREDENTIAL_CHANGED', JSON.stringify(answer))
+  assert.equal((await call(control)).credential.status, 'valid')
+})
+
+test('a Control request that gets no place beside a silent T3 is refused, and never reaches T3', { timeout: 60000 }, async t => {
+  const { pair, t3, waiting } = await waitingOnT3(t)
+  const more = Array.from({ length: 7 }, () => pair())
+  await eventually(() => t3.held.length === 8)
+  const began = performance.now()
+  const refused = await pair()
+  assert.deepEqual([refused.status, refused.code], [429, 'CONTROL_BUSY'])
+  assert.ok(performance.now() - began < 10000, 'the page listens for ten seconds')
+  assert.equal(t3.held.length, 8)
+  t3.answer()
+  await Promise.all([waiting.answer, ...more])
+  assert.equal((await pair()).status, 200)
+})
+
+test('stopping the client refuses Control requests that still wait in line', { timeout: 60000 }, async t => {
+  const { client, pair, t3, waiting } = await waitingOnT3(t)
+  const more = Array.from({ length: 9 }, () => pair())
+  await eventually(() => t3.held.length === 8)
+  await delay(300)
+  const began = performance.now()
+  await client.stop()
+  assert.ok(performance.now() - began < 8000)
+  const answers = await Promise.all([waiting.answer, ...more])
+  assert.equal(answers.filter(answer => answer.status === 504 && answer.code === 'T3_UNKNOWN').length, 8)
+  assert.equal(answers.filter(answer => answer.status === 503 && answer.code === 'SERVICE_STOPPING').length, 2)
+  assert.equal(t3.held.length, 8, 'the refused requests never reached T3')
 })

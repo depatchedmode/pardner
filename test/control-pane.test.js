@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { request as httpRequest } from 'node:http'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import AutomergeSyncServer from '../automerge-sync-server.js'
 import { ACTORS } from '../support/workspace-test.js'
 import { FakeCursorCloud } from '../support/fake-cursor-cloud.js'
@@ -401,6 +402,145 @@ it('defers startup recovery, rather than skipping it, while T3 is unreachable at
   await poll()
   assert.deepEqual([(await execution('during-outage')).state, (await execution('during-outage')).runId], ['running', runId])
   assert.equal(t3.sends.length, 1)
+}))
+
+it('keeps the pairing asked for last when an earlier one is answered after it', () => withControl(async ({ t3, api, restart }) => {
+  const slow = await new FakeT3().start()
+  try {
+    slow.hold()
+    const earlier = api('/pardner/control/credential', { origin: slow.origin, pairingCode: slow.issueCode() })
+    while (!slow.held.length) await delay(5)
+    assert.equal((await api('/pardner/control/credential', { origin: t3.origin, pairingCode: t3.issueCode() })).httpStatus, 200)
+    slow.answer()
+    const refused = await earlier
+    assert.deepEqual([refused.httpStatus, refused.code], [409, 'CREDENTIAL_CHANGED'])
+    assert.equal((await api('/pardner/control')).credential.origin, t3.origin)
+    await restart()
+    assert.equal((await api('/pardner/control')).credential.origin, t3.origin, 'the saved credential is the one in use')
+  } finally { await slow.stop() }
+}))
+
+it('keeps mapping, cancelling and reconciling exact when two of each wait for T3 at once', () => withControl(async ({ t3, api, ok, poll, setup, dispatch, execution }) => {
+  /** Sends every request while T3 is silent, then lets T3 answer them all. */
+  const together = async (...requests) => {
+    t3.hold()
+    const answers = requests.map(([path, body]) => api(`/pardner/control${path}`, body))
+    while (t3.held.length < requests.length) await delay(5)
+    t3.answer()
+    return Promise.all(answers)
+  }
+  const taskId = await setup()
+  t3.thread('thread-second')
+  const mapping = { projectId: 'pardner', threadId: 'thread-second', actorId: 'reviewer', allowedTaskIds: [taskId], allowedFromActorIds: ['alice'] }
+  const mapped = await together(['/sessions', mapping], ['/sessions', mapping])
+  assert.deepEqual(mapped.map(answer => answer.httpStatus).sort(), [200, 409])
+  assert.equal(mapped.find(answer => answer.httpStatus === 409).code, 'AMBIGUOUS_ROUTE')
+  assert.equal((await api('/pardner/control')).sessions.length, 2)
+
+  t3.loseNextSendReply = true
+  await dispatch(taskId, 'run')
+  const send = t3.tool.bind(t3)
+  // The poll reconciles a lost reply at once, so hide the message until both requests look for it.
+  t3.tool = (client, name, input) => name === 't3_thread_read' && input.view === 'messages' ? { ...send(client, name, input), items: [] } : send(client, name, input)
+  await poll()
+  assert.equal((await execution('run')).state, 'unknown')
+  t3.tool = send
+  const reconciled = await together(['/executions/reconcile', { id: 'run' }], ['/executions/reconcile', { id: 'run' }])
+  assert.deepEqual(reconciled.map(answer => answer.httpStatus), [200, 200])
+  assert.deepEqual(reconciled.map(answer => answer.result.established).sort(), [false, true])
+  assert.equal((await execution('run')).state, 'running')
+
+  const cancelled = await together(['/executions/cancel', { id: 'run' }], ['/executions/cancel', { id: 'run' }])
+  assert.deepEqual(cancelled.map(answer => answer.httpStatus), [200, 200])
+  const ended = await execution('run')
+  assert.deepEqual([ended.state, ended.outcome], ['terminal', 'interrupted'])
+  assert.deepEqual(ended.transitions.map(step => step.to_state), ['queued', 'submitting', 'unknown', 'running', 'cancel_requested', 'terminal'])
+  assert.equal(t3.sends.length, 1, 'nothing was submitted twice')
+  await ok('/pardner/control/poll', {})
+}))
+
+it('stops without waiting for a T3 that hangs, and recovers the submission it cut off', () => withControl(async ({ t3, api, poll, restart, setup, dispatch, execution, server }) => {
+  const taskId = await setup()
+  await dispatch(taskId, 'cut')
+  // T3 accepts the submission and never says so.
+  t3.holdNextSendReply = true
+  const pass = api('/pardner/control/poll', {})
+  while (!t3.held.length) await delay(5)
+  const began = performance.now()
+  const stopped = server().stop()
+  server().control.end()
+  await stopped
+  assert.ok(performance.now() - began < 8000)
+  assert.equal((await pass).httpStatus, 200)
+  t3.answer()
+  await restart()
+  await poll()
+  assert.equal((await execution('cut')).state, 'running')
+  assert.equal(t3.sends.length, 1, 'the cut-off submission was found, not repeated')
+}))
+
+it('looks again, ever less often, for a submission that T3 records only after the first look', () => withControl(async ({ t3, poll, restart, setup, dispatch, execution, session, time }) => {
+  const taskId = await setup()
+  let looks = 0, recorded = false
+  const tool = t3.tool.bind(t3)
+  t3.tool = (client, name, input) => {
+    const reply = tool(client, name, input)
+    if (name !== 't3_thread_read' || input.view !== 'messages') return reply
+    looks++
+    return recorded ? reply : { ...reply, items: [] }
+  }
+  t3.loseNextSendReply = true
+  await dispatch(taskId, 'late')
+  await poll()
+  await restart()
+  await poll()
+  assert.equal((await execution('late')).state, 'unknown')
+  const first = looks
+  // Polls are a minute apart here, and each look waits twice as long as the one before.
+  const later = async minutes => { time.offset = minutes * 60_000; await poll(); return looks - first }
+  assert.deepEqual([await later(0), await later(1), await later(2), await later(3)], [0, 1, 1, 2])
+  assert.match((await session()).blocker, /Unknown outcome/)
+  recorded = true
+  await later(7)
+  const found = await execution('late')
+  assert.deepEqual([found.state, found.runId], ['running', `run:thread:${THREAD}:ordinal:1`])
+  assert.equal(t3.sends.length, 1, 'it was found, not repeated')
+}))
+
+it('submits nothing once a stop has begun, so the work is still queued for the next start', () => withControl(async ({ t3, poll, restart, setup, dispatch, execution, server }) => {
+  const taskId = await setup()
+  await poll()
+  t3.hold()
+  const next = async () => { while (!t3.held.length) await delay(5); return t3.held.shift() }
+  await dispatch(taskId, 'late')
+  // The pass reads T3's version and the thread, and then reads the thread once more before it submits.
+  for (let read = 0; read < 2; read++) (await next())()
+  const answer = await next()
+  const stopped = server().stop()
+  server().control.end()
+  answer()
+  await stopped
+  t3.answer()
+  await restart()
+  await poll()
+  assert.deepEqual((await execution('late')).transitions.map(step => step.to_state), ['queued', 'submitting', 'running'])
+  assert.equal(t3.sends.length, 1)
+}))
+
+it('ends a pairing its caller gave up on when the service closes, and never saves it afterwards', () => withControl(async ({ directory, t3, server }) => {
+  const { control } = server()
+  const ends = pairing => assert.rejects(Promise.race([pairing, delay(5000, null, { ref: false }).then(() => { throw new Error('still waiting') })]), { name: 'T3Unknown' })
+  t3.hold()
+  const waiting = ends(control.pair({ origin: t3.origin, pairingCode: t3.issueCode() }))
+  while (!t3.held.length) await delay(5)
+  let approve
+  control.pairClient = () => new Promise(resolve => { approve = () => resolve({ token: 'late', expiresIn: 60 }) })
+  const approvedLate = ends(control.pair({ origin: t3.origin, pairingCode: 'x' }))
+  await server().stop()
+  await waiting
+  approve()
+  await approvedLate
+  await assert.rejects(stat(join(directory, 't3-credential.json')), { code: 'ENOENT' })
 }))
 
 it('Cloud API reserves a separate provider context, authorizes intent, and never enables dispatch implicitly', async () => withControl(async f => {
