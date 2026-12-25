@@ -392,3 +392,264 @@ it('a client whose hub sleeps says so: its status, and the command that lists wa
   while (!await connected()) assert.ok(performance.now() - woken < 20000, 'the client never reconnected')
   assert.equal((await command('mentions', 'pending')).code, 0)
 })
+
+/** Alice hosts a project behind a gate and Bob's client has joined it. */
+async function hostedPair(t, name) {
+  const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
+  t.after(() => gate.close())
+  const alice = await person(t, 'Alice', { publicUrl: gate.httpUrl })
+  gate.retarget({ httpUrl: alice.client.url })
+  const bob = await person(t, 'Bob')
+  const { project } = await alice.call('/projects', { name, operationId: 'create' })
+  const { invitation } = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+  await joinApproved({ join: body => bob.call('/join', body), approver: alice.call, invitation, operationId: 'join' })
+  const until = async (condition, message, ms = 20000) => {
+    const started = performance.now()
+    for (;;) {
+      const value = await condition()
+      if (value) return value
+      assert.ok(performance.now() - started < ms, message)
+      await delay(50)
+    }
+  }
+  // The same client as an open page reaches it: signed in with a browser session, not with the local command's token.
+  const cookie = `${bob.client.auth.cookieName}=${bob.client.auth.exchange(bob.client.auth.browserGrant(bob.client.url), bob.client.url)}`
+  const page = async (path, body) => {
+    const response = await fetch(`${bob.client.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: bob.client.url, Cookie: cookie }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    const result = await response.json()
+    if (!response.ok) throw Object.assign(new Error(JSON.stringify(result)), { code: result.code })
+    return result
+  }
+  // Every request takes this long to reach the hub.
+  const lag = ms => { const forward = gate.forward.bind(gate); t.mock.method(gate, 'forward', (...given) => { void delay(ms).then(() => forward(...given)) }) }
+  const held = path => gate.events.filter(event => event.type === 'request-held' && event.path.endsWith(path)).length
+  return { gate, alice, bob, page, project, base: `/projects/${project.id}`, until, held, lag,
+    wake: () => { gate.partition(); gate.partition(false) },
+    write: title => bob.call(`/projects/${project.id}/api/automerge/operations`, { type: 'task.create', operationId: randomUUID(), payload: { title } }) }
+}
+
+// Far above what the local answer takes on a busy machine, and far below any limit on a request to the hub.
+const LOCAL_ANSWER_MS = 1500
+
+it('a member opens its saved board while the hub is silent and no session with it is open', { timeout: 120000 }, async t => {
+  const { gate, bob, page, project, base, until, held, wake, write } = await hostedPair(t, 'Opened alone')
+  const saved = await page(base)
+  bob.client.hubSession(bob.client.project(project.id)).reset()
+  gate.silence()
+
+  const opened = await timed(() => page(base))
+  assert.ifError(opened.error)
+  assert.ok(opened.ms < LOCAL_ANSWER_MS, `Opening the board waited ${Math.round(opened.ms)} ms for a silent hub`)
+  assert.deepEqual(opened.value.actors, saved.actors, 'the saved people list stands in')
+  assert.equal(opened.value.membership.people.length, 2)
+  assert.notEqual(opened.value.presence?.available, true, 'nobody can be shown as here')
+
+  // More opens and polls wait on the handshake that is already running, and the limit of each covers it.
+  const polls = await Promise.all([base, base, `${base}/presence`, `${base}/presence`, `${base}/people`].map(path => timed(() => page(path))))
+  for (const { error, ms } of polls) {
+    assert.ifError(error)
+    assert.ok(ms < 7000, `A poll waited ${Math.round(ms)} ms`)
+  }
+  assert.equal(polls[2].value.available, false)
+  assert.equal(polls[4].value.hubReachable, false)
+  // Seven requests, and the member's own sync, sent the hub one handshake each.
+  assert.ok(held('/session') <= 2, `${held('/session')} handshakes piled up on the silent hub`)
+
+  // Once the hub is known to be silent, a poll no longer holds one of the browser's few connections for seconds.
+  for (const path of [base, `${base}/presence`, `${base}/people`]) {
+    const { error, ms } = await timed(() => page(path))
+    assert.ifError(error)
+    assert.ok(ms < LOCAL_ANSWER_MS, `${path} waited ${Math.round(ms)} ms for a hub known to be silent`)
+  }
+  assert.equal((await page(base)).presence.available, false)
+  const requests = await timed(() => page(`${base}/join-requests`))
+  assert.equal(requests.error?.code, 'HUB_UNAVAILABLE')
+  assert.ok(requests.ms < LOCAL_ANSWER_MS)
+  const offline = await write('While the hub slept')
+  assert.ok(offline.savedLocally && offline.syncPending)
+
+  wake()
+  await until(async () => (await page(base)).presence?.available, 'presence never came back')
+  assert.equal((await page(`${base}/people`)).hubReachable, true)
+  await until(async () => !(await page(`${base}/api/automerge/status`)).syncPending, 'the offline write never reached the hub')
+})
+
+it('a board that is open when its hub goes silent keeps answering and saving, and catches up afterwards', { timeout: 120000 }, async t => {
+  const { gate, alice, page, project, base, until, held, wake, write } = await hostedPair(t, 'Left open')
+  assert.equal((await page(`${base}/presence`)).available, true)
+  gate.silence()
+  // Three tabs reload at once. The hub is asked once for all of them.
+  await Promise.all([base, base, base].map(path => page(path)))
+  assert.deepEqual([held('/people'), held('/presence')], [1, 1], 'the same question piled up on the silent hub')
+  // The polls of an open page, at their own pace, for longer than any one request to the hub may last.
+  const waits = []
+  for (let round = 0; round < 4; round++) {
+    const polls = await Promise.all([base, `${base}/presence`].map(path => timed(() => page(path))))
+    const save = await timed(() => write(`Saved in round ${round}`))
+    for (const { error } of [...polls, save]) assert.ifError(error)
+    assert.ok(polls[0].ms < LOCAL_ANSWER_MS && save.ms < LOCAL_ANSWER_MS, `Reload ${Math.round(polls[0].ms)} ms, save ${Math.round(save.ms)} ms`)
+    waits.push(polls[1].ms)
+    await delay(3000)
+  }
+  assert.ok(waits.slice(1).every(ms => ms < LOCAL_ANSWER_MS), `Presence polls kept waiting: ${waits.map(Math.round)}`)
+  // Someone joins at the hub meanwhile. A member learns of it from the hub's people list once the hub is back.
+  await alice.call(`${base}/agent-grant`, { harnessId: 'cursor', name: 'Late agent' })
+  wake()
+  const seen = await until(async () => { const view = await page(base); return view.presence?.available && view.actors.some(actor => actor.harnessId === 'cursor') && view },
+    'the page never caught up')
+  assert.equal(seen.project.id, project.id)
+})
+
+it('a people list that arrives after the board opened is still saved', { timeout: 60000 }, async t => {
+  const { gate, alice, bob, page, project, base, until } = await hostedPair(t, 'Slow answer')
+  await alice.call(`${base}/agent-grant`, { harnessId: 'cursor', name: 'Late agent' })
+  gate.slowResponses('/people', { chunks: 4, gapMs: 1000 })
+  const opened = await timed(() => page(base))
+  assert.ifError(opened.error)
+  assert.ok(opened.ms < LOCAL_ANSWER_MS, `Opening waited ${Math.round(opened.ms)} ms for the whole answer`)
+  assert.equal(opened.value.actors.some(actor => actor.harnessId === 'cursor'), false)
+  // Nothing asks again: the read behind the first answer has to save what it gets.
+  await until(() => Object.values(bob.client.project(project.id).people).some(actor => actor.harnessId === 'cursor'), 'the late answer was dropped', 10000)
+})
+
+it('a member removed while its hub was silent learns so once the hub is back', { timeout: 60000 }, async t => {
+  const { gate, alice, bob, page, project, base, until, wake } = await hostedPair(t, 'Removed asleep')
+  // Only the client's own requests may bring the news here, not the sync socket.
+  gate.http.removeAllListeners('upgrade')
+  gate.http.on('upgrade', (_req, socket) => socket.destroy())
+  gate.silence()
+  bob.client.hubSession(bob.client.project(project.id)).reset()
+  await alice.call(`${base}/revoke`, { kind: 'machine', id: bob.client.registry.machineKey.machineId, operationId: 'remove-bob' })
+  assert.equal((await page(base)).project.id, project.id, 'until it can hear of the removal, this computer opens its copy')
+  wake()
+  gate.slowResponses('/session/confirm', { chunks: 4, gapMs: 300 })
+  await until(async () => {
+    const { error } = await timed(() => page(base))
+    if (error) assert.equal(error.code, 'REVOKED')
+    return error
+  }, 'the removed machine kept its board')
+  const { removedProjects, projects } = await bob.call('/session')
+  assert.deepEqual(projects, [])
+  assert.match(removedProjects[0].message, /Alice/)
+})
+
+it('a refusal that arrives after every caller stopped waiting still marks the project removed', { timeout: 60000 }, async t => {
+  const { gate, alice, bob, page, project, base, until } = await hostedPair(t, 'Late refusal')
+  gate.http.removeAllListeners('upgrade')
+  gate.http.on('upgrade', (_req, socket) => socket.destroy())
+  gate.partition(); gate.partition(false)
+  // The refusal answers the handshake, and nothing of it comes before the 3 s limit of the views that asked.
+  const forward = gate.forward.bind(gate)
+  t.mock.method(gate, 'forward', (req, ...rest) => { void delay(req.url.endsWith('/session/confirm') ? 4500 : 0).then(() => forward(req, ...rest)) })
+  bob.client.hubSession(bob.client.project(project.id)).reset()
+  await alice.call(`${base}/revoke`, { kind: 'machine', id: bob.client.registry.machineKey.machineId, operationId: 'remove-bob' })
+  assert.equal((await page(`${base}/presence`)).available, false)
+  await until(() => bob.client.project(project.id).state === 'revoked', 'the late refusal was dropped', 15000)
+})
+
+it('the limit a caller gives covers opening the session, and leaves the handshake to more patient callers', { timeout: 20000 }, async t => {
+  const { gate, bob, project, wake } = await hostedPair(t, 'Shared handshake')
+  const session = bob.client.hubSession(bob.client.project(project.id))
+  session.reset()
+  gate.silence()
+  const patient = timed(() => session.request('/people'))
+  const { error, ms } = await timed(() => session.request('/people', { stallMs: 400 }))
+  assert.equal(error?.code, 'HUB_UNAVAILABLE')
+  assert.ok(ms >= 390 && ms < 2500, `The caller waited ${Math.round(ms)} ms`)
+  assert.ok(session.opening, 'the handshake was given up for everyone')
+  wake()
+  assert.equal((await patient).error?.code, 'HUB_UNAVAILABLE', 'the cut ends the old handshake')
+  // A handshake that keeps moving outlasts the limit.
+  gate.slowResponses('/session/confirm', { chunks: 6, gapMs: 300 })
+  const slow = await timed(() => session.request('/people', { stallMs: 900 }))
+  assert.ifError(slow.error)
+  assert.ok(slow.ms > 1400, `The slow handshake took only ${Math.round(slow.ms)} ms`)
+})
+
+it('client show prints presence as unavailable, not as unknown, while the hub is silent', { timeout: 60000 }, async t => {
+  const { gate, bob, project } = await hostedPair(t, 'Shown asleep')
+  gate.silence()
+  bob.client.hubSession(bob.client.project(project.id)).reset()
+  const { value, error, ms } = await timed(() => cli(bob.client.registry.directory, ['client', 'show', '--project', project.id], { timeout: 25000 }))
+  assert.ifError(error)
+  const { result } = value
+  assert.equal(result.presence.available, false)
+  assert.equal(result.project.id, project.id)
+  assert.equal(result.actors.length, Object.keys(bob.client.project(project.id).people).length)
+  assert.ok(ms < 9000, `client show took ${Math.round(ms)} ms`)
+})
+
+it('stopping does not wait for a hub read that nobody waits for', { timeout: 60000 }, async t => {
+  const { gate, bob, page, project, base } = await hostedPair(t, 'Stopped asleep')
+  gate.silence()
+  bob.client.hubSession(bob.client.project(project.id)).reset()
+  await page(base)
+  const reads = [...bob.client.hubReads.get(bob.client.project(project.id).key).values()].map(read => read.answer)
+  assert.equal(reads.length, 2)
+  const started = performance.now()
+  await bob.client.stop()
+  await Promise.allSettled(reads)
+  assert.ok(performance.now() - started < 2500, 'an unanswered read outlived the client')
+})
+
+it('a command waits for a hub that is slow, or that has just come back, while a page does not', { timeout: 120000 }, async t => {
+  const { gate, bob, page, base, wake, lag } = await hostedPair(t, 'Asked once')
+  const lists = async () => {
+    for (const path of ['/invites', '/join-requests']) {
+      const { value, error } = await timed(() => bob.call(`${base}${path}`))
+      assert.ifError(error)
+      assert.ok(value.invites ?? value.requests, `${path} was not listed`)
+    }
+  }
+  await bob.call(`${base}/presence`)
+  // Slower than a page waits, and well within the limit of any other request to a hub.
+  lag(3500)
+  assert.equal((await timed(() => page(`${base}/join-requests`))).error?.code, 'HUB_UNAVAILABLE')
+  await lists()
+  t.mock.restoreAll()
+
+  gate.silence()
+  assert.equal((await bob.call(base)).presence.available, false)
+  wake()
+  // Several round trips open a session, so none of these answers comes within a page's moment. Each command is the first to ask.
+  lag(300)
+  for (const ask of [lists, async () => assert.equal((await bob.call(base)).presence.available, true),
+    async () => assert.equal((await bob.call(`${base}/people`)).hubReachable, true)]) {
+    const project = bob.client.project(base.split('/').at(-1))
+    bob.client.hubSession(project).reset()
+    bob.client.hubSilentAt.set(project.key, performance.now())
+    await ask()
+  }
+})
+
+it("a page's presence reports stop waiting for a silent hub when its views do, and are not sent to one known to be silent", { timeout: 60000 }, async t => {
+  const { gate, page, project, bob, base, until, wake } = await hostedPair(t, 'Reloaded asleep')
+  const { sessionId } = await page(`${base}/sessions`, { kind: 'browser' })
+  const requests = [[`${base}/sessions`, { kind: 'browser' }], [`${base}/sessions/${sessionId}/report`, { seq: 1, active: true, focusTaskIds: [] }],
+    [`${base}/sessions/${sessionId}/end`, {}]]
+  gate.silence()
+  const view = page(`${base}/presence`)
+  await delay(2000)
+  // Without the view's finding each of these would hold one of the browser's six connections for 3 s of its own.
+  for (const { error, ms } of await Promise.all(requests.map(request => timed(() => page(...request))))) {
+    assert.equal(error?.code, 'HUB_UNAVAILABLE')
+    assert.ok(ms < 2500, `A presence report held its connection for ${Math.round(ms)} ms`)
+  }
+  assert.equal((await view).available, false)
+  const sent = t.mock.method(bob.client, 'remote')
+  for (const request of requests) {
+    const { error, ms } = await timed(() => page(...request))
+    assert.equal(error?.code, 'HUB_UNAVAILABLE')
+    assert.ok(ms < LOCAL_ANSWER_MS, `A presence report waited ${Math.round(ms)} ms for a hub known to be silent`)
+  }
+  assert.equal(sent.mock.callCount(), 0)
+  wake()
+  await until(async () => (await page(`${base}/presence`)).available, 'presence never came back')
+  assert.ok((await page(`${base}/sessions`, { kind: 'browser' })).sessionId)
+
+  // One request the hub never answers does not make a hub that answers others silent.
+  gate.holdResponses('/machines')
+  assert.equal((await page(`${base}/people`)).hubReachable, false)
+  assert.equal(bob.client.hubSilent(bob.client.project(project.id)), false)
+})
