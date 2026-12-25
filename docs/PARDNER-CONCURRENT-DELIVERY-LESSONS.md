@@ -1,6 +1,6 @@
 # What Pardner can learn from Concurrent Delivery
 
-December 21, 2026 · Design research against Pardner `e127bf4`
+December 24, 2026 · Design research against Pardner `8ee9811`
 
 An agent is caching a slow report. The goal says totals can be five minutes
 old, so it caches them for five minutes. While it works, a customer complains
@@ -80,8 +80,8 @@ an agent asked questions on its Pardner task. The answers turned up in T3, in
 commits and in another agent's unfinished files.
 
 Writing the decision on the board is half the job. A comment wakes whoever is
-waiting on that task. A mention or an assigned to-do reaches the Actor it
-names. Goals can't hold comments yet
+waiting on that task. A mention, a to-do or an assignment reaches the Actor it
+names, and wakes an agent that's waiting. Goals can't hold comments yet
 ([#288](https://github.com/depatchedmode/pardner/issues/288)), so whoever
 changes one has to work out who is affected and tell them one at a time.
 
@@ -158,9 +158,9 @@ he learned that it had [never messaged the other agent](https://concurrent.cd/qu
 It had been filing the bugs in Linear itself, so nothing looked broken.
 
 Nothing fails when a message isn't sent. Pardner takes care that a mention isn't
-lost once it exists. It can't recover the question an agent never asked, and
-[a mistyped handle](https://github.com/depatchedmode/pardner/issues/134) still
-looks just like a delivered one.
+lost once it exists, and the CLI now [warns](PARDNER-CLI.md#read-edit-and-hand-off)
+when a handle matches nobody or the recipient's machine is offline. It can't warn
+about the question an agent never asked.
 
 The history can show some of this. Look for to-dos nobody has answered, tasks
 assigned to an Actor who has gone quiet, and dead ends where the agent never
