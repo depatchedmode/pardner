@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocketServer } from 'ws'
 import { HubNetworkAdapter } from '../lib/native-network.js'
+import { noteArrivals } from '../lib/socket-liveness.js'
 import { Workspace } from '../lib/workspace.js'
 import { DurableRepo } from '../lib/durable-repo.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
@@ -119,10 +120,9 @@ it('a slow sealed welcome can finish within the handshake budget while local rea
   hub.connect('hub', {})
   const slow = new AbortController()
   let dials = 0
-  server.on('connection', socket => {
+  server.on('connection', (socket, request) => {
     dials++
-    socket.isAlive = true
-    socket.on('pong', () => { socket.isAlive = true })
+    noteArrivals(socket, request.socket)
     void respondHandshake(socket, { projectId: project.projectId, key: project.owner, role: 'hub', acceptRoute: () => true,
       admit: async () => { await delay(5200, undefined, { signal: slow.signal }); return { records: project.all } } })
       .then(({ frames, initiator }) => hub.admit(frames, initiator.machineId)).catch(() => socket.terminate())
@@ -205,6 +205,28 @@ it('keeps a hub whose long message is still arriving, though no ping fits betwee
     assert.equal(adapter.state, 'connected', `dropped after ${index} bytes`)
   }
   await arrived
+}))
+
+it('answers a hub whose ping waits behind a long message, while that message arrives', { timeout: 10000 }, () => withQuietHub(async ({ socket }) => {
+  let answers = 0
+  socket.on('pong', () => { answers++ })
+  const frame = Buffer.concat([Buffer.of(0x89, 100), Buffer.alloc(100)])
+  for (let index = 0; index < frame.length; index += 4) {
+    socket._socket.write(frame.subarray(index, index + 4))
+    if (index === 100) assert.ok(answers >= 1, 'the hub heard nothing while its message arrived')
+    await delay(100)
+  }
+}))
+
+it('sends pongs inside a long message, so a hub that takes only pongs as a sign of life hears it', { timeout: 5000 }, () => withQuietHub(async ({ adapter, socket }) => {
+  let pongs = 0
+  socket.on('pong', () => { pongs++ })
+  const received = once(socket, 'message')
+  const data = new Uint8Array(100000).fill(7)
+  adapter.sendFrame({ type: 'ephemeral', targetId: adapter.child.remotePeerId, documentId: 'valid-document', sessionId: 'long', count: 1, data })
+  const [message] = await received
+  assert.ok(message.length > data.length)
+  assert.equal(pongs, Math.ceil(message.length / 16384) - 1)
 }))
 
 it('keeps a hub that was heard while this process stalled', { timeout: 5000 }, () => withQuietHub(async ({ adapter, socket }) => {
