@@ -870,9 +870,12 @@ class AutomergeSyncServer {
 
     this.app.get(AUTOMERGE_PATHS.doc, async (req, res) => {
       try {
-        const doc = this.store.getDoc({ paged: req.query.view === 'board' })
+        const { collections } = req.query
+        const doc = collections === undefined ? this.store.getDoc({ paged: req.query.view === 'board' })
+          : this.store.getCollections(String(collections).split(','))
         res.json({ success: true, doc })
       } catch (error) {
+        if (error.code === 'INVALID_ARGUMENT') return res.status(400).json({ code: error.code, error: error.message })
         res.status(500).json({ error: error.message })
       }
     })

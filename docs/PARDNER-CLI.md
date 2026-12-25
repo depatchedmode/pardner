@@ -374,7 +374,8 @@ changes between pages, the next page fails with `BOARD_CHANGED`, whose
 issue links came from the operation index, and `fallback` when they were read
 from every operation because the index was missing, out of date or could not
 be used; the result is complete either way. It is `none` when the page needed
-no issue links. `tasks` without `--assignee` still reads the full board.
+no issue links. `tasks` without `--assignee`, `goals`, `veins`, `branches` and
+`actors list` read every record of their kind, without comments or history.
 
 `comment-delete COMMENT --revisions '["REVISION"]'` removes a comment from the
 conversation. Only its author can delete it, and an assigned to-do cannot be
