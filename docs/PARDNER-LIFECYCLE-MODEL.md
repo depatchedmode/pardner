@@ -1363,3 +1363,11 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
 and `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
+
+## Context reads mapping review (2026-12-25)
+
+`lib/workspace.js` and `lib/workspace-runtime.js` changed only in task, vein and
+goal context reads, which now find a record's operations in the operation index
+when it covers the saved board. The reads stay synchronous, write nothing and
+acknowledge nothing, and no model action maps them. No guard, effect, atomicity
+note, anchor, invariant, witness or mutation text changed.

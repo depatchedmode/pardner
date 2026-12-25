@@ -188,7 +188,7 @@ it('keeps a cursor on its original cut while a member adds and changes the Activ
     }
     same(joined, expected, 'all original entries appear once, with their original flags and signers')
     const { revisionActivity, ...indexed } = server.store.taskContext(taskId, 'alice', true)
-    const { history, ...legacy } = server.store.taskContext(taskId, 'alice', false)
+    const { history, ...legacy } = server.store.workspace.taskContext(taskId, 'alice')
     same(indexed, legacy)
     assert.equal(history.length, fresh.total)
     assert.ok(revisionActivity.some(entry => entry.key === created.operationId))
@@ -350,7 +350,7 @@ it('keeps acknowledged links and evidence visible before a later save finishes',
     const later = execute(runtime, 'Later save')
     try {
       await entered.promise
-      const { issues, evidence, integrityConflicts } = runtime.taskContext(taskId, 'alice', false)
+      const { issues, evidence, integrityConflicts } = runtime.workspace.taskContext(taskId, 'alice')
       const paged = runtime.taskContext(taskId, 'alice', true)
       assert.equal(issues.length, 1)
       assert.equal(evidence.length, 1)
@@ -619,12 +619,71 @@ it('reads the Activity of the operations that wrote a vein’s and a goal’s fi
     }
     await ready(runtime)
     for (const [kind, id] of [['vein', veinId], ['goal', goalId]]) {
-      const legacy = runtime.recordContext(kind, id, false)
+      const legacy = runtime.workspace[`${kind}Context`](id)
       const { revisionActivity, ...paged } = runtime.recordContext(kind, id, true)
       same(paged, legacy, `${kind}: the board view adds only revisionActivity`)
       assert.equal(legacy.revisionActivity, undefined)
       assert.deepEqual(legacy.revisions.outcome, [outcomes[kind]])
       assert.ok(revisionActivity.some(entry => entry.key === outcomes[kind] && entry.shows.actorId === 'alice'), `${kind}: the outcome's writer is listed`)
     }
+  })
+})
+
+it('answers an agent’s task, vein and goal reads from the operation index as reading every operation does', { timeout: 45_000 }, async () => {
+  await withHub(async ({ server, bare }) => {
+    const runtime = server.store
+    let count = 0
+    const write = async (type, payload, actorId = 'alice') => (await runtime.execute({ operationId: `write-${count++}`, type, actorId, payload })).result
+    const { veinId, goalId } = await write('vein.create', { title: 'Vein', goal: { title: 'Goal' } })
+    const { taskId } = await write('task.create', { title: 'Task', veinIds: [veinId] })
+    const { taskId: other } = await write('task.create', { title: 'Other' })
+    await write('comment.add', { taskId, text: 'Hello @builder' })
+    await write('task.link-commit', { taskId, commit: { hash: 'abc1234', message: 'Evidence' } })
+    await write('task.link-issue', { taskId, repository: 'example/work', number: 7 })
+
+    const reads = () => ({ task: runtime.taskContext(taskId, 'builder'), other: runtime.taskContext(other), vein: runtime.recordContext('vein', veinId), goal: runtime.recordContext('goal', goalId) })
+    const everyOperation = () => ({ task: runtime.workspace.taskContext(taskId, 'builder'), other: runtime.workspace.taskContext(other), vein: runtime.workspace.veinContext(veinId), goal: runtime.workspace.goalContext(goalId) })
+    const compare = message => same(reads(), everyOperation(), message)
+    compare('at the first read')
+    assert.deepEqual(reads().task.history.map(event => event.type), ['task.create', 'comment.add', 'task.link-commit', 'task.link-issue'])
+
+    // Another task's operations are not read again for this one.
+    const { historyKeys } = ActivityIndex.prototype
+    const looked = []
+    runtime.activityIndex.historyKeys = function (id) { const keys = historyKeys.call(this, id); looked.push(keys.length); return keys }
+    reads()
+    assert.deepEqual(looked, [4, 1, 2, 1])
+
+    // A write that is not saved yet is shown, though the index covers only saved boards.
+    const save = runtime.repo.saveDocument
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    runtime.repo.saveDocument = async (id, doc) => { if (id === runtime.docHandle.documentId) { entered.resolve(); await release.promise } return save(id, doc) }
+    const pending = write('comment.add', { taskId, text: 'Not saved yet' })
+    try {
+      await entered.promise
+      assert.equal(reads().task.history.length, 5)
+      compare('while a write is being saved')
+    } finally { release.resolve(); runtime.repo.saveDocument = save }
+    await pending
+    compare('after it is saved')
+
+    // The same retry key stored as two requests, and an operation rewritten outside the write path.
+    const member = await bare(1)
+    const at = { replicaId: 'replica-bare', timestamp: new Date().toISOString() }
+    const retry = text => prepareOperation(member.board.doc(), { operationId: 'retried', actorId: 'alice', type: 'comment.add', payload: { taskId, text } }, at).change
+    const [first, second] = [retry('One request'), retry('Another request')]
+    member.board.change(first)
+    member.board.change(second)
+    await eventually(() => reads().task.integrityConflicts.length === 1, 'the retry conflict never arrived')
+    await runtime.repo.flush([runtime.docHandle.documentId])
+    compare('with a retry conflict')
+    const key = Object.keys(runtime.docHandle.doc().operations).find(key => runtime.docHandle.doc().operations[key].taskId?.toString() === other)
+    member.board.change(doc => { doc.operations[key].recordIds = [new ImmutableString(taskId)] })
+    await eventually(() => reads().other.history.length === 0, 'the rewritten operation never arrived')
+    await runtime.repo.flush([runtime.docHandle.documentId])
+    compare('with a rewritten operation')
+
+    runtime.activityIndex.historyKeys = () => { throw new Error('injected history lookup failure') }
+    compare('when the index fails')
   })
 })
