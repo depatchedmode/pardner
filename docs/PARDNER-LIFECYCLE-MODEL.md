@@ -1488,3 +1488,11 @@ the same synchronous read of the same heads, held in memory only. When a stored
 entry cannot be read or does not say what it wrote, the whole view is read. It writes and
 acknowledges nothing, and no model action maps it. No guard, effect, atomicity
 note, anchor, invariant, witness or mutation text changed.
+
+## Board change frames mapping review (2026-12-31)
+
+`automerge-sync-server.js` sends a page that asks with `changes=1` each board
+update as the records that differ from the update before it on that socket. When
+an update is sent, to whom, and the admission of the socket are unchanged. It
+writes and acknowledges nothing, and no model action maps it. No guard, effect,
+atomicity note, anchor, invariant, witness or mutation text changed.
