@@ -275,8 +275,8 @@ it('loads into each process only the packages it uses', () => {
     process.exit()`], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
   for (const entry of ['cli.js', 'client-cli.js']) {
     const modules = loaded(entry)
-    assert.match(modules, /lib\/workspace-schema\.js/)
-    assert.doesNotMatch(modules, /automerge_wasm\.cjs|node_modules\/(express|undici|ws)\//, entry)
+    assert.match(modules, /lib\/workspace-rules\.js/)
+    assert.doesNotMatch(modules, /node_modules\/(@automerge|express|undici|ws)\//, entry)
   }
   const runtime = loaded('client-runtime-child.js')
   assert.match(runtime, /automerge_wasm\.cjs/)
