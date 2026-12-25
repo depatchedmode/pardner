@@ -1363,3 +1363,22 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
 and `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
+
+## Split values mapping review
+
+Only `lib/durable-repo.js` changed among the mapped files. Before a document
+receives a large sync message, its values are split into smaller blocks of memory
+(`lib/split-values.js`), because Automerge 3.3 to 3.6 can otherwise use gigabytes
+for the message. The mapping does not cover `lib/split-values.js`.
+
+- The split is one synchronous step before Repo's own receive. It puts some keys
+  in one transaction and rolls that back, so the document has the same heads,
+  contents and saved bytes after it. No change is made, announced or saved.
+- The receive itself is Repo's and Automerge's, unchanged: the access check, the
+  heads that move, the save and the acknowledgement (`SyncUp`, `SyncDown`).
+- Saving, the persistence queue, compaction and shutdown are untouched
+  (`PersistRun`, `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`).
+
+Re-reviewed `SyncUp`, `SyncDown`, `PersistRun`, `BackgroundEnqueue`,
+`StoreCloseBegin` and `StoreCloseComplete`: no guard, effect, atomicity note,
+anchor, invariant, witness or mutation text changed.
