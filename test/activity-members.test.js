@@ -57,6 +57,8 @@ function assertBoard(runtime, taskId, message) {
   const { review, waiting, ...attribution } = full.attribution
   same(board.attribution, attribution, `${message}: signers, authorship and counts`)
   same(board.unreadable, full.unreadable, `${message}: what could not be read`)
+  // The paged board keeps every record that no later change wrote (Workspace.snapshot).
+  for (const map of ['actors', 'tasks', 'goals', 'veins', 'comments', 'mentions', 'readReceipts']) same(board[map], full[map], `${message}: ${map}`)
   const history = full.activity.filter(entry => entry.shows?.taskId === taskId || entry.shows?.recordIds?.includes(taskId))
   same(runtime.activityPage({ subject: taskId, limit: 1000 }).entries, history, `${message}: the task’s History`)
   const { revisions, revisionActivity } = runtime.taskContext(taskId, null, true), wrote = new Set(Object.values(revisions).flat())

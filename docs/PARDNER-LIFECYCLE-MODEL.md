@@ -1479,3 +1479,11 @@ board read above.
 The read changes no board, joins no operation queue, flushes nothing and
 acknowledges nothing. Re-reviewed the same actions as for the board part read: no
 guard, effect, atomicity note, anchor, invariant, witness or mutation text changed.
+
+## Board view reuse mapping review (2026-12-30)
+
+`lib/workspace.js` and `lib/workspace-runtime.js` build the paged board view from
+the previous one, and read again only the records that later changes wrote. It is
+the same synchronous read of the same heads, held in memory only. It writes and
+acknowledges nothing, and no model action maps it. No guard, effect, atomicity
+note, anchor, invariant, witness or mutation text changed.
