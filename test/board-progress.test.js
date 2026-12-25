@@ -35,6 +35,11 @@ it('does not take an older board for the write, and gives up when none comes', a
   assert.equal(await now(write), pending)
   expire()
   assert.equal(await write, false)
+  assert.equal(progress.behind(['c']), true, 'the open socket has stopped working')
+  progress.received(board('c'))
+  assert.equal(progress.behind(['c']), false, 'it was only slow')
+  progress.lost()
+  assert.equal(progress.behind(['d']), false, 'a closed one is already being replaced')
 })
 
 it('asks for a whole board when the socket is not open, closes, or the answer names no version', async () => {
