@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createServer } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
 import { T3Execution } from '../lib/t3-execution.js'
-import { T3Busy, T3McpClient, T3Rejected, T3Unknown } from '../lib/t3-mcp-client.js'
+import { T3Busy, T3McpClient, T3Rejected, T3Unknown, pairT3Client } from '../lib/t3-mcp-client.js'
 
 const threadId = 'thread-one'
 const route = { actorId: 'builder', threadId, allowedTaskIds: ['task'], allowedFromActorIds: ['alice'] }
@@ -888,6 +890,69 @@ it('sends the arguments the contract depends on', async () => {
   assert.equal((await clocked.read('t')).observedAt, 42)
   assert.deepEqual(calls.at(-1), { threadId: 't', limit: 1, runLimit: 50, maxCharsPerItem: 1 })
   assert.ok(!client.credentialId.includes('secret'))
+})
+
+it('opens one session for calls made side by side, and one more after T3 forgets it', async () => {
+  let opened = 0, live = null
+  const client = new T3McpClient({ origin: 'http://127.0.0.1:1', token: 't', fetch: async (_url, init) => {
+    const { method, params } = JSON.parse(init.body), session = init.headers['mcp-session-id'] ?? null
+    if (method === 'initialize') {
+      assert.equal(session, null, 'a session is opened without naming an old one')
+      live = `session-${++opened}`
+      return new Response('{"result":{}}', { headers: { 'mcp-session-id': live } })
+    }
+    // Later calls answer later, so one finds its session forgotten after another has opened the next.
+    if (method === 'tools/call') await new Promise(resolve => setTimeout(resolve, params.arguments.threadId.length * 10))
+    return session === live ? new Response(JSON.stringify({ result: { structuredContent: { ok: true } } })) : new Response('', { status: 404 })
+  } })
+  const calls = () => Promise.all(['a', 'bb', 'cccc'].map(threadId => client.interrupt(threadId, 'run', 'c')))
+  assert.deepEqual(await calls(), [{ ok: true }, { ok: true }, { ok: true }])
+  assert.equal(opened, 1)
+  live = 'restarted'
+  assert.deepEqual(await calls(), [{ ok: true }, { ok: true }, { ok: true }])
+  assert.equal(opened, 2)
+})
+
+it('recovers from an opening that failed half way before T3 forgot its session', async () => {
+  let opened = 0, live = null, starting = true
+  const client = new T3McpClient({ origin: 'http://127.0.0.1:1', token: 't', fetch: async (_url, init) => {
+    const { method } = JSON.parse(init.body), session = init.headers['mcp-session-id'] ?? null
+    if (session && session !== live) return new Response('', { status: 404 })
+    if (method === 'initialize') {
+      live = `session-${++opened}`
+      return new Response('{"result":{}}', { headers: { 'mcp-session-id': live } })
+    }
+    if (method === 'notifications/initialized' && starting) return new Response('', { status: 503 })
+    return new Response(JSON.stringify({ result: { structuredContent: { ok: true } } }))
+  } })
+  await assert.rejects(client.interrupt('t', 'run', 'c'), T3Busy)
+  starting = false
+  live = 'restarted'
+  assert.deepEqual(await client.interrupt('t', 'run', 'c'), { ok: true })
+  assert.equal(opened, 2)
+})
+
+it('gives up on a T3 that never answers, and at once when its owner stops', async () => {
+  const silent = createServer(request => request.resume())
+  await new Promise(resolve => silent.listen(0, '127.0.0.1', resolve))
+  const origin = `http://127.0.0.1:${silent.address().port}`
+  try {
+    const client = options => new T3McpClient({ origin, token: 't', ...options })
+    /** An unbounded call would wait for minutes; five seconds is long enough to tell. */
+    const givesUp = call => assert.rejects(Promise.race([call, delay(5000, null, { ref: false }).then(() => { throw new Error('still waiting') })]), T3Unknown)
+    await givesUp(pairT3Client({ origin, pairingCode: 'x', timeoutMs: 50 }))
+    await givesUp(client({ timeoutMs: 50 }).read('t'))
+    await givesUp(client({ timeoutMs: 50 }).environment())
+    const owner = new AbortController(), { signal } = owner
+    const waiting = [pairT3Client({ origin, pairingCode: 'x', signal }), client({ signal }).read('t'), client({ signal }).environment()]
+    const ended = Promise.all(waiting.map(givesUp))
+    owner.abort()
+    await ended
+    await givesUp(client({ signal }).environment())
+  } finally {
+    silent.closeAllConnections()
+    await new Promise(resolve => silent.close(resolve))
+  }
 })
 
 it('classifies T3 replies without guessing about ambiguous outcomes', async () => {
