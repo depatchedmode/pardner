@@ -51,6 +51,11 @@ Actor's name as the client shows it (`lib/client-proxy.js actorReference`); an
 exact ID or handle wins, a shared name fails with `AMBIGUOUS_ACTOR` and its
 candidates, and the author stays the credential's Actor. `test/client-cli.test.js`
 covers each, with `--project` names and `AMBIGUOUS_PROJECT`.
+Reading one task, vein or goal finds its operations through the same index.
+`test/multi-replica-property.test.js` (in `test:runtime`) compares each answer, as
+text, with reading every operation: over generated histories, stored entries no
+write path makes, a pending save, a crash that loses it, a reopen, and a damaged
+index.
 `node scripts/bench-work.js` compares bytes, latency, peak memory and snapshot
 builds with the full board read on boards of 100 and 10,000 operations.
 
