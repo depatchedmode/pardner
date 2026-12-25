@@ -34,6 +34,7 @@ import { SessionServer, signedBody, signedHeaders } from './lib/machine-session.
 import { signJsonResponse } from './lib/machine-response.js'
 import { actorFromToken, createActorToken } from './lib/actor-token.js'
 import { AUTOMERGE_PATHS, DEFAULT_HTTP_PORT, DEFAULT_WS_PORT, NATIVE_AUTOMERGE_WS_PATH, TICKET_PURPOSE } from './lib/sync-protocol.js'
+import { boardChanges } from './shared/board-changes.js'
 
 const REQUEST_LIMIT = '100kb'
 /** Routes another machine may call with a signed request instead of the local API token. */
@@ -1207,9 +1208,13 @@ class AutomergeSyncServer {
     this.wsHttpServer.on('upgrade', this.wsUpgradeHandler)
 
     this.wssJson.on('connection', (ws, req) => {
-      ws.pagedBoard = new URL(req.url, 'http://localhost').searchParams.get('view') === 'board'
+      const { searchParams } = new URL(req.url, 'http://localhost')
+      ws.pagedBoard = searchParams.get('view') === 'board'
       try {
-        ws.send(JSON.stringify({ type: 'document-state', doc: this.store.getDoc({ paged: ws.pagedBoard }), status: this.store.status() }))
+        const doc = this.store.getDoc({ paged: ws.pagedBoard })
+        ws.send(JSON.stringify({ type: 'document-state', doc, status: this.store.status() }))
+        // A page that asks for changes is sent each later board as what differs from the one it was sent before.
+        if (ws.pagedBoard && searchParams.get('changes') === '1') ws.shownBoard = doc
       } catch (error) {
         this.logger.error?.('Could not open board subscription', error)
         ws.close(1011, 'Could not read the local board')
@@ -1282,15 +1287,21 @@ class AutomergeSyncServer {
 
   broadcastDocumentUpdate() {
     if (this.connectedClients.size === 0) return
-    const payloads = new Map()
+    const docs = new Map(), payloads = new Map()
     for (const client of this.connectedClients) {
       if (client.readyState !== client.OPEN) continue
       const paged = client.pagedBoard
-      if (!payloads.has(paged)) payloads.set(paged, JSON.stringify({
-        type: 'document-update', doc: this.store.getDoc({ paged }),
+      if (!docs.has(paged)) docs.set(paged, this.store.getDoc({ paged }))
+      const doc = docs.get(paged)
+      // Pages shown the same board before are sent the same bytes now.
+      const changes = client.shownBoard ? boardChanges(client.shownBoard, doc) : null
+      const key = changes ? client.shownBoard : paged
+      if (!payloads.has(key)) payloads.set(key, JSON.stringify({
+        type: 'document-update', ...(changes ?? { doc }),
         status: this.store.status(), timestamp: new Date().toISOString(),
       }))
-      client.send(payloads.get(paged))
+      client.send(payloads.get(key))
+      if (client.shownBoard) client.shownBoard = doc
     }
   }
 
