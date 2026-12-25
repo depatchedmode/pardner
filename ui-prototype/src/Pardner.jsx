@@ -7,6 +7,7 @@ import Chevron from './Chevron.jsx'
 import './pardner.css'
 import { boardIds, createOperationId } from './operation-id.js'
 import { createConnection, loadConfiguration, websocketUrl } from './connection.js'
+import { createBoardProgress } from './board-progress.js'
 import { AgentSetupDialog, TaskAgentRuns } from './ControlPane.jsx'
 import ClientApp from './ClientApp.jsx'
 import { AvatarStack } from './Avatar.jsx'
@@ -484,6 +485,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const inflight = useRef(false)
   const docUpdates = useRef(0)
   const statusUpdates = useRef(0)
+  const [progress] = useState(createBoardProgress)
   const refreshGeneration = useRef(0)
   const [retryGeneration, setRetryGeneration] = useState(0)
   // Focus: the control that opened the current panel ({ taskId } for a card, else
@@ -592,6 +594,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
               setDoc(sent)
             }
             if (message.status) { statusUpdates.current++; setStatus(message.status) }
+            progress.received(message)
           } catch {
             setConnectionError(new Error('The service sent an unreadable update. Reconnecting…'))
             socket.close()
@@ -601,6 +604,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
           clearTimeout(openingTimer)
           connecting = false
           if (stopped) return
+          progress.lost()
           setConnected(false)
           setConnectionError(new Error('Live updates disconnected. Reconnecting automatically.'))
           schedule()
@@ -627,12 +631,13 @@ export function Workspace({ config, reloadConfiguration, session }) {
       refreshGeneration.current++
       clearTimeout(timer)
       clearTimeout(openingTimer)
+      progress.lost()
       socket?.close()
       window.removeEventListener('online', resume)
       window.removeEventListener('focus', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [config, refresh, request, reloadConfiguration, retryGeneration])
+  }, [config, refresh, request, reloadConfiguration, retryGeneration, progress])
   useEffect(() => {
     connectionAlert.current?.scrollIntoView({ block: 'nearest' })
   }, [connectionError])
@@ -746,8 +751,8 @@ export function Workspace({ config, reloadConfiguration, session }) {
     try {
       const receipt = await request('/automerge/operations', operation)
       applyConfirmed(operation, { operationId: receipt.operationId, taskId: receipt.result?.taskId }, Boolean(replay))
-      // Keep the retry disabled until the view can reflect the confirmed write.
-      try { await refresh() } finally { setPending(null) }
+      // Keep the retry disabled until the view can reflect the confirmed write. The open socket brings it.
+      try { if (!await progress.holds(receipt.status?.heads)) await refresh() } finally { setPending(null) }
       setError(null)
       return receipt
     } catch (failure) {
