@@ -1363,3 +1363,30 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
 and `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
+
+## Record reads from the operation index mapping review
+
+Reading one task, vein or goal now finds its operations through the operation
+index instead of reading every operation on the board. Two mapped files changed.
+
+- `lib/workspace.js`: `taskContext()`, `veinContext()` and `goalContext()` pass
+  the reader's index through to `lib/workspace-schema.js`. They still read the
+  in-memory board at its current heads.
+- `lib/workspace-runtime.js`: `taskContext()` and `recordContext()` bring the
+  index up to the board through `readCurrentOperationIndex()`, also while a save
+  is pending. That is one synchronous step: it writes only the disposable index
+  file, changes no board, joins no operation queue, flushes nothing and
+  acknowledges nothing. The index can therefore name heads the board has not
+  saved. It is never evidence of a save: `persistedHeads` still moves only in
+  `DurableRepo.persistDocument()`, and a reopened board that lacks those heads
+  builds the index again.
+  A lookup is passed the board it reads: an index key that is not on it makes that
+  read scan the board and the next one build the index again. An index file found
+  damaged when the board opens is set aside in `openActivityIndex()`, before any
+  operation is admitted.
+
+The model's requests are operations, sync acknowledgements and upgrades; a read
+is none of them. Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`,
+`Handle`, `BackgroundEnqueue`, `Respond`, `StoreCloseBegin`,
+`StoreCloseComplete`, `ReplicaReceive` and `ReplicaAckCommit`: no guard, effect,
+atomicity note, anchor, invariant, witness or mutation text changed.
