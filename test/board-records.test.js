@@ -7,7 +7,7 @@ import { reviewView } from '../lib/client-review.js'
 import { shardOf, signChange } from '../lib/change-signatures.js'
 import { Workspace } from '../lib/workspace.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
-import { commentView, plain, taskState } from '../lib/workspace-schema.js'
+import { commentView, containReads, issueLinkIndex, plain, taskState } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
 import { BOB, board, run } from '../support/activity-fixture.js'
 import { eventually, withHub } from '../support/signed-hub.js'
@@ -384,6 +384,12 @@ it('gives a task’s comments, issue links and unreadable records as they are no
     assert.deepEqual(answer.comments, index ? [first] : [])
     assert.deepEqual(answer.unreadable.sort(), [second, 'odd'].sort(), 'every read lists what it could not read')
   }
+  const listed = keys => {
+    const unreadable = []
+    issueLinkIndex(containReads({ ...doc }, unreadable), keys)
+    return unreadable.map(item => item.id)
+  }
+  assert.deepEqual([listed([]), listed(undefined)], [[], ['odd']], 'a read by known keys does not hide what a full read lists')
   damage(draft => { delete draft.operations.odd })
   step('task.unlink-issue', { ...issue, expectedRevisions: workspace.taskContext(one).issues[0].revisions })
   assert.deepEqual(both().map(answer => answer.issues), [[], []])
