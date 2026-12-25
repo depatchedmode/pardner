@@ -35,6 +35,10 @@ connections stay open and carry nothing, unlike `partition()`, which closes them
 Expected: the replica reports the hub gone within about 15 seconds, keeps saving,
 and syncs after it wakes. `test/ticket-reconnect.test.js` covers what must not be
 cut: a route without pings, a long message and a stalled process.
+It also opens a member's board beside a sleeping hub with no session open:
+expected, the saved board at once, presence reported unavailable within seconds,
+one question at a time to the hub, and a removal still recorded. The same case in
+`test/client-onboarding-ui.test.js` drives the page.
 
 A replica with unconfirmed work dials the sync socket as soon as the hub answers
 a save check, instead of waiting out the backoff of up to four seconds.

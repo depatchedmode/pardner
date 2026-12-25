@@ -12,6 +12,7 @@ import { createConnection } from '../ui-prototype/src/connection.js'
 import { collectPageErrors, sameComputerRoute, showTaskActions, withClientWorkspace } from '../support/client-workspace.js'
 import { fakeTunnel, holdAdvertisedPort } from '../support/fake-tunnel.js'
 import { joinApproved } from '../support/enrollment.js'
+import { NetworkGate } from '../support/acceptance/network-gate.js'
 import { buildOffer, encodeInvitation } from '../lib/enrollment.js'
 import { generateMachineKey } from '../lib/machine-key.js'
 import { invitationPrompt } from '../lib/onboarding-invitation.js'
@@ -206,11 +207,11 @@ async function gitProfile(name) {
   return directory
 }
 
-// `route: false` stands for a client started without --public-url.
-async function person(t, startClient, name, agent, { route = true, tunnel } = {}) {
+// `route: false` stands for a client started without --public-url; `gate` advertises that gate as this client's address.
+async function person(t, startClient, name, agent, { route = true, tunnel, gate } = {}) {
   const directory = await mkdtemp(join(tmpdir(), `pardner-ui-${name.toLowerCase()}-`))
   const gitDirectory = await gitProfile(name)
-  const client = await startClient({ directory, ...(route ? await sameComputerRoute() : { port: 0 }), deviceName: `${name}’s laptop`, gitDirectory, setupAgent: agent, tunnel })
+  const client = await startClient({ directory, ...(gate ? { port: 0, publicUrl: gate.httpUrl } : route ? await sameComputerRoute() : { port: 0 }), deviceName: `${name}’s laptop`, gitDirectory, setupAgent: agent, tunnel })
   t.after(async () => {
     await client.stop()
     await rm(directory, { recursive: true, force: true })
@@ -622,6 +623,53 @@ for (const engine of [chromium, webkit]) it(`explains recovery on a joined compu
     await panel.getByRole('button', { name: 'Close', exact: true }).click()
     await trigger.click()
     await route.getByText(/Connected through Tailcat/).waitFor({ timeout: 45000 })
+  })
+
+for (const engine of [chromium, webkit]) it(`opens a member's board, saves to it and says the host is away while the hub is silent in ${engine.name()}`,
+  { timeout: 120000 }, async t => {
+    const { startClient } = await import(serviceModule)
+    const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
+    t.after(() => gate.close())
+    const alice = await person(t, startClient, 'Alice', undefined, { gate })
+    gate.retarget({ httpUrl: alice.client.url })
+    await alice.call('/identity', { name: 'Alice', email: 'alice@example.test', operationId: 'identity' })
+    const { project } = await alice.call('/projects', { name: 'Host asleep', operationId: 'create' })
+    const bob = await person(t, startClient, 'Bob')
+    await bob.call('/identity', { name: 'Bob', email: 'bob@example.test', operationId: 'identity' })
+    const { invitation } = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+    await joinApproved({ join: body => bob.call('/join', body), approver: alice.call, invitation, operationId: 'join' })
+    const browser = await engine.launch({ headless: true })
+    t.after(() => browser.close())
+    const errors = []
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
+    collectPageErrors(page, errors)
+
+    // The hub's computer sleeps: its connections stay open and carry nothing, and Bob's client has no session with it.
+    gate.silence()
+    bob.client.hubSession(bob.client.project(project.id)).reset()
+    await page.goto(await bob.open())
+    // Below the page's own 10 s limit for one request, after which it used to say that the project didn't open.
+    await page.getByRole('button', { name: 'New task' }).waitFor({ timeout: 8000 })
+    await page.getByRole('button', { name: /^Alice, human/ }).waitFor()
+    await page.getByText('Remote presence unavailable', { exact: true }).waitFor({ timeout: 8000 })
+    await page.getByRole('button', { name: 'New task' }).click()
+    await page.getByLabel('Title').fill('Saved beside a sleeping host')
+    await page.getByRole('button', { name: 'Create task' }).click()
+    await page.locator('.task-card', { hasText: 'Saved beside a sleeping host' }).waitFor({ timeout: 8000 })
+    await page.getByRole('button', { name: 'Project status, No peers connected, Waiting to replicate' }).waitFor({ timeout: 30000 })
+    const people = await openPeople(page)
+    await people.getByText('Hub offline. Showing the last member list.', { exact: true }).waitFor({ timeout: 8000 })
+    await people.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.reload()
+    await page.locator('.task-card', { hasText: 'Saved beside a sleeping host' }).waitFor({ timeout: 8000 })
+    await page.getByText('Remote presence unavailable', { exact: true }).waitFor()
+    assert.equal(await page.getByText('did not respond', { exact: false }).count(), 0, 'the local client is not blamed for the hub')
+
+    gate.partition()
+    gate.partition(false)
+    await page.getByText('Remote presence unavailable', { exact: true }).waitFor({ state: 'detached', timeout: 40000 })
+    await page.getByRole('button', { name: 'Project status, 1 connected computer', exact: true }).waitFor({ timeout: 20000 })
+    assert.deepEqual(errors, [])
   })
 
 // A hub restored from a backup taken after the invitation but before Bob's request no longer holds that request (#420).
