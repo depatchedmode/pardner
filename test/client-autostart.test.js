@@ -222,6 +222,25 @@ test('a slow login item gets 60 seconds and stays loaded, but an exit or changed
   }
 })
 
+test('a sandbox that blocks the client leaves a running login item alone', { timeout: 60000 }, async t => {
+  const { calls, item, run, manage, up, connection } = await fixture(t)
+  await up({ 'http-port': '0' })
+  await manage('on')
+  const running = await connection(), definition = await readFile(item.path, 'utf8')
+  calls.length = 0
+  const connect = globalThis.fetch
+  globalThis.fetch = async () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect EPERM'), { code: 'EPERM', syscall: 'connect' }) }) }
+  try {
+    for (const attempt of [() => manage('on'), () => manage('off'), () => manage('status'), () => run('stop'), () => up()]) {
+      await assert.rejects(attempt, { code: 'LOCAL_SERVICE_BLOCKED' })
+    }
+  } finally { globalThis.fetch = connect }
+  assert.deepEqual([...new Set(calls)], ['print'])
+  assert.equal(await readFile(item.path, 'utf8'), definition)
+  assert.deepEqual(await connection(), running)
+  assert.equal((await manage('status')).clientRunning, true)
+})
+
 test('up opens an existing ordinary client without silently switching owners', { timeout: 60000 }, async t => {
   const { home, data, system, up, calls, connection } = await fixture(t)
   await installForFirstStart(data, system)

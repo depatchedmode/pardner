@@ -66,7 +66,7 @@ const groups = [
   },
   {
     name: 'cli', scripts: ['test:cli'],
-    files: names('bin/pardner.js lib/cli.js lib/cli-options.js lib/cli-errors.js lib/cli-trace.js lib/mention-reach.js lib/agent-trace.js lib/github-remote.js lib/local-connection.js support/cli-resources.js'),
+    files: names('bin/pardner.js lib/cli.js lib/cli-options.js lib/cli-errors.js lib/cli-trace.js lib/mention-reach.js lib/agent-trace.js lib/github-remote.js lib/local-connection.js support/cli-resources.js support/blocked-network.js'),
   },
   {
     name: 'loopback', scripts: ['test:runtime'], files: ['lib/loopback.js'],
@@ -120,7 +120,7 @@ const groups = [
   {
     name: 'client-share', scripts: ['test:runtime', 'test:ui'],
     qualification: 'The route other machines reach a hosted project by, and what that route admits',
-    files: names('lib/client-share.js lib/tailcat.js support/fake-tunnel.js'),
+    files: names('lib/client-share.js lib/tailcat.js support/fake-tunnel.js support/ports.js'),
     focused: [{ command: 'node --test test/client-share.test.js', note: 'The sharing switch, the shared listener’s route filter, joining and syncing through a stand-in tunnel, restart and stale-forward replacement; the real tailcat route needs a separate two-client exercise' }],
   },
   {

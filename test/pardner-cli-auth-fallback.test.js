@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { cli, startCliService, cliEnvironment, CLI_PATH } from '../support/cli-resources.js'
+import { blockedNetwork } from '../support/blocked-network.js'
 
 const exec = promisify(execFile)
 async function fixture(run, handler) {
@@ -89,6 +90,28 @@ it('tells a desktop client grant holder to open the client when it is not runnin
       assert.doesNotMatch(message, /pardner serve|connection\.json|--data/)
     }
   })
+})
+it('says a sandbox blocked the connection, not that the service stopped or that a write may have applied', { timeout: 30000 }, async () => {
+  let requests = 0
+  await fixture(async (directory, server) => {
+    const { grantFile, apiBase } = await clientGrant(directory, server)
+    for (const connectError of ['EPERM', 'EACCES']) {
+      const env = blockedNetwork(connectError)
+      for (const [connection, url] of [[['--server', server, '--actor', 'builder'], server], [['--token-file', grantFile, '--actor', 'builder'], apiBase]]) {
+        for (const args of [['status'], ['wait', '--timeout', '1'], ['comment', 'task-one', 'unsent', '--operation-id', 'unsent-001']]) {
+          const { code, result } = await cli(directory, [...args, ...connection], { env })
+          const { error } = result
+          assert.equal(code, 1)
+          assert.equal(error.code, 'LOCAL_SERVICE_BLOCKED', JSON.stringify(error))
+          assert.ok(error.message.includes(url), error.message)
+          assert.match(error.message, /Nothing was sent/)
+          assert.doesNotMatch(error.message, /not running|start|pardner up|pardner serve|already have been applied/i)
+          assert.deepEqual(error.details, { cause: connectError, ...(args[0] === 'comment' ? { operationId: 'unsent-001' } : {}) })
+        }
+      }
+    }
+  }, (_req, res) => { requests++; res.writeHead(500); res.end() })
+  assert.equal(requests, 0)
 })
 it('blames the hub, not the client, when the client says the hub did not answer', async () => {
   let details = { cause: 'Nothing arrived for 10000 ms' }
