@@ -2,6 +2,7 @@
 
 - [Product vision: Let Pardner hold the work](../PRODUCT.md#product-vision)
 - [What Pardner can learn from Paradigm's agent swarms](PARDNER-SWARM-LESSONS.md)
+- [What Pardner can learn from Concurrent Delivery](PARDNER-CONCURRENT-DELIVERY-LESSONS.md)
 - [CLI and Actor workflows](PARDNER-CLI.md)
 - [Board storage and first-download decision (#283)](research/283-storage-decision.md)
 - [Resumable first-download design (#306)](PARDNER-FIRST-DOWNLOAD.md)
