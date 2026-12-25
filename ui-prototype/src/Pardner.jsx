@@ -1,4 +1,4 @@
-import { Fragment, cloneElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { OUTCOMES, STATE_LABELS as LABELS, WORK_STATES } from '@pardner/domain-vocab'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { Dialog, DialogContent } from '@ui-sdk/react/dialog'
@@ -245,13 +245,18 @@ function SelectActor({
     </label>
   )
 }
-function MarkdownBody({ children, extraPlugins = [], labelFor, assigneeHandle }) {
+const NOTIFIES_NOBODY = new Map()
+const sameLabels = (a, b) => a.size === b.size && [...a].every(([handle, label]) => b.get(handle) === label)
+// Parsing Markdown is most of a long task's render, and each character typed renders the task again. It is parsed again
+// only when what it shows changes. `delivered` is what remarkMentionChips takes: lowercase handle -> label.
+const MarkdownBody = memo(function MarkdownBody({ children, delivered = NOTIFIES_NOBODY, labelFor, assigneeHandle }) {
   return (
     <div className="markdown">
-      <ActorMarkdown extraPlugins={extraPlugins} labelFor={labelFor} assigneeHandle={assigneeHandle}>{children}</ActorMarkdown>
+      <ActorMarkdown extraPlugins={[remarkMentionChips(delivered)]} labelFor={labelFor} assigneeHandle={assigneeHandle}>{children}</ActorMarkdown>
     </div>
   )
-}
+}, (before, after) => before.children === after.children && before.labelFor === after.labelFor
+  && before.assigneeHandle === after.assigneeHandle && sameLabels(before.delivered ?? NOTIFIES_NOBODY, after.delivered ?? NOTIFIES_NOBODY))
 // Buttons are type="button": the notice can sit inside the form that failed.
 // `notice` replaces the server text when an outcome-only update was refused.
 function ErrorNotice({ error, retry, discard, refused = null, busy, onDismiss, notice = null }) {
@@ -2238,7 +2243,7 @@ function TaskDetail({
                 <div>
                   <div id={`todo-text-${id}`}>
                     <MarkdownBody labelFor={`todo-check-${id}`} assigneeHandle={actors[todo.assignee]?.handle || todo.assignee}
-                      extraPlugins={[remarkMentionChips(deliveredFor(id))]}>{content}</MarkdownBody>
+                      delivered={deliveredFor(id)}>{content}</MarkdownBody>
                   </div>
                   {todo.completions.map(done => <p className="task-todo-done muted" key={done.operationId}>
                     <strong>Done</strong> by <bdi>{actorName(actors, done.actorId)}</bdi>
@@ -2297,7 +2302,7 @@ function TaskDetail({
               <AuthorshipNote attribution={lookups.attribution} author="its author" link="See Activity for who made each change."
                 changed={changedBySomeoneElse(lookups.attribution, comment.id)} />
               {!todo && !hasConflict && (
-                <MarkdownBody extraPlugins={[remarkMentionChips(deliveredFor(comment.id))]}>{comment.content}</MarkdownBody>
+                <MarkdownBody delivered={deliveredFor(comment.id)}>{comment.content}</MarkdownBody>
               )}
               {todo && <div className="comment-todo">
                 {showTodos ? (
