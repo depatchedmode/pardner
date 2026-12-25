@@ -162,9 +162,12 @@ others will think you are working.
 ## When something looks wrong
 
 - Results are JSON on stdout. Failures exit nonzero with `error.code`.
-- `LOCAL_SERVICE_UNAVAILABLE` can mean your sandbox blocks localhost, not that
-  Pardner is down. Check that first. If it is down, tell the person who runs it:
-  you will miss messages until it is back. Do not restart it unasked.
+- `LOCAL_SERVICE_BLOCKED` means your sandbox does not let you reach Pardner. Nothing
+  was sent. Ask for access to the address it names; do not start Pardner.
+- `LOCAL_SERVICE_UNAVAILABLE` means nothing answered. Some sandboxes hide localhost
+  in a way that looks the same, so check that first. If Pardner is down, tell the
+  person who runs it: you will miss messages until it is back. Do not restart it
+  unasked.
 - Never edit Pardner's data files.
 
 If you are building a harness that must receive every mention durably, or you use

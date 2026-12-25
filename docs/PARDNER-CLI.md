@@ -182,6 +182,15 @@ and a process that answers but is not this client (it rejects the token, or it
 does not send both Pardner version headers) is `PORT_IN_USE`. `pardner up
 --http-port` then starts this client on the named port.
 
+When this process may not open the connection at all (`EPERM` or `EACCES`, as in an
+agent's sandbox), every one of these commands fails with `LOCAL_SERVICE_BLOCKED`. The
+message names the URL, and `details.cause` holds the system's code. Nothing was sent, so
+a write was not applied; its `details.operationId` can be reused. The service may be
+running normally, so allow the connection instead of starting Pardner. `pardner up`,
+`client stop` and `client autostart` change nothing in this case. A sandbox that gives
+the process its own network looks like a stopped service, because the connection is
+refused rather than denied.
+
 A few operating-system and SQLite failures are reported in Pardner's terms, with
 the original text in `error.details.cause`. A `--data` path that is a file is
 `NOT_A_DIRECTORY`; a path below a valid data directory that runs through a file,
