@@ -13,6 +13,7 @@ import { agentNameRecord, buildJoinRequest, confirmationCode, OFFER_TTL_MS } fro
 import { generateMachineKey } from '../lib/machine-key.js'
 import { buildRecord, verifyRecord } from '../lib/membership.js'
 import { joinApproved } from '../support/enrollment.js'
+import { sharedRuntime } from '../support/shared-runtime.js'
 import { forge } from '../support/trust-records.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
 import { handshakeSocket, signedRequest } from '../support/machines.js'
@@ -26,7 +27,7 @@ async function participant(t, name, { identity = true, ...options } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-trust-'))
   // An explicit loopback route: the Human and My device invitations here are used by another client on this computer (#162).
   const route = options.port === undefined ? await sameComputerRoute() : {}
-  const client = await startClient({ directory, ...route, deviceName: `${name} laptop`, gitDirectory: directory, ...options })
+  const client = await startClient({ directory, ...route, deviceName: `${name} laptop`, gitDirectory: directory, spawnRuntime: sharedRuntime, ...options })
   t.after(async () => { await client.stop(); await rm(directory, { recursive: true, force: true }) })
   const request = async (path, body) => {
     const response = await fetch(`${client.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST', signal: AbortSignal.timeout(30000),
@@ -517,7 +518,7 @@ test('an enrolled replica reopens offline after approval and keeps saving locall
   const original = await bob.call('/session')
   await alice.client.stop()
   await bob.client.stop()
-  const reopened = await startClient({ directory: bob.directory, port: 0 })
+  const reopened = await startClient({ directory: bob.directory, port: 0, spawnRuntime: sharedRuntime })
   // Stopped before Bob's fixture removes this directory: after hooks run in the order they were added, so a hook
   // here would run after the removal, which then races the running client and can leave it running.
   try {

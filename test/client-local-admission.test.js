@@ -10,6 +10,7 @@ import { startClient } from '../lib/client-service.js'
 import { joinApproved } from '../support/enrollment.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
 import { boardTasks, boardTodos } from '../support/work-oracle.js'
+import { sharedRuntime } from '../support/shared-runtime.js'
 
 // Before a write, a client checks its own machine's membership in its record store (item 5 of #199): no `/policy`
 // call and no cache, so a write never waits on the hub and an enrolled member keeps saving through an outage.
@@ -17,7 +18,7 @@ import { boardTasks, boardTodos } from '../support/work-oracle.js'
 async function participant(root, name) {
   const directory = join(root, name.toLowerCase())
   // An explicit loopback route: the Human invitations here are used by another client on this computer (#162).
-  const client = await startClient({ directory, ...await sameComputerRoute(), deviceName: `${name} laptop`, gitDirectory: root })
+  const client = await startClient({ spawnRuntime: sharedRuntime, directory, ...await sameComputerRoute(), deviceName: `${name} laptop`, gitDirectory: root })
   const token = client.registry.read().operatorToken
   const request = async (path, body) => {
     const response = await fetch(`${client.url}/pardner/client/v1${path}`, { method: body === undefined ? 'GET' : 'POST',
@@ -114,7 +115,7 @@ test('board reads and writes are refused locally after machine removal, includin
     await alice.client.stop(); alice = null
     const directory = bob.client.registry.directory
     await bob.client.stop()
-    bob = { ...bob, client: await startClient({ directory, port: 0 }) }
+    bob = { ...bob, client: await startClient({ spawnRuntime: sharedRuntime, directory, port: 0 }) }
     const token = bob.client.registry.read().operatorToken
     const after = await fetch(`${bob.client.url}/pardner/client/v1${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: 'task.create', operationId: 'after-restart', payload: { title: 'Still refused' } }) })
@@ -150,7 +151,7 @@ test('an enrolled replica reopened while its hub is down lists the work it saved
     // Reopen Bob's client from its directory while the hub stays down, then read through the CLI as Bob's agent.
     const directory = bob.client.registry.directory
     await bob.client.stop(); bob = null
-    bob = { client: await startClient({ directory, port: 0 }) }
+    bob = { client: await startClient({ spawnRuntime: sharedRuntime, directory, port: 0 }) }
     const operator = bob.client.registry.read().operatorToken
     const grantResponse = await fetch(`${bob.client.url}/pardner/client/v1/projects/${project.id}/agent-grant`, { method: 'POST',
       headers: { Authorization: `Bearer ${operator}`, 'Content-Type': 'application/json' }, body: '{}' })

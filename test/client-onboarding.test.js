@@ -24,13 +24,15 @@ import { machineAnswer, verifyMachineAnswer } from '../lib/machine-response.js'
 import { SessionServer } from '../lib/machine-session.js'
 import { NetworkGate } from '../support/acceptance/network-gate.js'
 import { operatorClient } from '../support/client-directory.js'
+import { sharedRuntime } from '../support/shared-runtime.js'
 import { testProject } from '../support/machines.js'
 
+// Project runtimes share this process, except where a test kills one (support/shared-runtime.js).
 // Every fixture has an explicit loopback route unless `route: false` stands for a client started without --public-url.
-async function fixture(t, name, { route = true, agent = { harnessId: 'openai-codex', name: `${name} agent` } } = {}) {
+async function fixture(t, name, { route = true, ownProcess = false, agent = { harnessId: 'openai-codex', name: `${name} agent` } } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-client-'))
   const address = route === true ? await sameComputerRoute() : { port: 0, publicUrl: route || undefined }
-  const client = await startClient({ directory, ...address, deviceName: `${name} laptop`, setupAgent: agent })
+  const client = await startClient({ directory, ...address, deviceName: `${name} laptop`, setupAgent: agent, spawnRuntime: ownProcess ? undefined : sharedRuntime })
   t.after(async () => { await client.stop(); await rm(directory, { recursive: true, force: true }) })
   const api = async (path, body, options = {}) => {
     const response = await fetch(`${client.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST',
@@ -49,7 +51,7 @@ const enroll = (joiner, approver, invitation, operationId = 'join', agent) =>
 // A client service with no identity yet, for linking a machine into an existing person.
 async function blankClient(t, prefix, options) {
   const directory = await mkdtemp(join(tmpdir(), prefix))
-  const client = await startClient({ directory, port: 0, ...options })
+  const client = await startClient({ directory, port: 0, spawnRuntime: sharedRuntime, ...options })
   t.after(async () => { await client.stop(); await rm(directory, { recursive: true, force: true }) })
   const call = async (path, body) => {
     const response = await fetch(`${client.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST',
@@ -621,7 +623,7 @@ test('agents are named after their owner and harness; a different name for an en
 
   const { result: invitation } = await priya.api(`/projects/${project.id}/invites`, { purpose: 'agent', operationId: 'agent' })
   const directory = await mkdtemp(join(tmpdir(), 'pardner-agent-'))
-  const box = await startClient({ directory, port: 0, setupAgent: { harnessId: 'openai-codex', name: 'Overnight Codex' } })
+  const box = await startClient({ directory, port: 0, setupAgent: { harnessId: 'openai-codex', name: 'Overnight Codex' }, spawnRuntime: sharedRuntime })
   const boxCall = async (path, body) => {
     const response = await fetch(`${box.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${box.registry.read().operatorToken}`,
       'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
@@ -657,7 +659,7 @@ test('a machine paired with no agent name given labels its agent with the name t
   const { result: { project } } = await priya.api('/projects', { name: 'Labels', operationId: 'create' })
   const machine = async setupAgent => {
     const directory = await mkdtemp(join(tmpdir(), 'pardner-agent-'))
-    const client = await startClient({ directory, port: 0, setupAgent })
+    const client = await startClient({ directory, port: 0, setupAgent, spawnRuntime: sharedRuntime })
     t.after(async () => { await client.stop(); await rm(directory, { recursive: true, force: true }) })
     const call = async (path, body) => {
       const response = await fetch(`${client.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${client.registry.read().operatorToken}`,
@@ -937,7 +939,7 @@ test('a revoked invitation cannot be approved, and an approval in progress canno
 
 test('an unauthenticated WebSocket upgrade cannot restart a dead project runtime', { timeout: 30000 }, async t => {
   const { WebSocket } = await import('ws')
-  const { client, api } = await fixture(t, 'Alice')
+  const { client, api } = await fixture(t, 'Alice', { ownProcess: true })
   const { result: { project } } = await api('/projects', { name: 'Dormant', operationId: 'create' })
   const runtime = await client.runtime(client.project(project.id))
   runtime.child.kill('SIGKILL')
@@ -951,7 +953,7 @@ test('an unauthenticated WebSocket upgrade cannot restart a dead project runtime
 
 test('another machine’s handshake cannot wake a dead hosted runtime, which restarts by itself after the backoff', { timeout: 30000 }, async t => {
   const { WebSocket } = await import('ws')
-  const { client, call } = await blankClient(t, 'pardner-revive-', { restartBackoffMs: 400 })
+  const { client, call } = await blankClient(t, 'pardner-revive-', { restartBackoffMs: 400, spawnRuntime: undefined })
   await call('/identity', { name: 'Alice', email: 'alice@example.test', operationId: 'identity' })
   const { project } = await call('/projects', { name: 'Dormant hub', operationId: 'create' })
   const key = client.project(project.id).key
@@ -1042,7 +1044,7 @@ test('a member asking a hub without --public-url is told the hub must be restart
   // The hub restarts on the same port but without its public route.
   alice.client.registry.update(state => { state.publicUrl = null })
   await alice.client.stop()
-  const hub = await startClient({ directory: alice.directory })
+  const hub = await startClient({ directory: alice.directory, spawnRuntime: sharedRuntime })
   // Stopped before the fixture removes this directory: after hooks run in the order they were added, so a hook here
   // would run after the removal, which then races the running client and can leave it running.
   try {
@@ -1329,7 +1331,7 @@ test('agent-grant with harness and name enrolls a missing agent on a hub or repl
   assert.deepEqual([stillMissing.response.status, stillMissing.result.code], [403, 'FORBIDDEN'])
 
   // 6. Restart hub, remove Bob's machine on the hub, and verify Bob cannot enroll an agent.
-  const reopenedHub = await startClient({ directory: alice.directory, port: new URL(alice.client.url).port, deviceName: 'Alice laptop' })
+  const reopenedHub = await startClient({ directory: alice.directory, port: new URL(alice.client.url).port, deviceName: 'Alice laptop', spawnRuntime: sharedRuntime })
   t.after(async () => { await reopenedHub.stop() })
   const hubApi = async (path, body) => {
     const response = await fetch(`${reopenedHub.url}${CLIENT_API}${path}`, { method: 'POST',
