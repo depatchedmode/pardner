@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { Duplex } from 'node:stream'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { WebSocketServer } from 'ws'
@@ -25,6 +25,7 @@ import { SessionServer } from '../lib/machine-session.js'
 import { NetworkGate } from '../support/acceptance/network-gate.js'
 import { operatorClient } from '../support/client-directory.js'
 import { testProject } from '../support/machines.js'
+import { fileHashes, noise } from '../support/storage-fixtures.js'
 
 // Every fixture has an explicit loopback route unless `route: false` stands for a client started without --public-url.
 async function fixture(t, name, { route = true, agent = { harnessId: 'openai-codex', name: `${name} agent` } } = {}) {
@@ -1235,6 +1236,86 @@ test('a runtime that fails to start is not re-forked on every request until the 
   await new Promise(resolve => setTimeout(resolve, 600))
   const recovered = await api(`/projects/${project.id}/api/automerge/doc`)
   assert.equal(recovered.status, 200, JSON.stringify(recovered.result))
+})
+
+/** From here until the returned call, a project runtime starts with almost none of Automerge's memory left. */
+function fillRuntimeMemory() {
+  const { NODE_OPTIONS } = process.env
+  process.env.NODE_OPTIONS = `${NODE_OPTIONS ?? ''} --import=${new URL('../support/open-memory-process.js', import.meta.url).href}`
+  process.env.FILL_AUTOMERGE_MEMORY = 'runtime'
+  return () => {
+    if (NODE_OPTIONS === undefined) delete process.env.NODE_OPTIONS
+    else process.env.NODE_OPTIONS = NODE_OPTIONS
+    delete process.env.FILL_AUTOMERGE_MEMORY
+  }
+}
+
+test('a project that needs more memory than Automerge has says so, keeps its files, and opens once there is enough', { timeout: 60000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-client-'))
+  const client = await startClient({ directory, port: 0, deviceName: 'Alice laptop', restartBackoffMs: 60000 })
+  let restoreOptions = () => {}
+  t.after(async () => { restoreOptions(); await client.stop(); await rm(directory, { recursive: true, force: true }) })
+  const api = async (path, body) => {
+    const response = await fetch(`${client.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${client.registry.read().operatorToken}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    return { status: response.status, result: await response.json() }
+  }
+  await api('/identity', { name: 'Alice', email: 'alice@example.test', operationId: 'identity' })
+  const { result: { project } } = await api('/projects', { name: 'Large', operationId: 'create' })
+  const board = `/projects/${project.id}/api/automerge`
+  for (let index = 0; index < 12; index++) {
+    const { status } = await api(`${board}/operations`, { operationId: randomUUID(), type: 'task.create', payload: { title: `Task ${index}`, description: noise(100_000, index) } })
+    assert.equal(status, 200)
+  }
+  const { key } = client.project(project.id)
+  await client.discardRuntime(key, client.runtimes.get(key))
+  const files = join(directory, 'projects', key, 'repo')
+  const before = await fileHashes(files)
+
+  restoreOptions = fillRuntimeMemory()
+  const words = /needs more memory than this version can use\. Its stored files are intact and unchanged\.$/
+  const first = await api(`${board}/status`)
+  assert.deepEqual([first.status, first.result.code], [500, 'OUT_OF_MEMORY'], JSON.stringify(first.result))
+  assert.match(first.result.error, words)
+  const second = await api(`${board}/status`)
+  assert.deepEqual([second.status, second.result.code, second.result.details.cause], [503, 'LOCAL_SERVICE_UNAVAILABLE', 'OUT_OF_MEMORY'])
+  assert.match(second.result.error, /retrying after \d+s\. /)
+  assert.match(second.result.error, words)
+  assert.deepEqual(await fileHashes(files), before)
+
+  restoreOptions()
+  client.startFailures.clear()
+  const { status, result } = await api(`${board}/doc`)
+  assert.equal(status, 200, JSON.stringify(result))
+  assert.equal(Object.keys(result.doc.tasks).length, 12)
+})
+
+test('a join whose project needs more memory than Automerge has ends with that reason, and finishes from the kept download once there is enough', { timeout: 60000 }, async t => {
+  const alice = await fixture(t, 'Alice'), bob = await fixture(t, 'Bob')
+  const { result: { project } } = await alice.api('/projects', { name: 'Large', operationId: 'create' })
+  for (let index = 0; index < 12; index++) {
+    await alice.call(`/projects/${project.id}/api/automerge/operations`, { operationId: randomUUID(), type: 'task.create', payload: { title: `Task ${index}`, description: noise(100_000, index) } })
+  }
+  const { result: { invitation } } = await alice.api(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+  const restoreOptions = fillRuntimeMemory()
+  t.after(restoreOptions)
+  const words = /needs more memory than this version can use\. The downloaded files are intact\.$/
+  await assert.rejects(enroll(bob, alice, invitation), error => {
+    const { code, error: message } = JSON.parse(error.message.split('\n')[0])
+    assert.equal(code, 'OUT_OF_MEMORY', message)
+    assert.match(message, words)
+    return true
+  })
+  const { response, result } = await bob.api('/join', { invitation, operationId: 'join' }, { failure: true })
+  assert.deepEqual([response.status, result.code, result.details.cause], [503, 'LOCAL_SERVICE_UNAVAILABLE', 'OUT_OF_MEMORY'])
+  assert.match(result.error, words)
+
+  restoreOptions()
+  bob.client.startFailures.clear()
+  const joined = await enroll(bob, alice, invitation).catch(error => error)
+  assert.equal(joined.project?.id, project.id, String(joined))
+  const status = await bob.call(`/projects/${project.id}/api/automerge/status`)
+  assert.equal(status.firstDownload.fetchedParts, 0, 'nothing is downloaded again')
 })
 
 test('agent-grant with harness and name enrolls a missing agent on a hub or replica without an invitation, is idempotent, and fails cleanly offline or when revoked', { timeout: 60000 }, async t => {

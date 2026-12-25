@@ -523,7 +523,9 @@ Later edits are saved in the same layout as before: a small incremental chunk,
 or a snapshot once the incremental chunks have reached the snapshot's size. A
 stored chunk that fails validation stops the open with `DAMAGED_STORAGE` and
 leaves every file as it is, to be restored from a
-[cold backup](PARDNER-CLIENT-RECOVERY.md).
+[cold backup](PARDNER-CLIENT-RECOVERY.md). A board whose files are intact but
+that needs more than the 4 GB Automerge can use stops the open with
+`OUT_OF_MEMORY`, which changes no file and calls for no restore.
 
 Local operations are acknowledged only after a disk persistence barrier. Enrolled
 replicas reopen without the hub and reconnect with a fresh machine handshake.

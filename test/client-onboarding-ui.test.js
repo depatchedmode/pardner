@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { chromium, webkit } from 'playwright'
 import { bootstrapPath, createClientApi, projectConfiguration, takeBootstrapGrant } from '../ui-prototype/src/client-api.js'
@@ -515,9 +516,11 @@ for (const engine of [chromium, webkit]) it(`links a second device from the iden
     // Before anything is sent, the page says whose identity this computer joins (#155).
     await form.getByText('This computer will be linked as Alice <alice@example.test> in “Linked board”.').waitFor()
     const operationIds = new Set()
-    let unsignedPoll = false, downloadPoll = false
+    let unsignedPoll = false, downloadPoll = false, cannotOpen = null, polls = 0
     await page.route(`**${CLIENT_API}/join`, route => {
       operationIds.add(route.request().postDataJSON().operationId)
+      polls++
+      if (cannotOpen) return route.fulfill(cannotOpen)
       // After approval the client answers each poll with the first download's progress until it installs.
       if (downloadPoll) return route.fulfill({ status: 503, json: { code: 'FIRST_DOWNLOAD_PENDING',
         error: 'The project is downloading; retry this join with the same operation ID to follow it.',
@@ -550,6 +553,26 @@ for (const engine of [chromium, webkit]) it(`links a second device from the iden
     await downloading.getByText(/Approved to link this computer as Alice <alice@example\.test> in “Linked board”/).waitFor()
     assert.equal(await downloading.getByRole('progressbar', { name: 'Download progress' }).getAttribute('value'), '3')
     await downloading.screenshot({ path: join('output', 'playwright', `first-download-progress-${engine.name()}.png`) })
+    // A downloaded project that cannot be opened ends the wait with the reason, whichever answer brings it. It is not an outage.
+    const reason = 'Pardner could not open the downloaded project: it needs more memory than this version can use. The downloaded files are intact.'
+    const answers = [
+      { status: 500, json: { code: 'OUT_OF_MEMORY', error: reason } },
+      { status: 503, json: { code: 'LOCAL_SERVICE_UNAVAILABLE', error: `Project runtime failed to start; retrying after 4s. ${reason}`, details: { cause: 'OUT_OF_MEMORY' } } },
+      { status: 500, json: { code: 'DAMAGED_STORAGE', error: 'Stored document failed validation and was not opened.' } },
+    ]
+    for (const answer of answers) {
+      cannotOpen = answer
+      await form.getByRole('alert').getByText(answer.json.error, { exact: true }).waitFor({ timeout: 10000 })
+      assert.equal(await downloading.count(), 0)
+      if (answer === answers[0]) await form.screenshot({ path: join('output', 'playwright', `first-download-out-of-memory-${engine.name()}.png`) })
+      const asked = polls
+      await delay(2000)
+      assert.equal(polls, asked, 'the page stops asking')
+      // Trying again continues the same join.
+      cannotOpen = null
+      await form.getByRole('button', { name: 'Link device' }).click()
+      await downloading.waitFor()
+    }
     downloadPoll = false
     await page.getByRole('button', { name: 'Project: Linked board. Switch project' }).waitFor({ timeout: 30000 })
     await page.getByRole('button', { name: /^Alice, human, .*, you\. Open People$/ }).waitFor()

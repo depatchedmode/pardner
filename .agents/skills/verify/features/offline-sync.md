@@ -104,6 +104,9 @@ board and its signature document share.
 and backstop compaction, and interrupted packing with a pinned checkpoint.
 `test/storage-open-compaction.test.js` covers compaction of a store opened
 soft-due.
+`test/storage-open-memory.test.js` opens a board with 200 loose changes under
+random operation IDs in its own process and limits its memory. It also compares
+the loader's two orders over generated histories and damaged files.
 The reopened board has the upstream loader's heads and view, through kills
 during and just after open, with Activity equal once it is derived again;
 overlapping snapshots with concurrent incremental tails load whole. An intact
@@ -119,9 +122,16 @@ checks packing on a reopened document and refusal before the first write
 on an oversized new document. A damaged
 stored chunk refuses to open at the repo and at the runtime with
 `DAMAGED_STORAGE`, every stored file keeps its bytes, and the restored chunk
-opens the whole board. The signed case holds the board read open while
-signature validation fails. The open is checked not to announce every patch of
-the stored document, which pins the private Automerge field the loader relies on.
+opens the whole board. Intact files that need more memory than Automerge has are
+refused with `OUT_OF_MEMORY` instead, also in a first download, and the message
+asks for no restore. A document unlike a board, such as text kept letter by letter,
+is checked to keep the usual loading order, which needs less memory for it. `test/client-onboarding.test.js` checks that the client says
+so and opens the board once there is memory, and that a join ends the same way.
+`test/client-onboarding-ui.test.js` checks that the join page then stops waiting
+and shows the reason. The signed case holds the board
+read open while signature validation fails. The open is checked not to announce
+every patch of the stored document, which pins the private Automerge field the
+loader relies on.
 Not covered: which chunks a damaged store could still yield, and any repair
 tool. `scripts/bench-open.js` times the open by phase on a signed
 10,000-operation fixture; no timing assertion is added to shared-machine

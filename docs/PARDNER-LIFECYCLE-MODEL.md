@@ -1363,3 +1363,24 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
 and `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
+
+## Memory on open mapping review
+
+Only `lib/durable-repo.js` changed among the mapped files, and only where it
+decodes a stored document. `decodeSavedChunks` can now hand Automerge the same
+stored files as one batch of changes, which needs far less memory when a large
+snapshot has many loose changes behind it. When Automerge still runs out of
+memory, the open fails with `OUT_OF_MEMORY` instead of `DAMAGED_STORAGE`.
+
+- Decoding stays one synchronous call before the document's handle has any
+  content. It yields the same heads and the same document, so `mem`, `disk` and
+  `persistedHeads` start where they did.
+- It writes nothing, queues no job and arms no timer. Saves, compaction, the
+  persistence queue and shutdown are the same code.
+- A failed open still rejects, whichever code it carries, so no request is
+  admitted. For `OUT_OF_MEMORY` the handle is left loading, because Automerge
+  usually refuses every later call; the process that asked ends.
+
+Re-reviewed `SyncUp`, `PersistRun`, `BackgroundEnqueue`, `StoreCloseBegin` and
+`StoreCloseComplete`: no guard, effect, atomicity note, anchor, invariant,
+witness or mutation text changed.
