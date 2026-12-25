@@ -274,8 +274,12 @@ for (const uuidAvailable of [true, false]) it(
         await released
         await route.fulfill({ response })
       })
+      // A confirmed write no longer reads the whole board; one refused as stale does.
+      await alice.route('**/automerge/operations', route => route.fulfill({
+        status: 409, contentType: 'application/json', body: JSON.stringify({ code: 'STALE_UPDATE', error: 'The task changed' }),
+      }))
       try {
-        await alice.getByLabel('Comment', { exact: true }).fill('Save while another Actor creates work')
+        await alice.getByLabel('Comment', { exact: true }).fill('Refused while another Actor creates work')
         await alice.getByRole('button', { name: 'Add comment', exact: true }).click()
         const oldSnapshot = await captured
         const created = await host.operate('task.create', { title: 'Arrived during an HTTP refresh' }, 'builder')
@@ -288,9 +292,11 @@ for (const uuidAvailable of [true, false]) it(
         await alice.getByRole('button', { name: 'Edit task', exact: true }).click()
         assert.equal(await newCard.isVisible(), true, 'an older HTTP response must not replace the WebSocket update')
         await alice.getByRole('button', { name: 'Cancel edit', exact: true }).click()
+        await alice.getByLabel('Comment', { exact: true }).fill('')
       } finally {
         releaseSnapshot()
         await alice.unroute('**/automerge/doc')
+        await alice.unroute('**/automerge/operations')
       }
       const output = resolve('output/playwright')
       await mkdir(output, { recursive: true })
@@ -940,23 +946,27 @@ for (const engine of [chromium, webkit]) it(`shows errors where the work is in $
     assert.ok(slot.top >= slot.header - 1, `the page error sits under the header: ${JSON.stringify(slot)}`)
     assert.equal(await page.getByRole('button', { name: 'Dismiss', exact: true }).count(), 0)
     const retry = page.getByRole('button', { name: 'Retry saved request', exact: true })
-    const { promise: refreshReleased, resolve: releaseRefresh } = Promise.withResolvers()
-    const holdRefresh = async route => {
-      await refreshReleased
-      await route.continue()
+    const { promise: answerReleased, resolve: releaseAnswer } = Promise.withResolvers()
+    const holdAnswer = async route => {
+      attempts.push(route.request().postDataJSON())
+      const response = await route.fetch()
+      await answerReleased
+      await route.fulfill({ response })
     }
-    await page.route('**/automerge/doc', holdRefresh)
+    let wholeBoards = 0
+    const countBoards = request => { if (request.url().endsWith('/automerge/doc')) wholeBoards++ }
+    page.on('request', countBoards)
+    await page.route('**/automerge/operations', holdAnswer)
     try {
-      const refreshing = page.waitForRequest('**/automerge/doc')
+      const retrying = page.waitForRequest('**/automerge/operations')
       await retry.click()
-      await refreshing
+      await retrying
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-      assert.equal(await retry.isVisible(), true, 'retry stays visible while the confirmed board is loading')
-    } finally {
-      releaseRefresh()
-      await page.unroute('**/automerge/doc', holdRefresh)
-    }
+      assert.equal(await retry.isVisible(), true, 'retry stays visible until the write is confirmed')
+    } finally { releaseAnswer() }
     await retry.waitFor({ state: 'hidden' })
+    page.off('request', countBoards)
+    assert.equal(wholeBoards, 0, 'the live board already shows the write, so the whole board is not read again')
     assert.equal((await task(taskId)).comments.filter(comment => comment.content === 'Replay this comment once').length, 1)
     assert.equal(attempts.length, 3)
     assert.deepEqual(attempts[0], attempts[2])
