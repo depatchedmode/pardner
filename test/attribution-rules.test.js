@@ -1,4 +1,4 @@
-import { it } from 'node:test'
+import { it as alone } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -11,6 +11,7 @@ import { VerificationDeferred, machineActors, machineIndex } from '../lib/attrib
 import { ChangeLog } from '../lib/change-log.js'
 import { generateMachineKey } from '../lib/machine-key.js'
 import { actorId as actorFor } from '../lib/client-identity.js'
+import { concurrentTests } from '../support/concurrent-tests.js'
 import { admitMembers, hubRuntime, replicaRuntime, testProject } from '../support/machines.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { plain, requireValue } from '../lib/workspace-schema.js'
@@ -22,6 +23,9 @@ import { actors, bareMember, entryOf, eventually, execute, operationOf, relay, s
 
 // The rules that make a signer line mean "this machine signed exactly this content" (docs/PARDNER-TRUST-DESIGN.md,
 // section 3), for every peer, even when another member's client writes unusual but well-formed data.
+
+// Each test has its own hub and replicas and mostly waits for them. Those that patch what others share or count calls run alone.
+const it = concurrentTests('attribution rules', 4)
 
 /**
  * Makes `shard` one map again on the hub, in as many passes as its candidates take (each verifies at most
@@ -225,7 +229,7 @@ it('many concurrent maps for one signature shard hide no signature on any peer; 
   })
 })
 
-it('reading a signature shard materialises its concurrent values once per change to that shard, not once per read', { timeout: 90000 }, async () => {
+alone('reading a signature shard materialises its concurrent values once per change to that shard, not once per read', { timeout: 90000 }, async () => {
   await withHub(async ({ server, replica, bare }) => {
     const writer = await replica(0)
     const { result } = await execute(writer, 'Read many times')
@@ -252,7 +256,7 @@ it('reading a signature shard materialises its concurrent values once per change
   })
 })
 
-it('an exception in a background attribution task is contained, logged and shown in status, and the work resumes', { timeout: 90000 }, async () => {
+alone('an exception in a background attribution task is contained, logged and shown in status, and the work resumes', { timeout: 90000 }, async () => {
   await withHub(async ({ server, replica }) => {
     const writer = await replica(0)
     const add = server.store.signatureCache.add.bind(server.store.signatureCache)
@@ -324,20 +328,18 @@ it('a repair that fails stays pending and is retried until the entry is put back
       if (entries.some(entry => entry.hash === hash) && failures < 2) { failures++; throw new Error('simulated write failure') }
       return write(entries)
     }
-    const error = console.error
-    console.error = () => {}
     try {
       server.store.workspace.signatures.update(doc => A.merge(doc, A.change(A.clone(vandal.signatures.doc()), d => { delete d[shardOf(hash)][hash] })))
       await eventually(() => failures >= 1, 'the repair was never attempted')
       await eventually(() => storedSignatures(server.store.workspace.signatures.doc(), hash).length, 'the failed repair was dropped instead of retried')
     } finally {
       attribution.writeEntries = write
-      console.error = error
     }
-  })
+    // Its own logger keeps the injected failures out of the test output.
+  }, { hubOptions: { attribution: { ...timing, logger: { error() {} } } } })
 })
 
-it('a member asks the hub about every change it has no verdict for, in turn, so one batch cannot starve the rest', { timeout: 120000 }, async () => {
+alone('a member asks the hub about every change it has no verdict for, in turn, so one batch cannot starve the rest', { timeout: 120000 }, async () => {
   await withHub(async ({ replica, bare }) => {
     const reader = await replica(1)
     const asked = [], answered = new Map()
@@ -516,6 +518,8 @@ function signaturesAt(doc, heads, hash) {
 it('a replica asks the hub to acknowledge one pair of heads captured when its outbox is empty, so a change made while it saves is in neither', { timeout: 60000 }, async () => {
   await withHub(async ({ replica }) => {
     const writer = await replica(0)
+    // An acknowledgement already under way would make its change after its own request, and none would follow.
+    await eventually(() => !writer.syncing, 'the first acknowledgement never finished')
     const requests = []
     const requestHub = writer.requestHub.bind(writer)
     writer.requestHub = (path, options) => {
@@ -548,7 +552,7 @@ it('a replica asks the hub to acknowledge one pair of heads captured when its ou
   })
 })
 
-it('a write whose signature cannot be saved in the local signature cache is not acknowledged; its retry is, once the signature is saved', { timeout: 60000 }, async () => {
+alone('a write whose signature cannot be saved in the local signature cache is not acknowledged; its retry is, once the signature is saved', { timeout: 60000 }, async () => {
   await withHub(async ({ replica }) => {
     const writer = await replica(0)
     const add = writer.signatureCache.add.bind(writer.signatureCache)
@@ -781,7 +785,7 @@ it('an equivocation report shown before both signatures arrived becomes proven w
   })
 })
 
-it('a reopened replica derives only the changes it has no stored entry for, and shows the same entries', { timeout: 90000 }, async () => {
+alone('a reopened replica derives only the changes it has no stored entry for, and shows the same entries', { timeout: 90000 }, async () => {
   await withHub(async ({ root, project, server, replica, bare }) => {
     const directory = join(root, 'reopened-reader')
     let reader = await replica(1, { directory })
@@ -843,7 +847,7 @@ it('a valid signature among concurrent values for its shard that arrive before i
   })
 })
 
-it('a change with many candidate signatures has them read once for each state of the signature document, however many times it is looked up, and at most 16 are kept while its signer is unknown', { timeout: 90000 }, async () => {
+alone('a change with many candidate signatures has them read once for each state of the signature document, however many times it is looked up, and at most 16 are kept while its signer is unknown', { timeout: 90000 }, async () => {
   await withHub(async ({ project, server, bare }) => {
     const bob = await bare(1)
     await eventually(() => bob.signatures.doc().v, 'Bob never synced')
@@ -1035,7 +1039,7 @@ it('a genuine signature behind sixteen identical junk values in a candidate list
   })
 })
 
-it('a change whose signature sits among hundreds of invalid candidates is examined within the per-slice bound, resumed across slices, each value once, and signed', { timeout: 120000 }, async () => {
+alone('a change whose signature sits among hundreds of invalid candidates is examined within the per-slice bound, resumed across slices, each value once, and signed', { timeout: 120000 }, async () => {
   // A small memo of checks: the change under examination keeps its results, so no candidate is verified twice.
   await withHub(async ({ project, server, bare }) => {
     const attribution = server.store.attribution
@@ -1068,7 +1072,7 @@ function prepared(member, title, base = member.board.doc()) {
   return { doc, hash: A.getHeads(doc)[0] }
 }
 
-it('an equivocation under an actor ID of any length is saved, and checking goes on; a report the cache refuses is not retried forever', { timeout: 120000 }, async () => {
+alone('an equivocation under an actor ID of any length is saved, and checking goes on; a report the cache refuses is not retried forever', { timeout: 120000 }, async () => {
   await withHub(async ({ root, project, server, bare }) => {
     const actor = 'ab'.repeat(120)
     const bundle = await equivocate({ root, project, server }, { refuser: 'second', sign: false, actor })
@@ -1107,7 +1111,7 @@ it('an equivocation under an actor ID of any length is saved, and checking goes 
   })
 })
 
-it('any one step of a background slice may keep failing: an honest signed change is still verified within three slices, and a repeating failure redraws nothing', { timeout: 240000 }, async () => {
+alone('any one step of a background slice may keep failing: an honest signed change is still verified within three slices, and a repeating failure redraws nothing', { timeout: 240000 }, async () => {
   await withHub(async ({ project, server, bare }) => {
     const attribution = server.store.attribution
     const member = await bare(0)
