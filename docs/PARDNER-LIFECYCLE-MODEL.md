@@ -1363,3 +1363,12 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
 and `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
+
+## Past patch release mapping review (2026-12-25)
+
+`lib/durable-repo.js` gained `releasePastPatches`, a synchronous change listener
+that drops the patches Automerge keeps for the version before the current one,
+and `lib/workspace-runtime.js` adds it to the board and signature handles after
+they open. It writes nothing to a document, awaits nothing and touches neither
+saved nor acknowledged heads. No guard, effect, atomicity note, anchor,
+invariant, witness or mutation text changed.
