@@ -110,11 +110,35 @@ Production retries start at one second and reach a four-second cap.
 | 3, 4 | Reserved for sealed ping and pong in #258. Empty payload. |
 
 The WebSocket limit is 100 MiB including the type and tag. WebSocket control
-ping/pong every five seconds keeps the route open until #258. A replica drops
-the socket and dials again when nothing has arrived for 15 s, three pings, since
-a hub that sleeps or loses its network closes nothing. Any bytes count, so a long
-message is not cut. After 10 s of silence the replica sends a WebSocket ping of
-its own, so a route that keeps the hub's pings to itself is not cut for being idle.
+ping/pong every five seconds keeps the route open until #258. Bytes, not only
+pongs, show that the other end is there: a ping or its answer waits behind a
+message that is still on its way, which on a slow link can take minutes.
+
+- The hub cuts a machine when three of its pings brought nothing back, so 15 to
+  20 s after the last byte. A shorter limit would cut a slow link that loses
+  packets: nothing arrives on it until the lost one has been sent again. The
+  hosting client passes on only whole messages, so it answers the project
+  runtime's ping as soon as any bytes arrive from the machine. It also pings the
+  machine after every 16 KiB of a long message it sends.
+- A replica drops the socket and dials again when nothing has arrived for 15 s,
+  three pings, since a hub that sleeps or loses its network closes nothing.
+  After 10 s of silence it sends a WebSocket ping of its own, so a route that
+  keeps the hub's pings to itself is not cut for being idle.
+- A replica sends its own long messages in fragments of 16 KiB with an unasked
+  pong after each, and pongs every 2 s while bytes arrive. A hub from before this
+  rule, which counts only pongs, therefore keeps it too.
+- When a machine opens a second session, the hub pings the first with a payload.
+  That answer proves two live copies and is reported. While bytes still arrive
+  the hub keeps asking every 3 s; after 3 s without any it cuts the first. The
+  report is for accidental copies, such as a restored backup: an altered client
+  that keeps sending bytes and withholds the answer is neither reported nor cut.
+
+A trickle of bytes holds a connection no longer than answering pings does, and
+gains nothing before admission: the handshake limit of 10 s and the join limit
+of 5 s count from their start. After that, membership, which ends the session
+when it ends, the 100 MiB message limit and the hosting client's limit of 512
+machine sockets per project bound what a member can hold.
+
 While cut off, a replica dials after 1 s, 2 s and then every 4 s. An
 authenticated answer to one of its HTTP requests shows the hub is back, so it
 then dials at once, at most once between two of those dials. The adapter
@@ -354,8 +378,13 @@ answers with `manifest` (the signed manifest), part frames, `install-grant`,
 part and an optional `retryMs`. Each reply names its request's manifest, and a
 part also its ordinal and request ID. A reply that answers no outstanding
 request, or any other message, cuts the socket. The receiver keeps at most four
-parts outstanding and cuts the session when a part makes no progress for 30
-seconds; it resumes on a new, freshly admitted session.
+parts outstanding and cuts the session when they make no progress for 30
+seconds: less than 16 KiB has arrived, which the hub's pings do not add up to.
+It resumes on a new, freshly admitted session. The hub cuts a session on which
+no request has arrived for 120 seconds. The last request goes out while up to
+four parts are still to come, so below about 300 kbit/s a session can be cut
+near its end. The parts that arrived are kept and a retry fetches the others, as
+long as the link carries at least one 1 MiB part in that time (70 kbit/s).
 
 The manifest is canonical JSON signed under `pardner/first-download/manifest/v1`
 by the hub. It binds the project, both machine IDs and roles, pin and attempt
@@ -420,7 +449,8 @@ needs independent evidence to detect a lie. A stale replica may still accept
 an authorized removal from an admin it has yet to learn was removed
 ([#255](https://github.com/depatchedmode/pardner/issues/255)). The shipped hub's
 WebSocket ping proves reachability only to the relay path: something on that
-path that keeps sending pings can make a silent hub look connected. A hub,
+path that keeps sending pings can make a silent hub look connected, and
+something that keeps sending bytes can make a silent machine look connected. A hub,
 or anything on the path, that sends a byte at least every 10 s can hold a request open.
 A replica's persistence acknowledgement and its attribution lookups each keep
 one request in flight, so such a hub delays their next attempt. Local work

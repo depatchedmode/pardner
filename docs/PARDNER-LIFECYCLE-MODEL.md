@@ -1363,3 +1363,25 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
 and `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
+
+## Slow link liveness mapping review
+
+Only `automerge-sync-server.js` changed among the mapped files. `acceptMachine()`
+now takes the TCP socket under the machine's WebSocket and notes when bytes last
+arrived on it, in place of noting pongs. The duplicate-machine probe sends its
+ping with a payload, takes only that payload as proof of a second live session,
+and asks again while bytes still arrive on the first one. A session has at most
+one such probe at a time, which leaves no listener behind when it ends.
+
+- `UpgradeArrive`: the stopping check still runs before `handleUpgrade`. The
+  extra argument comes from the same callback.
+- `StopBegin`: machine sockets are still terminated synchronously before the
+  first `await` in `stop()`. The probe's timer is now cleared when its socket
+  closes; before, it could still be pending after that.
+- `Arrive`, `Respond`, `ReclaimIdle`, `IdleConnectionEnds`, `ListenerClosed` and
+  `StoreCloseBegin`: no HTTP route, listener, acknowledgement or store call
+  changed.
+
+A connection that is kept longer carries the same sealed messages, and `SyncUp`
+and `SyncDown` already allow any delay. No guard, effect, atomicity note, anchor,
+invariant, witness or mutation text changed.

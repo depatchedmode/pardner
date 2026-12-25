@@ -14,6 +14,7 @@
 import { WebSocketServer } from 'ws'
 import { HubNetworkAdapter } from './lib/native-network.js'
 import { serveDownload } from './lib/first-download-session.js'
+import { noteArrivals } from './lib/socket-liveness.js'
 import { WorkspaceRuntime } from './lib/workspace-runtime.js'
 import { WorkspaceWaits } from './lib/workspace-wait.js'
 import { WORK_PARAMS } from './lib/work-read.js'
@@ -40,6 +41,8 @@ const REQUEST_LIMIT = '100kb'
 const MACHINE_ROUTES = new Set([AUTOMERGE_PATHS.syncAck, '/automerge/attribution'])
 /** How long a second sync session for one machine waits for the first to answer a ping before the first is presumed gone. */
 const DUPLICATE_PROBE_MS = 3000
+/** Marks the probe's ping, so that only its own answer proves a second live session. */
+const DUPLICATE_PROBE = Buffer.from('duplicate?')
 const DOCUMENT_UPDATE_WINDOW_MS = 50
 const HUB_WAITING_MESSAGE = 'This hub was restored or fell behind, and waits to catch up with a current member machine before it serves another machine. '
   + 'If no machine holds newer state, its operator can run pardner client resume --project ID on the hub.'
@@ -583,9 +586,8 @@ class AutomergeSyncServer {
    * and only a member that saw a later state of this hub vouches for catching
    * up. Every other machine is refused.
    */
-  async acceptMachine(ws) {
-    ws.isAlive = true
-    ws.on('pong', () => { ws.isAlive = true })
+  async acceptMachine(ws, socket) {
+    noteArrivals(ws, socket)
     try {
       const { initiator, frames, phase } = await respondHandshake(ws, { key: this.store.machineKey, projectId: this.store.manifest.workspaceId, role: 'hub',
         acceptRoute: route => this.routes().ws.includes(route), phases: this.store.pins ? ['sync', 'download'] : ['sync'],
@@ -645,7 +647,9 @@ class AutomergeSyncServer {
    * Tracks one machine's live sync sessions. A second session for a machine
    * that already has one is either a reconnect (the first no longer answers
    * a ping and is closed) or two live copies of one machine, such as a backup
-   * running beside its original: that is reported, not refused (#165).
+   * running beside its original: that is reported, not refused (#165). While
+   * bytes still arrive on the first, its answer may be behind them, so the
+   * decision waits.
    */
   registerSyncSession(machineId, ws) {
     const live = this.syncSessions.get(machineId) ?? new Set()
@@ -672,17 +676,40 @@ class AutomergeSyncServer {
   }
 
   probeDuplicate(machineId, other) {
-    const answered = () => {
+    // One answer serves every session opened meanwhile, so a copy that keeps reconnecting starts no more probes.
+    if (other.probed) return
+    other.probed = true
+    let timer = null
+    const stop = () => {
       clearTimeout(timer)
+      timer = null
+      other.probed = false
+      other.off('pong', answered)
+      other.off('close', stop)
+    }
+    const answered = data => {
+      if (!data.equals(DUPLICATE_PROBE)) return
+      stop()
       if (other.readyState !== other.OPEN || (this.syncSessions.get(machineId)?.size ?? 0) < 2) return
       const previous = this.duplicates.get(machineId)
       this.duplicates.set(machineId, { machineId, detectedAt: previous?.detectedAt ?? new Date().toISOString(), lastSeenAt: new Date().toISOString() })
       this.recordSecurityEvent('duplicateMachine', 'Two live sync sessions for one machine: a copied client directory may be running beside its original')
       this.reportDuplicates()
     }
-    const timer = setTimeout(() => { other.off('pong', answered); other.terminate() }, DUPLICATE_PROBE_MS)
-    other.once('pong', answered)
-    try { other.ping() } catch { clearTimeout(timer); other.terminate() }
+    const ask = () => {
+      const since = performance.now()
+      // If this process was busy, an answer may be waiting unread. It is read before the check runs.
+      timer = setTimeout(() => setImmediate(() => {
+        if (!timer) return
+        if (other.heardAt >= since) return ask()
+        stop()
+        other.terminate()
+      }), DUPLICATE_PROBE_MS)
+      try { other.ping(DUPLICATE_PROBE) } catch { stop(); other.terminate() }
+    }
+    other.on('pong', answered)
+    other.once('close', stop)
+    ask()
   }
 
   /**
@@ -1196,7 +1223,7 @@ class AutomergeSyncServer {
       const target = pathname === NATIVE_AUTOMERGE_WS_PATH ? this.nativeWsServer : this.wssJson
       target.handleUpgrade(req, socket, head, ws => {
         // Another machine reaches Automerge only after the machine handshake on its socket.
-        if (target === this.nativeWsServer) return void this.acceptMachine(ws)
+        if (target === this.nativeWsServer) return void this.acceptMachine(ws, socket)
         target.emit('connection', ws, req)
       })
     }
