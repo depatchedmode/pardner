@@ -333,6 +333,10 @@ Members keep working, and so do their agents on accepted work:
   `syncPending: true`. `syncError` gives the cause, for example
   `Unexpected server response: 502` from a gateway with no hub behind it, and
   `acknowledgementError` reads `Project authority unavailable; retry this attempt`.
+- **A slow link is not an outage.** Once the hub has admitted a member, neither end
+  drops a connection on which bytes still arrive, so a long catch-up finishes, as
+  does a first download at 100 kbps or more. A member
+  that sleeps or leaves the network shows as offline after 15 to 20 seconds.
 - **A sleeping hub is noticed within about 15 seconds.** It closes no
   connections, so a member counts it gone, with `hubConnected: false`, once
   nothing has arrived for 15 s. Behind a gateway that answers WebSocket pings

@@ -1363,3 +1363,15 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
 and `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
+
+## Slow sync links mapping review (2026-12-25)
+
+Only `automerge-sync-server.js` changed among the mapped files, and only where
+it hands a native socket to `acceptMachine`. That now also takes the socket's
+TCP connection, so `HubNetworkAdapter.watch` can count its bytes as life. The
+watch replaces the pong flag the
+keepalive read, and the keepalive still only terminates a silent client. The
+`stopping` check, the admission order and `stop()` terminating every native
+client are unchanged (`UpgradeArrive`, `IdleConnectionEnds`, `StopBegin`,
+`ListenerClosed`). No guard, effect, atomicity note, anchor, invariant, witness
+or mutation text changed.

@@ -119,10 +119,9 @@ it('a slow sealed welcome can finish within the handshake budget while local rea
   hub.connect('hub', {})
   const slow = new AbortController()
   let dials = 0
-  server.on('connection', socket => {
+  server.on('connection', (socket, request) => {
     dials++
-    socket.isAlive = true
-    socket.on('pong', () => { socket.isAlive = true })
+    hub.watch(socket, request.socket)
     void respondHandshake(socket, { projectId: project.projectId, key: project.owner, role: 'hub', acceptRoute: () => true,
       admit: async () => { await delay(5200, undefined, { signal: slow.signal }); return { records: project.all } } })
       .then(({ frames, initiator }) => hub.admit(frames, initiator.machineId)).catch(() => socket.terminate())

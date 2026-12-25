@@ -1,5 +1,6 @@
 import { createServer, request } from 'node:http'
 import { createServer as createTcpServer, connect } from 'node:net'
+import { Transform } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 
 /**
@@ -13,6 +14,7 @@ export class NetworkGate {
     this.targetWs = new URL(wsUrl ?? httpUrl)
     this.connected = true
     this.silent = false
+    this.bytesPerSecond = 0
     this.sockets = new Set()
     this.tunnels = new Set()
     this.drops = []
@@ -69,7 +71,7 @@ export class NetworkGate {
 
   /** Relays between two sockets, and closes each with the other unless the gate is silent. */
   tunnel(socket, upstream) {
-    socket.pipe(upstream).pipe(socket)
+    socket.pipe(this.pace()).pipe(upstream).pipe(this.pace()).pipe(socket)
     for (const [near, far] of [[socket, upstream], [upstream, socket]]) {
       this.tunnels.add(near)
       near.on('close', () => {
@@ -78,6 +80,17 @@ export class NetworkGate {
       })
     }
   }
+
+  /** One direction of a tunnel, held to `throttle()`'s rate. */
+  pace() {
+    return new Transform({ transform: (chunk, _encoding, done) => {
+      if (!this.bytesPerSecond) return done(null, chunk)
+      setTimeout(done, chunk.length / this.bytesPerSecond * 1000, null, chunk)
+    } })
+  }
+
+  /** A slow link: from now on each direction of every sync socket carries at most this many bytes a second; 0 ends it. */
+  throttle(bytesPerSecond) { this.bytesPerSecond = bytesPerSecond }
 
   forward(incoming, outgoing, drop, body) {
     const upstream = request(new URL(incoming.url, this.targetHttp), {
