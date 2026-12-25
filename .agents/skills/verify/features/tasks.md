@@ -56,6 +56,14 @@ Reading one task, vein or goal finds its operations through the same index.
 text, with reading every operation: over generated histories, stored entries no
 write path makes, a pending save, a crash that loses it, a reopen, and a damaged
 index.
+
+The other lists (`goals`, `veins`, `tasks` without `--assignee`, `branches`,
+`actors`, `activity`, `timeline`, `diff`, `mentions pickups`, `trace task`) and the
+agent bridge read one part of the board through `GET /automerge/doc?part=`
+(`lib/board-part.js`). `test/board-part.test.js` (in `test:runtime`) compares every
+part with the full board over generated histories, and what every command prints
+with what it prints from a service that only has the full board, straight after an
+edit, after a reopen, and while the Activity index is rebuilt, behind or damaged.
 `node scripts/bench-work.js` compares bytes, latency, peak memory and snapshot
 builds with the full board read on boards of 100 and 10,000 operations.
 
