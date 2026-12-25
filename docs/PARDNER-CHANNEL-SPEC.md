@@ -71,6 +71,17 @@ reconnects and HTTP acknowledgement polling. An opaque close code, including
 failure details in local diagnostics. The hub stops serving as soon as it learns the
 removal. Work already on disk remains there.
 
+**Records the initiator holds (#421).** The initiator's confirmation, sealed
+over WebSocket and bound to the signed answer over HTTP, carries `holds`: the
+base64url SHA-256 of `pardner/records-held/v1` followed by the canonical sorted
+list of the record IDs it has saved. It is left out when there are none. When
+the hub's own records give the same value, its `welcome` has an empty `records`
+list, so a reconnect costs the same however long the history is. The initiator
+then judges both machines from the records it saved, exactly as it otherwise
+judges its own with the offered ones: `holds` changes what is sent, never what is
+checked. A machine that is behind or ahead by any record gets the whole list.
+An older hub ignores `holds` and an older initiator never sends it.
+
 **Proof limits (#316).** Before evaluating any of them, the initiator bounds
 the records of a `welcome` and of a refusal to 4,000 records and 16 MiB of
 canonical JSON, in both phases and over HTTP (`welcome` in the session
