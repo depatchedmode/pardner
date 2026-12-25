@@ -37,7 +37,10 @@ repository, and a thread mapping below the initial viewport. It checks inline
 errors across successful background reads, dismissal and corrected submissions.
 
 `node --test test/issue-links.test.js test/pardner-cli-issues.test.js` covers issue
-links through the API, two merged replicas and the CLI.
+links through the API, two merged replicas and the CLI. It also checks that a link
+reads no stored operation, and that an unlink finds the links a read of every
+operation finds, whether the operation index is current, behind, missing or damaged,
+and that it reads no change when the index is far behind.
 
 ## Gotchas
 
