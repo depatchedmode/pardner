@@ -9,6 +9,7 @@ import { startClient } from '../lib/client-service.js'
 import { CLIENT_API } from '../lib/client-identity.js'
 import { peopleListing } from '../lib/client-people.js'
 import { joinApproved } from '../support/enrollment.js'
+import { sharedRuntime } from '../support/shared-runtime.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
 
 // The People view, leaving, profiles and the removed state (#198, #152, #154, #175, #183), on real client services.
@@ -17,7 +18,7 @@ import { sameComputerRoute } from '../support/client-workspace.js'
 async function participant(t, name, { identity = true } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-people-'))
   // An explicit loopback route: the Human and My device invitations here are used by another client on this computer (#162).
-  const client = await startClient({ directory, ...await sameComputerRoute(), deviceName: `${name} laptop`, gitDirectory: directory })
+  const client = await startClient({ directory, ...await sameComputerRoute(), deviceName: `${name} laptop`, gitDirectory: directory, spawnRuntime: sharedRuntime })
   t.after(async () => { await client.stop(); await rm(directory, { recursive: true, force: true }) })
   const request = async (path, body) => {
     const response = await fetch(`${client.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST', signal: AbortSignal.timeout(30000),
@@ -167,7 +168,7 @@ test('removal is shown as removed, with who removed it, to everyone and to the r
   // After a restart the removed project is still listed, with the same facts.
   const directory = carol.client.registry.directory, carolId = carol.personId
   await carol.client.stop()
-  const reopened = await startClient({ directory, port: 0 })
+  const reopened = await startClient({ directory, port: 0, spawnRuntime: sharedRuntime })
   // Stopped before the fixture removes this directory: after hooks run in the order they were added, so a hook here
   // would run after the removal, which then races the running client and can leave it running.
   try {

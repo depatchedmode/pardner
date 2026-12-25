@@ -12,6 +12,7 @@ import { decodeInvitation, encodeInvitation, tunnelRefusal } from '../lib/enroll
 import { TAILCAT_VERSION } from '../lib/tailcat.js'
 import { joinApproved } from '../support/enrollment.js'
 import { TUNNEL_ADDRESS as ADDRESS, fakeTunnel, holdAdvertisedPort } from '../support/fake-tunnel.js'
+import { sharedRuntime } from '../support/shared-runtime.js'
 
 // Sharing a hosted project over a managed route (lib/client-share.js, prototype of #251). The tunnel driver here is
 // a stand-in: `serve` hands out an address and `forward` is a plain TCP relay between two loopback ports, so these
@@ -20,7 +21,7 @@ import { TUNNEL_ADDRESS as ADDRESS, fakeTunnel, holdAdvertisedPort } from '../su
 async function person(t, name, options = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), 'pardner-share-'))
   const tunnel = options.tunnel ?? fakeTunnel()
-  const client = await startClient({ directory, port: 0, deviceName: `${name} laptop`, tunnel, tunnelProbeMs: 150, commit: 'c'.repeat(40),
+  const client = await startClient({ spawnRuntime: sharedRuntime, directory, port: 0, deviceName: `${name} laptop`, tunnel, tunnelProbeMs: 150, commit: 'c'.repeat(40),
     setupAgent: { harnessId: 'openai-codex', name: `${name} agent` } })
   t.after(async () => { await client.stop(); await rm(directory, { recursive: true, force: true }) })
   if (!options.directory) await holdAdvertisedPort(client)
