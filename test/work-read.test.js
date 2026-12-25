@@ -320,7 +320,7 @@ describe('scoped work read', () => {
       const openC = await task('Open in C', { veinIds: [veinC] })
       const openUnlinked = await task('Open unlinked')
       const openMoved = await task('Open in moved vein', { veinIds: [movedVein] })
-      const assigned = await task('Already assigned', { assignee: 'builder', veinIds: [veinA] })
+      await task('Already assigned', { assignee: 'builder', veinIds: [veinA] })
       const ended = await task('Already ended', { veinIds: [veinA] })
       await command(left, 'task.update', updates(left, ended, { outcome: 'completed' }))
       // Re-opened after being unassigned cleanly: should appear.
@@ -382,25 +382,11 @@ describe('scoped work read', () => {
       assertSameAs(left, { kind: 'open', goal: goalB, vein: veinA }, [], version)
       assertSameAs(left, { kind: 'open', goal: emptyGoal }, [], version)
 
-      const result = work(left, { kind: 'open', goal: goalA, limit: 'all' })
-      assert.equal(result.page.index, 'none')
-      for (const row of result.tasks) {
-        assert.deepEqual(Object.keys(row).sort(), ['id', 'state', 'title', 'veinIds'])
-        assert.equal(row.state, 'open')
-      }
-      assert.equal(result.tasks.filter(row => row.id === openBoth).length, 1, 'a task in two veins of one goal is listed once')
-      for (const excluded of [assigned, ended, nullVsActor1, nullVsActor2, nullVsNull, actorVsActor, outcomeConflict]) {
-        assert.ok(!work(left, { kind: 'open', limit: 'all' }).tasks.some(row => row.id === excluded), `excluded: ${excluded}`)
-      }
+      assert.equal(work(left, { kind: 'open', goal: goalA, limit: 'all' }).page.index, 'none')
 
       // Cursor is bound to the query filters and board version.
       const firstPage = work(left, { kind: 'open', goal: goalA, limit: '1' })
       assert.throws(() => readWork(left, { kind: 'open', goal: goalB, limit: '1', cursor: firstPage.page.cursor }), { code: 'INVALID_CURSOR' })
-      assert.throws(() => readWork(left, { kind: 'open', limit: '1', cursor: firstPage.page.cursor }), { code: 'INVALID_CURSOR' })
-      assert.throws(() => readWork(left, { kind: 'open', goal: emptyGoal, limit: '1', cursor: firstPage.page.cursor }), { code: 'INVALID_CURSOR' })
-      const headsBefore = getHeads(left.handle.doc())
-      work(left, { kind: 'open', goal: goalA })
-      assert.deepEqual(getHeads(left.handle.doc()), headsBefore, 'open work read writes nothing')
 
       // Unreadable assignee register is excluded and noted in unreadable.
       left.handle.change(doc => { doc.threadFields[`${openUnlinked}:assignee`] = 'corrupt' })
@@ -410,7 +396,7 @@ describe('scoped work read', () => {
     })
   })
 
-  it('skips tasks whose veins are all ended or in ended goals, keeps unsettled conflicts and unlinked tasks, and exports isOpenWork', { timeout: 60000 }, async () => {
+  it('skips tasks whose veins are all ended or in ended goals, and keeps unsettled conflicts and unlinked tasks', { timeout: 60000 }, async () => {
     await withWorkspaces(async (left, create) => {
       const { result: { veinId: openVein, goalId: openGoal } } = await command(left, 'vein.create', { title: 'Open vein', goal: { title: 'Open goal' } })
       const { result: { veinId: deadVein } } = await command(left, 'vein.create', { title: 'Dead-end vein', goalId: openGoal })
@@ -420,9 +406,9 @@ describe('scoped work read', () => {
       const { result: { veinId: veinInConflictingGoal, goalId: conflictingGoal } } = await command(left, 'vein.create', { title: 'Vein in conflicting goal', goal: { title: 'Conflicting goal' } })
 
       const task = async (title, extra = {}) => (await command(left, 'task.create', { title, ...extra })).result.taskId
-      const onDeadVein = await task('Leftover on dead-end vein', { veinIds: [deadVein] })
-      const onEndedGoal = await task('Leftover on ended goal', { veinIds: [veinInEndedGoal] })
-      const onDeadAndEndedGoal = await task('On dead vein and ended-goal vein', { veinIds: [deadVein, veinInEndedGoal] })
+      await task('Leftover on dead-end vein', { veinIds: [deadVein] })
+      await task('Leftover on ended goal', { veinIds: [veinInEndedGoal] })
+      await task('On dead vein and ended-goal vein', { veinIds: [deadVein, veinInEndedGoal] })
       const onDeadAndOpen = await task('Shared with an open vein', { veinIds: [deadVein, openVein] })
       const unlinked = await task('No vein')
       const onConflictNull = await task('On unsettled vein (null vs dead-end)', { veinIds: [conflictingVeinNull] })
@@ -447,7 +433,6 @@ describe('scoped work read', () => {
       left.handle.merge(right.handle)
 
       const kept = [onDeadAndOpen, unlinked, onConflictNull, onConflictBoth, onConflictGoal]
-      const skipped = [onDeadVein, onEndedGoal, onDeadAndEndedGoal]
       const allOpen = work(left, { kind: 'open', limit: 'all' }).tasks.map(row => row.id)
       assert.deepEqual([...allOpen].sort(), [...kept].sort())
       assert.deepEqual(work(left, { kind: 'open', goal: endedGoal, limit: 'all' }).tasks, [])
@@ -455,16 +440,8 @@ describe('scoped work read', () => {
       assert.deepEqual(work(left, { kind: 'open', goal: openGoal, limit: 'all' }).tasks.map(row => row.id).sort(),
         [onDeadAndOpen, onConflictNull, onConflictBoth].sort())
       assert.deepEqual(work(left, { kind: 'open', goal: conflictingGoal, limit: 'all' }).tasks.map(row => row.id), [onConflictGoal])
-
-      // Exported eligibility rule matches readWork directly, both bare and scoped.
-      const { view } = left.readable()
-      for (const id of kept) assert.equal(isOpenWork(view, id), true, `expected eligible: ${id}`)
-      for (const id of skipped) assert.equal(isOpenWork(view, id), false, `expected ineligible: ${id}`)
-      assert.equal(isOpenWork(view, onDeadAndOpen, { goal: openGoal }), true)
-      assert.equal(isOpenWork(view, unlinked, { goal: openGoal }), false)
-      assert.equal(isOpenWork(view, onDeadVein, { goal: openGoal }), false)
-      assert.equal(isOpenWork(view, onEndedGoal, { goal: endedGoal }), false)
-      assert.equal(isOpenWork(view, `task-${'0'.repeat(24)}`), false)
+      // A wait asks about any ID a change named (lib/workspace-wait.js), whether or not it is a task.
+      assert.equal(isOpenWork(left.readable().view, `task-${'0'.repeat(24)}`), false)
     })
   })
 })

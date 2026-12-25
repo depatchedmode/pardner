@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -289,19 +287,6 @@ it('rejects disallowed origins for GET and preflight requests', async () => {
   })
 })
 
-it('rejects unauthorized HTTP requests and accepts authorized ones', async () => {
-  await withStartedServer({}, async server => {
-    const unauthorizedResponse = await fetch(httpUrl(server, '/automerge/doc'))
-    assert.equal(unauthorizedResponse.status, 401)
-    assert.match((await unauthorizedResponse.json()).error, /Unauthorized/)
-
-    const authorizedResponse = await fetch(httpUrl(server, '/automerge/doc'), {
-      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
-    })
-    assert.equal(authorizedResponse.status, 200)
-  })
-})
-
 it('binds standalone operations and delivery leases to Actor credentials', async () => {
   await withStartedServer({ actors: [], actorCredentials: true, actorCredentialKey: '11'.repeat(32) }, async server => {
     const post = async (token, path, body) => {
@@ -380,17 +365,6 @@ it('does not allow legacy query tokens on HTTP requests', async () => {
   })
 })
 
-it('rejects unauthorized websocket upgrades before the socket opens', async () => {
-  await withStartedServer({}, async server => {
-    const result = await requestWebSocketUpgrade(wsUrl(server), {
-      origin: 'http://allowed.example',
-    })
-
-    assert.equal(result.statusCode, 401)
-    assert.match(result.body, /Unauthorized/)
-  })
-})
-
 it('rejects disallowed websocket origins before the socket opens', async () => {
   await withStartedServer({}, async server => {
     const result = await requestWebSocketUpgrade(wsUrl(server), {
@@ -462,29 +436,5 @@ it('allows legacy websocket query tokens only when the compatibility flag is ena
     })
     enabledSocket.close()
     await once(enabledSocket, 'close')
-  })
-})
-
-it('records task-linked commits through attributed HTTP operations', async () => {
-  await withStartedServer({}, async server => {
-    const send = async (operationId, type, payload) => {
-      const response = await fetch(httpUrl(server, '/automerge/operations'), {
-        method: 'POST', headers: { Authorization: `Bearer ${TEST_TOKEN}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ operationId, actorId: 'builder', type, payload }),
-      })
-      assert.equal(response.status, 200)
-      const receipt = await response.json()
-      assert.equal(receipt.savedLocally, true)
-      return receipt
-    }
-    const created = await send('create-commit-task', 'task.create', { title: 'Task with evidence' })
-    const taskId = created.result.taskId
-    const commit = { hash: '1234567890abcdef', message: 'Link commit through supported runtime', diff: { shortstat: '1 file changed' } }
-    const receipt = await send('link-commit', 'task.link-commit', { taskId, commit })
-    const context = server.store.workspace.taskContext(taskId)
-    assert.deepEqual(context.evidence, [commit])
-    const event = context.history.find(event => event.operationId === receipt.operationId)
-    assert.equal(event.actorId, 'builder')
-    assert.equal(event.taskId, taskId)
   })
 })

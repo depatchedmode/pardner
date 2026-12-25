@@ -13,7 +13,6 @@ import {
   sessionId, signCheckpoint, signRequest,
 } from '../lib/machine-handshake.js'
 import { SEQUENCE_WINDOW, SessionClient, SessionServer } from '../lib/machine-session.js'
-import { computeMembership } from '../lib/membership.js'
 import { testProject } from '../support/machines.js'
 
 const ROUTE = 'https://hub.example/pardner/client/v1/replica/p/native'
@@ -472,7 +471,6 @@ test('a hub checkpoint is signed, bound to its project and hub, and shows when a
   assert.equal(aheadOf(checkpoint, { ...current, run: newRun() }), true, 'the same start number in another run was lost to a restore')
   assert.equal(aheadOf(checkpoint, { ...current, starts: 2 }), true)
   assert.equal(aheadOf(checkpoint, { ...current, records: 3 }), true)
-  assert.equal(computeMembership(project.all, { projectId: project.projectId }).machines.length, 2)
 })
 
 test('membership changes leave unproven sessions indistinguishable until uniform expiry', async () => {

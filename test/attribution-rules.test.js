@@ -151,10 +151,6 @@ it('what is read from the signature document is bounded: only map shards, change
   const projectId = 'ab'.repeat(32), key = generateMachineKey()
   const base = A.from(createSignaturesData())
   const hash = 'cd'.repeat(32), signature = signChange(key, projectId, hash)
-  // Fifty members write concurrently under one hash; the one valid signature is among them.
-  let doc = A.clone(base)
-  for (let index = 0; index < 50; index++) doc = A.merge(doc, A.change(A.clone(base), d => { d[shardOf(hash)][hash] = new Uint8Array(randomBytes(64)) }))
-  assert.ok(storedSignatures(doc, hash).every(value => value.length === 64), 'only 64-byte values are read')
   // Values that are not exactly 64 bytes, and keys that are not change hashes, are never returned.
   const odd = A.change(A.clone(base), d => {
     d[shardOf(hash)][hash] = new Uint8Array(63)

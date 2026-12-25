@@ -152,6 +152,7 @@ it('the limits count records and the bytes of their canonical JSON, inclusive', 
   assert.equal(proofExcess([{ p: 'x'.repeat(PROOF_MAX_BYTES - 9) }]), 'bytes')
   assert.equal(proofExcess(Array.from({ length: PROOF_MAX_RECORDS }, () => ({}))), null)
   assert.equal(proofExcess(Array.from({ length: PROOF_MAX_RECORDS + 1 }, () => ({}))), 'records')
+  assert.equal(proofExcess(null), 'records')
   const records = [...project.all, profile(1, { extra: ['é', { b: 1, a: 2 }] })]
   assert.equal(proofExcess(records), null)
   assert.equal(sizeOf(records), Buffer.byteLength(canonical(records)))

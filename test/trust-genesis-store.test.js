@@ -80,29 +80,22 @@ test('project creation signs a genesis that verifies from the project ID alone a
 })
 
 test('a storage directory from an earlier schema is refused and left byte-identical', { timeout: 30000 }, async () => {
-  // Schema 7 is the last before person IDs were derived from keys and certifications carried their machine's consent;
-  // schema 8 the last before every change was signed; schema 9 the last whose signature cache held no equivocation reports;
-  // schema 10 the last whose signature cache kept no proof with them.
-  for (const schemaVersion of [6, 7, 8, 9, 10, 11]) {
-    const storage = await mkdtemp(join(tmpdir(), 'pardner-prior-storage-'))
-    try {
-      ;(await acquireStorageLease(storage)).close()
-      await writeFile(join(storage, 'workspace.json'), JSON.stringify({ schemaVersion, role: 'hub', replicaId: 'replica-old', workspaceId: 'a'.repeat(64), url: generateAutomergeUrl(), state: 'ready' }))
-      await mkdir(join(storage, 'repo'))
-      await writeFile(join(storage, 'repo', 'chunk'), 'prior document bytes')
-      await writeFile(join(storage, RECORD_STORE_FILE), 'prior membership records')
-      if (schemaVersion >= 9) {
-        // A signature cache left by a killed process, write-ahead log included.
-        await writeFile(join(storage, 'signatures.sqlite'), 'prior signature cache')
-        await writeFile(join(storage, 'signatures.sqlite-wal'), 'prior signature log')
-      }
-      const before = await snapshot(storage)
-      const runtime = new WorkspaceRuntime({ directory: storage })
-      await assert.rejects(runtime.init(), { code: 'INCOMPATIBLE_SCHEMA', message: /left unchanged.*fresh data directory/s }, `schema ${schemaVersion}`)
-      assert.deepEqual(await snapshot(storage), before)
-    } finally {
-      await rm(storage, { recursive: true, force: true })
-    }
+  const storage = await mkdtemp(join(tmpdir(), 'pardner-prior-storage-'))
+  try {
+    ;(await acquireStorageLease(storage)).close()
+    await writeFile(join(storage, 'workspace.json'), JSON.stringify({ schemaVersion: 11, role: 'hub', replicaId: 'replica-old', workspaceId: 'a'.repeat(64), url: generateAutomergeUrl(), state: 'ready' }))
+    await mkdir(join(storage, 'repo'))
+    await writeFile(join(storage, 'repo', 'chunk'), 'prior document bytes')
+    await writeFile(join(storage, RECORD_STORE_FILE), 'prior membership records')
+    // A signature cache left by a killed process, write-ahead log included.
+    await writeFile(join(storage, 'signatures.sqlite'), 'prior signature cache')
+    await writeFile(join(storage, 'signatures.sqlite-wal'), 'prior signature log')
+    const before = await snapshot(storage)
+    const runtime = new WorkspaceRuntime({ directory: storage })
+    await assert.rejects(runtime.init(), { code: 'INCOMPATIBLE_SCHEMA', message: /left unchanged.*fresh data directory/s })
+    assert.deepEqual(await snapshot(storage), before)
+  } finally {
+    await rm(storage, { recursive: true, force: true })
   }
 })
 

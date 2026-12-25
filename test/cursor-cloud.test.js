@@ -1,4 +1,4 @@
-import { it, after } from 'node:test'
+import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile, symlink, readFile, stat, open as openFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -9,10 +9,6 @@ import { CursorCloudExecution } from '../lib/cursor-cloud-execution.js'
 import { CursorCloudClient, CloudError, parseCloudSSE } from '../lib/cursor-cloud-client.js'
 
 const authority = { actorId: 'builder', taskId: 'task', fromActorId: 'alice' }
-const evidence = []
-after(async () => {
-  if (process.env.PARDNER_CLOUD_FIXTURE_REPORT) await writeFile(process.env.PARDNER_CLOUD_FIXTURE_REPORT, JSON.stringify({ kind: 'deterministic-fixture-only', liveRequests: 0, traces: evidence }, null, 2))
-})
 
 async function fixture(work, options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-cloud-'))
@@ -25,7 +21,7 @@ async function fixture(work, options = {}) {
   const freeze = (id = 'a') => controller.freeze({ executionId: id, ...authority, commit: 'a'.repeat(40), diff: 'diff bytes', tests: 'node --test: passed' })
   const restart = async () => { await controller.close(); controller = new CursorCloudExecution(config) }
   try { await work({ get c() { return controller }, context, config, transport, enqueue, pump, freeze, restart }) }
-  finally { evidence.push({ scenarioIndex: evidence.length + 1, providerSubmissionCount: transport.submissions.length, requests: transport.submissions, reads: transport.reads, events: transport.eventTrace, cancellations: transport.cancels, snapshot: controller.snapshot() }); await controller.close(); await rm(directory, { recursive: true, force: true }) }
+  finally { await controller.close(); await rm(directory, { recursive: true, force: true }) }
 }
 
 it('authorizes route before any receipt or submission; same IDs are idempotent but content reuse is rejected', async () => fixture(async f => {

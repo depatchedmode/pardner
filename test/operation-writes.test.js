@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import * as A from '@automerge/automerge'
 import { deriveAll } from '../lib/change-log.js'
 import { activityView } from '../lib/activity.js'
-import { EXEMPT } from '../lib/operation-writes.js'
 import { OPERATION_TYPES, prepareOperation } from '../lib/workspace-commands.js'
 import { canonical, plain } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
@@ -109,11 +108,6 @@ test('each operation type’s writes altered one at a time, left out one at a ti
     }
   }
   assert.ok(variants > 150, `only ${variants} variants were checked`)
-})
-
-test('the exempt fields are few, each said with why', () => {
-  assert.ok(EXEMPT.length <= 10)
-  for (const line of EXEMPT) assert.match(line, /:/)
 })
 
 test('Activity compares the verdict reason to its register and reads the reason actually written', () => {

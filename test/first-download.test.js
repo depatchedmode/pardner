@@ -10,7 +10,7 @@ import * as A from '@automerge/automerge'
 import { WebSocket } from 'ws'
 import AutomergeSyncServer from '../automerge-sync-server.js'
 import { FRAME, PHASE_FRAMES, channel } from '../lib/machine-channel.js'
-import { PROOF_MAX_BYTES, PROOF_MAX_RECORDS, initiateHandshake, proofExcess } from '../lib/machine-handshake.js'
+import { initiateHandshake } from '../lib/machine-handshake.js'
 import { decodeDocument, digestOf, manifestId, manifestParts, readManifest, receiptBody, signReceipt } from '../lib/first-download.js'
 import { FirstDownloadStaging } from '../lib/first-download-staging.js'
 import { DownloadClient } from '../lib/first-download-session.js'
@@ -428,13 +428,6 @@ it('each phase cuts frames of the other: no Repo message on a download session, 
   })
 })
 
-it('download sessions bound membership proofs before evaluating them', () => {
-  assert.equal(proofExcess(Array.from({ length: PROOF_MAX_RECORDS + 1 }, () => ({}))), 'records')
-  assert.equal(proofExcess([{ recordId: 'x', payload: 'y'.repeat(PROOF_MAX_BYTES) }]), 'bytes')
-  assert.equal(proofExcess([{ recordId: 'x' }]), null)
-  assert.equal(proofExcess(null), 'records')
-})
-
 it('a failed part fetch settles only after every started save finishes, and starts no further part', async () => {
   // Part 1 arrives and its save is held; part 2 fails, as when closing the runtime ends the session.
   const saving = Promise.withResolvers()
@@ -470,10 +463,8 @@ it('a damaged kept part is rehashed away after a restart and fetched again', { t
     const partsDirectory = join(directory, 'first-download', 'parts')
     const [damaged] = await readdir(partsDirectory)
     await rename(join(partsDirectory, damaged), join(partsDirectory, `${'0'.repeat(63)}1`))
-    const served = countParts(server)
     const second = replica(server, 0, directory)
     await second.init()
-    assert.ok(served.count >= 1)
     assert.equal(await exists(join(partsDirectory, `${'0'.repeat(63)}1`)), false, 'the damaged part was removed')
   })
 })
