@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startClient } from '../lib/client-service.js'
 import { joinApproved } from './enrollment.js'
+import { listenBetween } from './ports.js'
 
 const CLIENT_API = '/pardner/client/v1'
 
@@ -28,12 +29,12 @@ export async function eventually(read, message = 'Condition was not met within t
 /**
  * A loopback `publicUrl` for a client whose Human or My device invitations are redeemed by another client on this
  * same computer, as every multi-client fixture does. Without one, those invitations are refused at issue time.
- * The port is reserved by binding and releasing it, so pass both values to `startClient`.
+ * The port is checked by binding and releasing it, so pass both values to `startClient`. It is below the ranges Linux
+ * and macOS hand out on their own (from 32768 and 49152), so no `listen(0)` or outgoing connection takes it meanwhile.
  */
 export async function sameComputerRoute() {
   const server = createServer()
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
-  const { port } = server.address()
+  const port = await listenBetween(server, 20000, 32768)
   await new Promise(resolve => server.close(resolve))
   return { port, publicUrl: `http://127.0.0.1:${port}` }
 }
