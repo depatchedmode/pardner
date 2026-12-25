@@ -6,13 +6,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
-import { change, from, getHeads, ImmutableString } from '@automerge/automerge'
+import { change, clone, from, getChangesMetaSince, getHeads, ImmutableString, merge } from '@automerge/automerge'
 import { ACTIVITY_INDEX_FILE, ActivityIndex } from '../lib/activity-index.js'
 import { ChangeLog, DERIVATION_VERSION } from '../lib/change-log.js'
 import { shardOf, signChange } from '../lib/change-signatures.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
-import { canonical } from '../lib/workspace-schema.js'
+import { canonical, commentView, taskState } from '../lib/workspace-schema.js'
 import { SIGNATURE_CACHE_FILE } from '../lib/signature-cache.js'
+import { ALICE, BOB, actorsOf, board, signedByActor, writeRecords } from '../support/activity-fixture.js'
 import { eventually, execute, unsignedTiming, withHub, writeTask } from '../support/signed-hub.js'
 import { hubRuntime, replicaRuntime, testProject } from '../support/machines.js'
 
@@ -34,6 +35,278 @@ function compareViews(runtime) {
   same(indexed, attributionSummary, 'current writers and trust counts equal the full view')
   return activity
 }
+
+// ---- Catching up on many changes at once ----
+
+const LAPTOP = `${ALICE}${'01'.repeat(8)}`, DESKTOP = `${ALICE}${'03'.repeat(8)}`, BOBS = `${BOB}${'01'.repeat(8)}`
+
+function random(seed) {
+  let state = seed >>> 0
+  return () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 2 ** 32 }
+}
+
+/**
+ * An index over a board whose changes and verdicts the test controls, with `derivations` (a map) already stored.
+ * A `slow` update takes several slices, both to look at the waiting changes and to render them.
+ */
+function indexedBoard(doc, derivations = new Map(), options) {
+  const index = new ActivityIndex(':memory:', options)
+  index.addDerived(derivations)
+  const state = { doc, heads: [], verdicts: new Map() }
+  const log = new ChangeLog({ board: { doc: () => state.doc }, store: index, onEntry: hash => index.changed(hash) })
+  const known = log.entries.has.bind(log.entries)
+  const pause = ms => { for (const until = performance.now() + ms; performance.now() < until;); }
+  const recipe = (slow = false) => {
+    log.entries.has = hash => { if (slow) pause(0.2); return known(hash) }
+    return { actorsOf, recordValid: () => true,
+      stateOf: hash => {
+        if (slow) pause(0.4)
+        return state.verdicts.get(hash) ?? state.signed(hash)
+      },
+      changeOfObject: id => {
+        const [counter, actor] = String(id).split('@')
+        return state.metas.find(meta => meta.actor === actor && meta.startOp <= Number(counter) && Number(counter) <= meta.maxOp)?.hash ?? null
+      } }
+  }
+  const receive = (next, { save = true } = {}) => {
+    // An update reads the board and its verdicts as they are at each step, as the runtime's does.
+    Object.assign(state, { doc: next, signed: signedByActor(next), metas: getChangesMetaSince(next, []) })
+    log.note(getChangesMetaSince(next, state.heads))
+    state.heads = getHeads(next)
+    while (!log.complete) log.slice()
+    if (save) log.save()
+  }
+  log.load(getChangesMetaSince(doc, []))
+  receive(doc)
+  return { index, log, state, receive, update: slow => index.update(log, recipe(slow), () => null),
+    verdict: (hash, value) => { state.verdicts.set(hash, value); index.changed(hash) } }
+}
+
+/** Everything a reader can get from the published cut. */
+function published({ index, state }) {
+  const { entries, total } = index.page({ limit: 100_000 })
+  const subjects = new Set(entries.flatMap(entry => [entry.shows?.taskId, ...(entry.shows?.recordIds ?? [])]).filter(Boolean))
+  return { entries, total, counts: index.counts(), flagged: [...index.flaggedWriterRows()],
+    writers: getChangesMetaSince(state.doc, []).map(({ hash }) => [hash, index.writerEntry(hash)]).sort(),
+    roots: index.rootWriterHashes('branchBases').sort(),
+    subjects: [...subjects].sort().map(subject => [subject, index.page({ subject, limit: 100_000 }).entries.map(entry => entry.id)]) }
+}
+
+async function assertRebuildAgrees(board, message) {
+  const fresh = indexedBoard(board.state.doc, board.log.entries)
+  try {
+    fresh.state.verdicts = board.state.verdicts
+    await fresh.update()
+    same(published(board), published(fresh), message)
+  } finally { fresh.index.close() }
+}
+
+/** Runs one update that takes several slices, calling `between` while it is staged. Returns whether it published. */
+async function updateInSlices(board, between = () => {}) {
+  const { index } = board
+  const shown = () => [index.page({ limit: 100_000 }), index.counts(), [...index.flaggedWriterRows()]]
+  const before = shown()
+  const updating = board.update(true)
+  updating.catch(() => {}) // Reported to the caller below.
+  let turns = 0
+  while (index.updating) {
+    same(shown(), before, 'readers keep the previous cut until the new one is published')
+    await between(++turns)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.ok(turns, 'the update yielded')
+  return updating
+}
+
+let clock = 0
+/** One operation as one change by the machine whose actor `doc` carries, the way a write path makes it. */
+function write(doc, request, replicaId) {
+  const timestamp = new Date(Date.UTC(2026, 10, 1, 9, 0, clock++)).toISOString()
+  return change(doc, prepareOperation(doc, request, { replicaId, timestamp }).change)
+}
+
+/** `count` random ordinary operations by one machine. Returns the document, and each request for another to retry. */
+function edits(doc, count, pick, { actor, actorId }) {
+  const requests = [], tasks = Object.keys(doc.threads)
+  doc = clone(doc, { actor })
+  for (let n = 0; n < count; n++) {
+    const taskId = tasks[Math.floor(pick() * tasks.length)], roll = pick(), field = pick() < 0.5 ? 'title' : 'description'
+    const value = `${field} ${n} by ${actorId}`, revisions = taskState(doc, taskId).revisions[field]
+    const comments = Object.keys(doc.comments).filter(id => !Object.hasOwn(doc.deletedComments, id) && doc.comments[id].actorId === actorId)
+    const [type, payload] = roll < 0.2 ? ['task.create', { title: `Task ${n} of ${actorId}` }]
+      : roll < 0.6 && revisions.length > 1 ? ['task.resolve', { taskId, field, value, expectedRevisions: revisions }]
+        : roll < 0.6 ? ['task.update', { taskId, updates: { [field]: value }, expectedRevisions: { [field]: revisions } }]
+        : roll < 0.9 || !comments.length ? ['comment.add', { taskId, text: `Comment ${n}` }]
+          : ['comment.delete', { commentId: comments[0], expectedRevisions: commentView(doc, comments[0]).revisionIds }]
+    const request = { actorId, operationId: `edit-${clock}`, type, payload }
+    doc = write(doc, request, actor)
+    requests.push(request)
+  }
+  return { doc, requests }
+}
+
+/**
+ * Two machines of one person and one of another each write apart, then meet. The person's second machine retries some
+ * of the first one's requests, and so does the other person's machine, which is not certified for that Actor.
+ */
+function fork(doc, count, pick) {
+  const laptop = edits(doc, count, pick, { actor: LAPTOP, actorId: 'alice' })
+  const bob = edits(doc, count, pick, { actor: BOBS, actorId: 'bob' })
+  const creations = laptop.requests.filter(({ type }) => type === 'task.create')
+  const retry = (from, actor) => creations.reduce((next, request) => write(next, request, actor), clone(from, { actor }))
+  return merge(merge(laptop.doc, retry(doc, DESKTOP)), retry(bob.doc, BOBS))
+}
+
+const VERDICTS = [{ state: 'pending', reason: 'checking' }, { state: 'pending', reason: 'missing', overdue: true }, { state: 'unattributed', reason: 'missing', claimed: null, relayedBy: null }]
+const operationsOf = ({ log, index }) => [...log.entries.keys()].filter(hash => index.derivedEntry(hash).kind === 'operation')
+
+function startingBoard(pick, count) {
+  const first = { actorId: 'alice', operationId: 'first', type: 'task.create', payload: { title: 'The first task' } }
+  return edits(write(board().doc, first, LAPTOP), count, pick, { actor: LAPTOP, actorId: 'alice' }).doc
+}
+
+it('catches up on a large batch in slices, and publishes exactly what a rebuild shows', { timeout: 120_000 }, async () => {
+  for (const seed of [1, 2, 3]) {
+    const pick = random(seed)
+    const indexed = indexedBoard(startingBoard(pick, 160))
+    const { index, state } = indexed
+    try {
+      await indexed.update()
+      const first = index.page({ limit: 5 })
+      const older = index.page({ limit: 5, cursor: first.cursor })
+      const floor = index.floor
+
+      // Unsigned, forked and retried changes arrive together. More arrive, and verdicts change, while they are staged.
+      const known = new Set(operationsOf(indexed))
+      const forked = fork(state.doc, 45, pick)
+      for (const { hash } of getChangesMetaSince(forked, state.heads)) if (pick() < 0.5) state.verdicts.set(hash, VERDICTS[Math.floor(pick() * VERDICTS.length)])
+      indexed.receive(forked)
+      assert.ok(index.dirty.size > 64, `${index.dirty.size} changes are waiting`)
+      assert.equal(await updateInSlices(indexed, turn => {
+        const arrived = operationsOf(indexed).filter(hash => !known.has(hash))
+        indexed.verdict(arrived[Math.floor(pick() * arrived.length)], VERDICTS[turn % VERDICTS.length])
+        if (turn === 1) indexed.receive(edits(state.doc, 3, pick, { actor: BOBS, actorId: 'bob' }).doc)
+      }), true)
+      assert.ok(index.dirty.size, 'what changed meanwhile waits for the next pass')
+      while (index.dirty.size) await indexed.update()
+      assert.ok(index.counts().review && index.counts().waiting, 'some changes have no signature')
+      await assertRebuildAgrees(indexed, `seed ${seed}: forks, retries and unsigned changes`)
+
+      // The missing signatures arrive.
+      const unsigned = [...state.verdicts.keys()]
+      for (const hash of unsigned) { state.verdicts.delete(hash); index.changed(hash) }
+      await updateInSlices(indexed)
+      await assertRebuildAgrees(indexed, `seed ${seed}: signatures that arrive later`)
+      const { entries } = index.page({ limit: 100_000 })
+      assert.ok(entries.some(entry => entry.changes.length === 2), 'a retry on a second machine joins its operation')
+      assert.ok(entries.some(entry => entry.flags.sameKey && entry.flags.actorMismatch), 'a retry by another person does not')
+      assert.equal(index.floor, floor, 'every pass was incremental')
+      same(index.page({ limit: 5, cursor: first.cursor }), older, 'an older page stays on its own cut')
+    } finally { index.close() }
+  }
+})
+
+it('rebuilds when a large batch holds a change that can alter other entries', { timeout: 120_000 }, async () => {
+  const pick = random(4)
+  const start = startingBoard(pick, 80)
+  const victim = Object.keys(start.operations)[20]
+  const project = testProject({ members: 1 })
+  const unusual = {
+    'a write into another change’s event': draft => { draft.operations[victim].payload.title = 'Altered later' },
+    'a deleted operation': draft => { delete draft.operations[victim] },
+    'a deleted top-level map': draft => { delete draft.branchBases },
+    'an operation written again': draft => { draft.operations[victim] = structuredClone({ ...start.operations[victim] }) },
+    'an operation that deletes something else too': (draft, doc) => {
+      prepareOperation(doc, { operationId: 'beside', actorId: 'bob', type: 'task.create', payload: { title: 'And a deletion' } },
+        { replicaId: 'replica-bob', timestamp: '2026-11-02T00:00:00.000Z' }).change(draft)
+      delete draft.operations[victim]
+    },
+  }
+  for (const [name, vandalise] of [...Object.entries(unusual), ['membership records', null]]) {
+    const indexed = indexedBoard(start)
+    const { index } = indexed
+    try {
+      await indexed.update()
+      const floor = index.floor
+      const batch = edits(start, 70, pick, { actor: BOBS, actorId: 'bob' }).doc
+      indexed.receive(vandalise ? change(batch, draft => vandalise(draft, batch)) : writeRecords(batch, project.records))
+      const rendered = new Set(), writeRow = index.write
+      index.write = (...args) => { rendered.add(args[2]); return writeRow.apply(index, args) }
+      await updateInSlices(indexed, turn => {
+        if (turn > 1) return
+        assert.ok(index.valid, 'the rebuild has not started')
+        // An edit derived now is stored by a later step of the runtime, which the rebuild must not depend on.
+        indexed.receive(edits(indexed.state.doc, 1, pick, { actor: LAPTOP, actorId: 'alice' }).doc, { save: false })
+      })
+      index.write = writeRow
+      assert.notEqual(index.floor, floor, `${name} needs a rebuild`)
+      assert.deepEqual([...rendered], [index.floor], 'nothing is rendered before the rebuild')
+      await assertRebuildAgrees(indexed, name)
+
+      // A later ordinary batch is incremental again, except over the operation another change wrote into.
+      const rebuilt = index.floor
+      indexed.receive(edits(indexed.state.doc, 70, pick, { actor: BOBS, actorId: 'bob' }).doc)
+      await updateInSlices(indexed)
+      assert.equal(index.floor, rebuilt)
+      for (const hash of operationsOf(indexed).slice(0, 80)) indexed.verdict(hash, VERDICTS[2])
+      await updateInSlices(indexed)
+      await assertRebuildAgrees(indexed, `${name}, then ordinary operations and new verdicts`)
+    } finally { index.close() }
+  }
+})
+
+it('rebuilds when a batch would replace too many shown entries in the step that publishes it', async () => {
+  const pick = random(6)
+  const indexed = indexedBoard(startingBoard(pick, 100), new Map(), { maxReplaced: 30 })
+  const { index } = indexed
+  try {
+    await indexed.update()
+    const floor = index.floor, hashes = operationsOf(indexed)
+    for (const hash of hashes.slice(0, 30)) indexed.verdict(hash, VERDICTS[2])
+    indexed.receive(edits(indexed.state.doc, 20, pick, { actor: BOBS, actorId: 'bob' }).doc)
+    assert.equal(await indexed.update(), true)
+    assert.equal(index.floor, floor, 'new entries replace nothing')
+    await assertRebuildAgrees(indexed, 'at the limit')
+    for (const hash of hashes.slice(0, 31)) indexed.verdict(hash, VERDICTS[0])
+    assert.equal(await indexed.update(), true)
+    assert.notEqual(index.floor, floor)
+    await assertRebuildAgrees(indexed, 'past the limit')
+  } finally { index.close() }
+})
+
+it('starts a large catch-up again when it is interrupted, without leaving part of it in a later cut', { timeout: 120_000 }, async () => {
+  const pick = random(5)
+  const indexed = indexedBoard(startingBoard(pick, 160))
+  const { index, state } = indexed
+  const more = () => indexed.receive(edits(state.doc, 90, pick, { actor: BOBS, actorId: 'bob' }).doc)
+  try {
+    await indexed.update()
+    const floor = index.floor
+    const staged = () => Boolean(index.db.prepare('SELECT 1 FROM rows WHERE born > ?').get(index.generation))
+    index.schedulePrune = () => {} // Rows of the interrupted update are still there when the next one starts.
+
+    more()
+    const writeRow = index.write
+    let writes = 0
+    index.write = (...args) => { if (++writes > 60) throw new Error('injected write failure'); return writeRow.apply(index, args) }
+    await assert.rejects(updateInSlices(indexed), /injected write failure/)
+    index.write = writeRow
+    assert.ok(staged(), 'the failed update had staged rows')
+    assert.equal(await indexed.update(), true)
+    assert.equal(index.floor, floor)
+    await assertRebuildAgrees(indexed, 'after a failed slice')
+
+    for (const rendering of [false, true]) {
+      more()
+      const stopped = await updateInSlices(indexed, () => { if (staged() === rendering) index.invalidate() })
+      assert.equal(stopped, false, 'new membership evidence stops the update')
+      assert.equal(staged(), rendering)
+      assert.ok(index.dirty.size > 64, 'its changes still wait')
+      assert.equal(await indexed.update(), true)
+      await assertRebuildAgrees(indexed, 'after new membership evidence')
+    }
+  } finally { index.close() }
+})
 
 it('publishes one contribution when the same change makes the same record twice', async () => {
   const index = new ActivityIndex(':memory:')

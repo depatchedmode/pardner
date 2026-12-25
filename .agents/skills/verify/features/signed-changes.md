@@ -101,6 +101,13 @@ gate.
   concurrent values, `__proto__` keys), checks every ordinary entry against what the
   generator meant and against a document rebuilt from the change's ancestors, and
   that every entry reads the same after storage.
+- **Activity index after a large batch** (`activity-index`). Forked, retried and
+  unsigned changes that arrive together are published in one step, and match a
+  rebuild from nothing, as do signatures that arrive later. Readers keep the
+  previous cut meanwhile. A deletion, a write into another change's event or a
+  membership record rebuilds the index, with nothing rendered twice and every edit
+  that arrived meanwhile in it. So does a batch that would replace too many shown
+  entries at once. An interrupted update leaves no rows behind.
 - **Content read through Automerge** (`automerge-history-reads`, `change-content`,
   `entry-failures`). getAll, keys and length with heads are faithful at a past head;
   getConflicts on a view reports the current document; materialize applies a
