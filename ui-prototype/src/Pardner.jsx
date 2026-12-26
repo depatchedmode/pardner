@@ -172,6 +172,38 @@ function SavedRequestWords({ request }) {
   </div>
 }
 
+const LIVE_UPDATE_FALLBACK_MS = 1500
+function sameHeads(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  if (a.length === 1) return a[0] === b[0]
+  const sortedA = [...a].sort()
+  const sortedB = [...b].sort()
+  return sortedA.every((head, index) => head === sortedB[index])
+}
+function docReflectsReceipt(nextDoc, operation, receipt) {
+  if (!nextDoc) return false
+  if (receipt.heads?.length > 0 && sameHeads(nextDoc.heads, receipt.heads)) return true
+  const { type, payload } = operation
+  if (type === 'task.create') return Boolean(receipt.result?.taskId && nextDoc.tasks?.[receipt.result.taskId])
+  if (type === 'comment.add' || type === 'todo.add' || type === 'task.handoff') {
+    return Boolean(receipt.result?.commentId && nextDoc.comments?.[receipt.result.commentId])
+  }
+  if (type === 'todo.complete') return Boolean(nextDoc.comments?.[payload?.commentId]?.todo?.completion)
+  if (type === 'task.update') {
+    const revisions = nextDoc.tasks?.[payload?.taskId]?.revisions
+    return Object.keys(payload?.updates ?? {}).some(field => revisions?.[field]?.includes(receipt.operationId))
+  }
+  if (type === 'goal.update') {
+    const revisions = nextDoc.goals?.[payload?.goalId]?.revisions
+    return Object.keys(payload?.updates ?? {}).some(field => revisions?.[field]?.includes(receipt.operationId))
+  }
+  if (type === 'vein.update') {
+    const revisions = nextDoc.veins?.[payload?.veinId]?.revisions
+    return Object.keys(payload?.updates ?? {}).some(field => revisions?.[field]?.includes(receipt.operationId))
+  }
+  return false
+}
+
 // Read outcome-only updates from the request so retries after reloading are recognised too.
 function outcomeSelectTarget({ type, payload } = {}) {
   const kind = /^(task|vein|goal)\.update$/.exec(type ?? '')?.[1]
@@ -484,6 +516,9 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const docUpdates = useRef(0)
   const statusUpdates = useRef(0)
   const refreshGeneration = useRef(0)
+  const liveSocket = useRef(null)
+  const latestDoc = useRef(null)
+  const docWaiters = useRef(new Set())
   const [retryGeneration, setRetryGeneration] = useState(0)
   // Focus: the control that opened the current panel ({ taskId } for a card, else
   // the element), and which open has already moved focus to its heading.
@@ -530,6 +565,12 @@ export function Workspace({ config, reloadConfiguration, session }) {
       throw failure
     }
   }, [client, reloadConfiguration])
+  const applyDoc = useCallback(next => {
+    const board = boardData(next)
+    latestDoc.current = board
+    setDoc(board)
+    for (const waiter of [...docWaiters.current]) waiter.onDoc(board)
+  }, [])
   const refresh = useCallback(async () => {
     const generation = ++refreshGeneration.current
     const observedDoc = docUpdates.current
@@ -543,59 +584,81 @@ export function Workspace({ config, reloadConfiguration, session }) {
       throw Object.assign(new Error('The service workspace changed. Reopening the current workspace.'), { code: 'WORKSPACE_MISMATCH' })
     }
     if (generation !== refreshGeneration.current) return
-    if (observedDoc === docUpdates.current) setDoc(boardData(next))
+    if (observedDoc === docUpdates.current) applyDoc(next)
     if (observedStatus === statusUpdates.current) setStatus(state)
-  }, [request, config.workspaceId, reloadConfiguration])
+  }, [applyDoc, request, config.workspaceId, reloadConfiguration])
   useEffect(() => {
-    let stopped = false, socket, timer, openingTimer, attempt = 0, connecting = false
+    let stopped = false, socket, timer, openingTimer, stateTimer, attempt = 0, connecting = false
     const schedule = () => {
       clearTimeout(timer)
       timer = setTimeout(connect, Math.min(1000 * 2 ** attempt++, 15000))
     }
     const connect = async () => {
-      if (stopped || connecting || socket?.readyState === WebSocket.OPEN) return
+      if (stopped || connecting || socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING) return
       connecting = true
       try {
         const currentConfig = await reloadConfiguration()
         if (stopped || currentConfig.workspaceId !== config.workspaceId) return
-        await refresh()
+        const observedStatus = statusUpdates.current
+        const [state, { ticket }] = await Promise.all([
+          request('/automerge/status'),
+          request('/automerge/ws-ticket', {}),
+        ])
         if (stopped) return
-        const { ticket } = await request('/automerge/ws-ticket', {})
-        if (stopped) return
-        socket = new WebSocket(websocketUrl(currentConfig, location.href, ticket))
-        openingTimer = setTimeout(() => socket?.close(), 10000)
-        socket.onopen = () => {
+        if (observedStatus === statusUpdates.current) setStatus(state)
+        let receivedState = false
+        const currentSocket = new WebSocket(websocketUrl(currentConfig, location.href, ticket))
+        socket = currentSocket
+        liveSocket.current = currentSocket
+        openingTimer = setTimeout(() => currentSocket.close(), 10000)
+        currentSocket.onopen = () => {
+          if (stopped || socket !== currentSocket) return
           clearTimeout(openingTimer)
           connecting = false
           attempt = 0
           setConnected(true)
           setConnectionError(null)
+          if (!receivedState) {
+            clearTimeout(stateTimer)
+            stateTimer = setTimeout(() => {
+              if (!stopped && socket === currentSocket && !receivedState) void refresh().catch(() => {})
+            }, 2000)
+          }
         }
-        socket.onmessage = (event) => {
-          if (stopped) return
+        currentSocket.onmessage = (event) => {
+          if (stopped || socket !== currentSocket) return
           try {
             const message = JSON.parse(event.data)
             if (message.doc && message.doc.workspaceId !== config.workspaceId) {
-              socket.close()
+              currentSocket.close()
               void reloadConfiguration().catch(failure => { if (!stopped) setConnectionError(failure) })
               return
             }
-            if (message.doc) { docUpdates.current++; setDoc(boardData(message.doc)) }
+            if (message.doc) {
+              receivedState = true
+              clearTimeout(stateTimer)
+              docUpdates.current++
+              applyDoc(message.doc)
+            }
             if (message.status) { statusUpdates.current++; setStatus(message.status) }
           } catch {
             setConnectionError(new Error('The service sent an unreadable update. Reconnecting…'))
-            socket.close()
+            currentSocket.close()
           }
         }
-        socket.onclose = () => {
+        currentSocket.onclose = () => {
           clearTimeout(openingTimer)
-          connecting = false
-          if (stopped) return
+          clearTimeout(stateTimer)
+          if (liveSocket.current === currentSocket) liveSocket.current = null
+          for (const waiter of [...docWaiters.current]) waiter.onDisconnect()
+          if (socket === currentSocket) connecting = false
+          if (stopped || socket !== currentSocket) return
           setConnected(false)
           setConnectionError(new Error('Live updates disconnected. Reconnecting automatically.'))
+          if (!receivedState && !latestDoc.current) void refresh().catch(() => {})
           schedule()
         }
-        socket.onerror = () => socket.close()
+        currentSocket.onerror = () => currentSocket.close()
       } catch (failure) {
         connecting = false
         if (stopped) return
@@ -606,7 +669,10 @@ export function Workspace({ config, reloadConfiguration, session }) {
     }
     const resume = () => {
       if (document.visibilityState === 'hidden') return
-      setRetryGeneration(value => value + 1)
+      if (connecting || socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING) return
+      clearTimeout(timer)
+      attempt = 0
+      void connect()
     }
     window.addEventListener('online', resume)
     window.addEventListener('focus', resume)
@@ -617,12 +683,15 @@ export function Workspace({ config, reloadConfiguration, session }) {
       refreshGeneration.current++
       clearTimeout(timer)
       clearTimeout(openingTimer)
+      clearTimeout(stateTimer)
+      if (liveSocket.current === socket) liveSocket.current = null
+      for (const waiter of [...docWaiters.current]) waiter.onDisconnect()
       socket?.close()
       window.removeEventListener('online', resume)
       window.removeEventListener('focus', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [config, refresh, request, reloadConfiguration, retryGeneration])
+  }, [applyDoc, config, refresh, request, reloadConfiguration, retryGeneration])
   useEffect(() => {
     connectionAlert.current?.scrollIntoView({ block: 'nearest' })
   }, [connectionError])
@@ -737,7 +806,32 @@ export function Workspace({ config, reloadConfiguration, session }) {
       const receipt = await request('/automerge/operations', operation)
       applyConfirmed(operation, { operationId: receipt.operationId, taskId: receipt.result?.taskId }, Boolean(replay))
       // Keep the retry disabled until the view can reflect the confirmed write.
-      try { await refresh() } finally { setPending(null) }
+      try {
+        if (receipt.status) { statusUpdates.current++; setStatus(receipt.status) }
+        if (replay || receipt.replayed) {
+          await refresh()
+        } else if (!docReflectsReceipt(latestDoc.current, operation, receipt)) {
+          if (liveSocket.current?.readyState === WebSocket.OPEN) {
+            const arrived = await new Promise(resolve => {
+              const done = ok => {
+                clearTimeout(waitTimer)
+                docWaiters.current.delete(waiter)
+                resolve(ok)
+              }
+              const waiter = {
+                onDoc: next => { if (docReflectsReceipt(next, operation, receipt)) done(true) },
+                onDisconnect: () => done(false),
+              }
+              const waitTimer = setTimeout(() => done(false), LIVE_UPDATE_FALLBACK_MS)
+              docWaiters.current.add(waiter)
+              if (docReflectsReceipt(latestDoc.current, operation, receipt)) done(true)
+            })
+            if (!arrived) await refresh()
+          } else {
+            await refresh()
+          }
+        }
+      } finally { setPending(null) }
       setError(null)
       return receipt
     } catch (failure) {

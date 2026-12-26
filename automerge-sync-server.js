@@ -23,7 +23,7 @@ import { createServer } from 'node:http'
 import { isIP } from 'node:net'
 import { execSync } from 'node:child_process'
 import { fileURLToPath } from 'url'
-import { resolve } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { findGitRoot, getTraceByCommit } from './lib/agent-trace.js'
 import { parseGithubRepo } from './lib/github-remote.js'
 import { isLoopback, isLoopbackRequest } from './lib/loopback.js'
@@ -139,6 +139,7 @@ class AutomergeSyncServer {
       role: 'hub', actors: options.actors ?? [],
     })
     this.connectedClients = new Set()
+    this.documentStateCache = new Map()
     this.documentUpdateTimer = null
     this.app = express()
     this.wssJson = null
@@ -224,12 +225,19 @@ class AutomergeSyncServer {
 
     await this.store.init()
     this.waits = new WorkspaceWaits(this.store)
-    this.onDocumentChange = () => this.scheduleDocumentUpdate()
+    this.onDocumentChange = () => {
+      this.documentStateCache.clear()
+      this.scheduleDocumentUpdate()
+    }
     this.onRuntimeStatus = status => {
+      this.documentStateCache.clear()
       if (status.hub?.waiting) this.enforceMembership()
       this.broadcastMessage({ type: 'sync-status', status })
     }
-    this.onMembership = () => this.enforceMembership()
+    this.onMembership = () => {
+      this.documentStateCache.clear()
+      this.enforceMembership()
+    }
     this.store.docHandle.on('change', this.onDocumentChange)
     this.store.on?.('status', this.onRuntimeStatus)
     this.store.on?.('membership', this.onMembership)
@@ -339,6 +347,7 @@ class AutomergeSyncServer {
       }
     }
     this.connectedClients.clear()
+    this.documentStateCache.clear()
 
     if (this.wssJson) {
       await new Promise(resolve => this.wssJson.close(() => resolve()))
@@ -844,8 +853,13 @@ class AutomergeSyncServer {
         sessionFailure(res, error)
       }
     })
-    this.app.use('/pardner', express.static(fileURLToPath(new URL('./ui-prototype/dist/', import.meta.url)), {
-      setHeaders: res => res.setHeader('Cache-Control', 'no-cache'),
+    const uiDirectory = resolve(fileURLToPath(new URL('./ui-prototype/dist', import.meta.url)))
+    const uiAssetsDirectory = join(uiDirectory, 'assets')
+    this.app.use('/pardner', express.static(uiDirectory, {
+      setHeaders: (res, filePath) => {
+        const immutable = filePath.startsWith(`${uiAssetsDirectory}${sep}`)
+        res.setHeader('Cache-Control', immutable ? 'public, max-age=31536000, immutable' : 'no-cache')
+      },
     }))
     this.app.use((req, res, next) => this.authMiddleware(req, res, next))
     this.app.use((req, res, next) => {
@@ -1206,7 +1220,7 @@ class AutomergeSyncServer {
     this.wssJson.on('connection', (ws, req) => {
       ws.pagedBoard = new URL(req.url, 'http://localhost').searchParams.get('view') === 'board'
       try {
-        ws.send(JSON.stringify({ type: 'document-state', doc: this.store.getDoc({ paged: ws.pagedBoard }), status: this.store.status() }))
+        ws.send(this.documentStateFrame(ws.pagedBoard), { binary: false })
       } catch (error) {
         this.logger.error?.('Could not open board subscription', error)
         ws.close(1011, 'Could not read the local board')
@@ -1260,6 +1274,22 @@ class AutomergeSyncServer {
     }
   }
   
+  documentStateCacheKey(paged, status) {
+    const index = this.store.activityIndex
+    return `${paged ? '1' : '0'}|${index?.version ?? ''}|${index?.published ? 1 : 0}|${index?.updating ? 1 : 0}|${index?.dirty?.size ?? 0}|${this.store.attribution?.version ?? ''}|${this.store.attribution?.log?.version ?? ''}|${this.store.attribution?.activityStale ? 1 : 0}|${this.store.changeLog?.version ?? ''}|${this.store.records?.size ?? ''}|${JSON.stringify(status)}`
+  }
+
+  documentStateFrame(paged) {
+    const status = this.store.status()
+    const key = this.documentStateCacheKey(paged, status)
+    const cached = this.documentStateCache.get(paged)
+    if (cached?.key === key) return cached.payload
+    const doc = this.store.getDoc({ paged })
+    const payload = Buffer.from(JSON.stringify({ type: 'document-state', doc, status }), 'utf8')
+    if (this.documentStateCacheKey(paged, status) === key) this.documentStateCache.set(paged, { key, payload })
+    return payload
+  }
+
   scheduleDocumentUpdate() {
     if (this.stopping || this.connectedClients.size === 0 || this.documentUpdateTimer) return
     // Coalesce from the first update, then allow the saves already queued to complete.
@@ -1283,11 +1313,11 @@ class AutomergeSyncServer {
     for (const client of this.connectedClients) {
       if (client.readyState !== client.OPEN) continue
       const paged = client.pagedBoard
-      if (!payloads.has(paged)) payloads.set(paged, JSON.stringify({
+      if (!payloads.has(paged)) payloads.set(paged, Buffer.from(JSON.stringify({
         type: 'document-update', doc: this.store.getDoc({ paged }),
         status: this.store.status(), timestamp: new Date().toISOString(),
-      }))
-      client.send(payloads.get(paged))
+      }), 'utf8'))
+      client.send(payloads.get(paged), { binary: false })
     }
   }
 

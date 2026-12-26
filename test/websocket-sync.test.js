@@ -167,3 +167,48 @@ it('headless operations skip UI projection and a later subscriber receives their
     }
   })
 })
+
+it('caches serialized document-state across concurrent subscribers and invalidates on document change', async () => {
+  await withWorkspaceServer(async ({ server, api, operation }) => {
+    const created = await operation('task.create', { title: 'Cached initial snapshot' })
+    const getDoc = server.store.getDoc.bind(server.store)
+    let projections = 0
+    server.store.getDoc = options => { projections++; return getDoc(options) }
+
+    const connectOne = async () => {
+      const { ticket } = await api('/automerge/ws-ticket', {})
+      const ws = new WebSocket(`ws://127.0.0.1:${server.wsPort}/?ticket=${ticket}&view=board`, {
+        origin: `http://localhost:${server.httpPort}`,
+      })
+      const [bytes] = await once(ws, 'message')
+      return { ws, frame: JSON.parse(bytes.toString()) }
+    }
+
+    const first = await connectOne()
+    const second = await connectOne()
+    const third = await connectOne()
+    try {
+      assert.equal(projections, 1, 'identical connecting clients reuse cached document-state serialization')
+      assert.equal(first.frame.doc.tasks[created.result.taskId].title, 'Cached initial snapshot')
+      assert.deepEqual(second.frame, first.frame)
+      assert.deepEqual(third.frame, first.frame)
+    } finally {
+      for (const client of [first, second, third]) {
+        const closed = once(client.ws, 'close')
+        client.ws.close()
+        await closed
+      }
+    }
+
+    const added = await operation('task.create', { title: 'Invalidates cached state' })
+    const fourth = await connectOne()
+    const fifth = await connectOne()
+    try {
+      assert.equal(projections, 2, 'document mutation invalidates cached document-state once and caches the new state')
+      assert.equal(fourth.frame.doc.tasks[added.result.taskId].title, 'Invalidates cached state')
+      assert.deepEqual(fifth.frame, fourth.frame)
+    } finally {
+      for (const client of [fourth, fifth]) client.ws.terminate()
+    }
+  })
+})
