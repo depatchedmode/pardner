@@ -99,3 +99,57 @@ it('caps retained claim request IDs across all Actors until they expire', () => 
     assert.equal(ledger.claim('tester', 'tester-0', 100).claimed, true)
   } finally { ledger.close() }
 })
+
+it('uses partial and composite indexes in query plans and preserves exact ordering and expiry semantics', () => {
+  let now = 10_000
+  const ledger = new DeliveryLedger(':memory:', { clock: () => now })
+  try {
+    const planOf = name => ledger.database.prepare(`EXPLAIN QUERY PLAN ${ledger.statements[name].sourceSQL}`).all().map(row => row.detail).join(' | ')
+    assert.match(planOf('deleteNullClaims'), /SEARCH claims USING INDEX claims_null_delivery/)
+    assert.match(planOf('deleteExpiredClaims'), /SEARCH claims USING INDEX claims_expiry/)
+    assert.match(planOf('nextPendingForActor'), /SEARCH deliveries USING INDEX deliveries_pending_actor/)
+    assert.doesNotMatch(planOf('nextPendingForActor'), /TEMP B-TREE/)
+    assert.match(planOf('nextExpiredClaimForActor'), /SEARCH deliveries USING INDEX deliveries_claimed_actor/)
+    assert.match(planOf('pendingForActor'), /deliveries_pending_actor.*deliveries_claimed_actor/)
+    assert.match(planOf('pendingAll'), /deliveries_pending_order.*deliveries_claimed_expiry/)
+
+    // Interleave pending, active claimed, expired claimed, and same-timestamp tie-breaks across two actors.
+    const items = [
+      { id: 'm-02-b', toActorId: 'builder', timestamp: '2026-09-04T00:00:02Z' },
+      { id: 'm-02-a', toActorId: 'builder', timestamp: '2026-09-04T00:00:02Z' },
+      { id: 'm-01-exp', toActorId: 'builder', timestamp: '2026-09-04T00:00:01Z' },
+      { id: 'm-03-live', toActorId: 'builder', timestamp: '2026-09-04T00:00:03Z' },
+      { id: 'm-01-rev', toActorId: 'reviewer', timestamp: '2026-09-04T00:00:01Z' },
+    ]
+    ledger.reconcile(items, items.map(item => item.id))
+
+    // Claim m-01-exp with a short TTL (100ms), then m-02-a with a long TTL (10_000ms).
+    const first = ledger.claim('builder', 'req-1', 100)
+    assert.equal(first.mention.id, 'm-01-exp')
+    const second = ledger.claim('builder', 'req-2', 10_000)
+    assert.equal(second.mention.id, 'm-02-a')
+
+    // Before expiry: neither claimed row appears in pending; remaining pending rows sort by (created_at, id).
+    assert.deepEqual(ledger.pending('builder').map(item => item.id), ['m-02-b', 'm-03-live'])
+    assert.deepEqual(ledger.pending(null).map(item => item.id), ['m-01-rev', 'm-02-b', 'm-03-live'])
+
+    // Advance clock past m-01-exp's lease but not m-02-a's: m-01-exp must sort ahead of m-02-b in both pending() and claim().
+    now += 100
+    assert.deepEqual(ledger.pending('builder').map(item => item.id), ['m-01-exp', 'm-02-b', 'm-03-live'])
+    assert.deepEqual(ledger.pending(null).map(item => item.id), ['m-01-exp', 'm-01-rev', 'm-02-b', 'm-03-live'])
+    const reclaimed = ledger.claim('builder', 'req-3', 5000)
+    assert.equal(reclaimed.mention.id, 'm-01-exp')
+    assert.notEqual(reclaimed.claimToken, first.claimToken)
+
+    // Next claim takes m-02-b, then m-03-live, while m-02-a remains actively claimed.
+    assert.equal(ledger.claim('builder', 'req-4', 5000).mention.id, 'm-02-b')
+    assert.equal(ledger.claim('builder', 'req-5', 5000).mention.id, 'm-03-live')
+    assert.equal(ledger.claim('builder', 'req-6', 5000).claimed, false)
+
+    // Legacy null-delivery claim rows are cleaned up via claims_null_delivery without affecting active claims.
+    ledger.database.prepare('INSERT INTO claims (request_id, actor_id, delivery_id, token, expires_at) VALUES (?, ?, NULL, NULL, NULL)')
+      .run('legacy-null', 'builder')
+    assert.equal(ledger.claim('builder', 'req-7', 5000).claimed, false)
+    assert.equal(ledger.database.prepare('SELECT count(*) AS count FROM claims WHERE delivery_id IS NULL').get().count, 0)
+  } finally { ledger.close() }
+})

@@ -471,7 +471,7 @@ class AutomergeSyncServer {
   isActorRoute(req) {
     if (req.path === '/pardner/control' || req.path.startsWith('/pardner/control/')) return true
     if (req.method === 'GET') {
-      return [AUTOMERGE_PATHS.doc, AUTOMERGE_PATHS.activity, AUTOMERGE_PATHS.work, AUTOMERGE_PATHS.status, AUTOMERGE_PATHS.url, AUTOMERGE_PATHS.deliveries]
+      return [AUTOMERGE_PATHS.doc, AUTOMERGE_PATHS.actors, AUTOMERGE_PATHS.activity, AUTOMERGE_PATHS.work, AUTOMERGE_PATHS.status, AUTOMERGE_PATHS.url, AUTOMERGE_PATHS.deliveries]
         .includes(req.path) || /^\/automerge\/(task|vein|goal)\/[A-Za-z0-9_-]+\/context$/.test(req.path)
     }
     return req.method === 'POST' && [AUTOMERGE_PATHS.operations, AUTOMERGE_PATHS.wait, AUTOMERGE_PATHS.wsTicket,
@@ -872,6 +872,14 @@ class AutomergeSyncServer {
       try {
         const doc = this.store.getDoc({ paged: req.query.view === 'board' })
         res.json({ success: true, doc })
+      } catch (error) {
+        res.status(500).json({ error: error.message })
+      }
+    })
+
+    this.app.get(AUTOMERGE_PATHS.actors, (_req, res) => {
+      try {
+        res.json({ success: true, actors: this.store.workspace.actors() })
       } catch (error) {
         res.status(500).json({ error: error.message })
       }
