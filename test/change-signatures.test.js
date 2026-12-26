@@ -197,3 +197,79 @@ test('the signature cache keeps the Activity entry derived from each change, by 
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test('SignatureCache.evidence() is order-independent across insertion order and reopen, and distinguishes same-size stores', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-signature-evidence-'))
+  try {
+    const keyA = generateMachineKey(), keyB = generateMachineKey()
+    const entries = Array.from({ length: 12 }, (_, index) => {
+      const hash = index.toString(16).padStart(64, '0')
+      const signer = index % 2 ? keyA : keyB
+      return { hash, machineId: signer.machineId, signature: signChange(signer, projectId, hash) }
+    })
+    const pathA = join(directory, 'a.sqlite'), pathB = join(directory, 'b.sqlite'), pathC = join(directory, 'c.sqlite')
+    const cacheA = new SignatureCache(pathA, projectId)
+    const cacheB = new SignatureCache(pathB, projectId)
+    const cacheC = new SignatureCache(pathC, projectId)
+    const emptyDigest = cacheA.evidence()
+    assert.match(emptyDigest, /^[a-f0-9]{64}$/)
+    assert.equal(cacheB.evidence(), emptyDigest)
+    for (const entry of entries) cacheA.add([entry])
+    cacheB.add([...entries].reverse())
+    const digestA = cacheA.evidence()
+    assert.notEqual(digestA, emptyDigest)
+    assert.equal(cacheB.evidence(), digestA, 'same entries added in different order produce the same evidence digest')
+    // Same size, one byte different in one signature.
+    const altered = entries.map((entry, index) => {
+      if (index !== 0) return entry
+      const signature = new Uint8Array(entry.signature)
+      signature[0] ^= 1
+      return { ...entry, signature }
+    })
+    cacheC.add(altered)
+    assert.equal(cacheC.size, cacheA.size)
+    assert.notEqual(cacheC.evidence(), digestA, 'same-size cache with different signature bytes produces a different digest')
+    cacheA.close(); cacheB.close(); cacheC.close()
+    const reopened = new SignatureCache(pathA, projectId)
+    try {
+      assert.equal(reopened.evidence(), digestA, 'reopened cache produces the exact same evidence digest')
+    } finally { reopened.close() }
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('SignatureCache.derivedEntries() returns identical results via PK lookup and full scan, including edge cases', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-signature-derived-lookup-'))
+  const path = join(directory, SIGNATURE_CACHE_FILE)
+  try {
+    const cache = new SignatureCache(path, projectId)
+    const rows = []
+    for (let index = 0; index < 600; index++) {
+      const hash = index.toString(16).padStart(64, '0')
+      rows.push([hash, { v: DERIVATION_VERSION, hash, kind: 'operation', time: index, ops: 2, key: `op-${index}`, event: { index } }])
+    }
+    cache.addDerived(rows)
+    // Inject one corrupted JSON row and one non-matching version row.
+    const brokenHash = 'fe'.repeat(32)
+    cache.database.prepare('INSERT INTO derived (hash, version, entry) VALUES (?, ?, ?)').run(brokenHash, DERIVATION_VERSION, '{broken')
+    cache.database.prepare('INSERT INTO derived (hash, version, entry) VALUES (?, ?, ?)').run('fd'.repeat(32), DERIVATION_VERSION + 1, '{}')
+
+    assert.deepEqual(cache.derivedEntries(new Set()), [])
+    const smallWanted = new Set([rows[0][0], rows[299][0], rows[599][0], brokenHash, 'fd'.repeat(32), 'not-a-hash', 'aa'.repeat(32)])
+    const small = cache.derivedEntries(smallWanted).sort((a, b) => a[0].localeCompare(b[0]))
+    assert.deepEqual(small, [rows[0], rows[299], rows[599]])
+
+    const largeWanted = new Set([...rows.slice(0, 550).map(([hash]) => hash), brokenHash, 'not-a-hash'])
+    const large = cache.derivedEntries(largeWanted).sort((a, b) => a[0].localeCompare(b[0]))
+    assert.equal(large.length, 550)
+    assert.deepEqual(large[0], rows[0])
+    assert.deepEqual(large[549], rows[549])
+
+    const all = cache.derivedEntries().sort((a, b) => a[0].localeCompare(b[0]))
+    assert.equal(all.length, 600)
+    cache.close()
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
