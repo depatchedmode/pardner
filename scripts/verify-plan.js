@@ -62,11 +62,11 @@ const groups = [
   },
   {
     name: 'domain', scripts: ['test:runtime', 'test:qualification', 'test:cli'],
-    files: names('lib/workspace.js lib/workspace-commands.js lib/workspace-schema.js lib/workspace-values.js lib/operation-identity.js lib/work-read.js shared/domain-vocab.js shared/requests.js support/plain-value-assertions.js support/workspace-test.js support/work-oracle.js'),
+    files: names('lib/workspace.js lib/workspace-commands.js lib/workspace-schema.js lib/schema-primitives.js lib/workspace-values.js lib/operation-identity.js lib/work-read.js shared/domain-vocab.js shared/requests.js support/plain-value-assertions.js support/workspace-test.js support/work-oracle.js'),
   },
   {
     name: 'cli', scripts: ['test:cli'],
-    files: names('bin/pardner.js lib/cli.js lib/cli-options.js lib/cli-errors.js lib/cli-trace.js lib/mention-reach.js lib/agent-trace.js lib/github-remote.js lib/local-connection.js support/cli-resources.js support/blocked-network.js'),
+    files: names('bin/pardner.js lib/cli.js lib/cli-help.js lib/cli-options.js lib/cli-errors.js lib/cli-trace.js lib/mention-reach.js lib/agent-trace.js lib/github-remote.js lib/local-connection.js support/cli-resources.js support/blocked-network.js'),
   },
   {
     name: 'loopback', scripts: ['test:runtime'], files: ['lib/loopback.js'],

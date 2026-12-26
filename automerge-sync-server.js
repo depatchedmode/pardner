@@ -471,8 +471,11 @@ class AutomergeSyncServer {
   isActorRoute(req) {
     if (req.path === '/pardner/control' || req.path.startsWith('/pardner/control/')) return true
     if (req.method === 'GET') {
-      return [AUTOMERGE_PATHS.doc, AUTOMERGE_PATHS.activity, AUTOMERGE_PATHS.work, AUTOMERGE_PATHS.status, AUTOMERGE_PATHS.url, AUTOMERGE_PATHS.deliveries]
-        .includes(req.path) || /^\/automerge\/(task|vein|goal)\/[A-Za-z0-9_-]+\/context$/.test(req.path)
+      return [
+        AUTOMERGE_PATHS.doc, AUTOMERGE_PATHS.activity, AUTOMERGE_PATHS.work, AUTOMERGE_PATHS.actors, AUTOMERGE_PATHS.goals,
+        AUTOMERGE_PATHS.veins, AUTOMERGE_PATHS.tasks, AUTOMERGE_PATHS.branches, AUTOMERGE_PATHS.review,
+        AUTOMERGE_PATHS.status, AUTOMERGE_PATHS.url, AUTOMERGE_PATHS.deliveries,
+      ].includes(req.path) || /^\/automerge\/(task|vein|goal)\/[A-Za-z0-9_-]+\/context$/.test(req.path)
     }
     return req.method === 'POST' && [AUTOMERGE_PATHS.operations, AUTOMERGE_PATHS.wait, AUTOMERGE_PATHS.wsTicket,
       AUTOMERGE_PATHS.deliveriesClaim, AUTOMERGE_PATHS.deliveriesAck, AUTOMERGE_PATHS.deliveriesRelease].includes(req.path)
@@ -897,18 +900,26 @@ class AutomergeSyncServer {
       })
     }
 
-    this.app.get(AUTOMERGE_PATHS.activity, (req, res) => {
+    this.app.get(AUTOMERGE_PATHS.activity, async (req, res) => {
       try {
-        const { cursor, performer: actor, subject, show, type, omit, order } = req.query
-        const values = [cursor, actor, subject, show, type, omit, order, req.query.limit]
+        const { cursor, performer: actor, subject, show, type, kind, omit, order, context } = req.query
+        const values = [cursor, actor, subject, show, type, kind, omit, order, context, req.query.limit]
         if (values.some(value => value !== undefined && (typeof value !== 'string' || value.length > 4096))) {
           throw Object.assign(new Error('Invalid Activity filters'), { code: 'INVALID_ARGUMENT' })
+        }
+        if (kind !== undefined && !['operation', 'record', 'unrecognised'].includes(kind)) {
+          throw Object.assign(new Error('Invalid Activity kind'), { code: 'INVALID_ARGUMENT' })
+        }
+        if (context !== undefined && context !== '1') {
+          throw Object.assign(new Error('Invalid Activity context option'), { code: 'INVALID_ARGUMENT' })
         }
         const limit = req.query.limit === undefined ? 50 : Number(req.query.limit)
         if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
           throw Object.assign(new Error('Activity page size must be between 1 and 100'), { code: 'INVALID_ARGUMENT' })
         }
-        res.json(this.store.activityPage({ cursor, actor, subject, show, type, omit, order, limit }))
+        res.json(context === '1'
+          ? await this.store.activityPageFresh({ cursor, actor, subject, show, type, kind, omit, order, limit })
+          : this.store.activityPage({ cursor, actor, subject, show, type, kind, omit, order, limit }))
       } catch (error) { operationFailure(res, error) }
     })
 
@@ -921,6 +932,38 @@ class AutomergeSyncServer {
         }
         res.json({ success: true, ...this.store.readWork(query) })
       } catch (error) { operationFailure(res, error) }
+    })
+
+    const scopedParams = (req, names, label) => {
+      const query = Object.fromEntries(names.filter(name => req.query[name] !== undefined).map(name => [name, req.query[name]]))
+      if (Object.values(query).some(value => typeof value !== 'string' || value.length > 4096)) {
+        throw Object.assign(new Error(`Invalid ${label} filters`), { code: 'INVALID_ARGUMENT' })
+      }
+      return query
+    }
+
+    this.app.get(AUTOMERGE_PATHS.actors, (_req, res) => {
+      try { res.json({ success: true, ...this.store.readActors() }) } catch (error) { operationFailure(res, error) }
+    })
+
+    this.app.get(AUTOMERGE_PATHS.goals, (req, res) => {
+      try { res.json({ success: true, ...this.store.readGoals(scopedParams(req, ['state', 'outcome'], 'goal')) }) } catch (error) { operationFailure(res, error) }
+    })
+
+    this.app.get(AUTOMERGE_PATHS.veins, (req, res) => {
+      try { res.json({ success: true, ...this.store.readVeins(scopedParams(req, ['goal', 'state', 'outcome'], 'vein')) }) } catch (error) { operationFailure(res, error) }
+    })
+
+    this.app.get(AUTOMERGE_PATHS.tasks, (req, res) => {
+      try { res.json({ success: true, ...this.store.readTasks(scopedParams(req, ['state', 'outcome', 'vein', 'id'], 'task')) }) } catch (error) { operationFailure(res, error) }
+    })
+
+    this.app.get(AUTOMERGE_PATHS.branches, (req, res) => {
+      try { res.json({ success: true, ...this.store.readBranches(scopedParams(req, ['task'], 'branch')) }) } catch (error) { operationFailure(res, error) }
+    })
+
+    this.app.get(AUTOMERGE_PATHS.review, (_req, res) => {
+      try { res.json({ success: true, ...this.store.readReview() }) } catch (error) { operationFailure(res, error) }
     })
 
     this.app.post(AUTOMERGE_PATHS.operations, async (req, res) => {
