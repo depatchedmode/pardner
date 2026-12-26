@@ -286,7 +286,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
       { file: REPO, anchor: 'idleCompaction.delete(documentId)\n        if (this.closing) return', note: 'a fired timer queues nothing once the store is closing' },
       { file: REPO, anchor: 'this.enqueue(() => this.compactDocument(documentId))', note: 'the compaction joins the persistence queue, so it never overlaps a save; a failure is storage-compaction-error, not a storage error' },
       { file: REPO, anchor: 'if (!sameHeads(entry.heads, heads) || !worthCompacting(entry, doc, heads)) return\n      await publishSnapshot(documentId, entry, doc, heads, performance.now())', note: 'a snapshot of the saved heads only: disk heads are unchanged' },
-      { file: REPO, anchor: 'void storage.saveSyncState(documentId, storageId, entry.syncState)', note: 'a sync-state save is another background job with no new change; its timer is not cleared on shutdown, so only background() drops it once closing' },
+      { file: REPO, anchor: 'void storage.saveSyncState(documentId, storageId, syncState)', note: 'advisory sync-state saves coalesce onto syncStateQueue off persistenceQueue, drop work once closing, and drain before shutdown completes' },
     ],
     apply: state => {
       // The mutation's background() also accepts work once the store is closing, and after it closed.
@@ -346,6 +346,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
       { file: RUNTIME, anchor: 'this.attribution?.close()', note: 'pending signatures are written into the signature document in memory, after the operation queue drained; it admits no request, and each signature is already in the signature cache' },
       { file: RUNTIME, anchor: 'await this.hubStateWrites?.catch(() => {})', note: 'a pending write of the hub’s own waiting state settles before the repo closes and the lease is released; it admits no request' },
       { file: REPO, anchor: "this.clearIdleCompaction(documentId, 'shutdown')", note: 'pending idle timers are dropped and recorded before closing, so no timer enqueues anything afterwards' },
+      { file: REPO, anchor: 'const pendingSync = this.flushPendingSyncStates()', note: 'coalesced advisory sync-state timers are cancelled and queued onto syncStateQueue before closing begins' },
       { file: REPO, anchor: 'this.closing = true' },
     ],
     apply: state => {
@@ -359,6 +360,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     fair: true,
     maps: [
       { file: REPO, anchor: 'await this.persistenceQueue', note: 'drains jobs enqueued before closing' },
+      { file: REPO, anchor: 'await this.syncStateQueue', note: 'drains advisory sync-state writes before the storage lease is released' },
       { file: REPO, anchor: '// A compaction queued before shutdown began writes nothing once the store is closing.\n      if (this.closing) return', note: 'a compaction still queued drains as a no-op' },
       { file: RUNTIME, anchor: 'this.lease?.close()', note: 'storage ownership released in finally' },
       { file: RUNTIME, anchor: 'this.closed = true' },

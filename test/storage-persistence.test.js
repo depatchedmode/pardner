@@ -630,3 +630,175 @@ it('gives the board and its signature document one shared deadline, so a slow bo
     }
   })
 })
+
+describe('sync-state isolation and atomicWrite syscall hygiene', () => {
+  it('saveSyncState bursts skip fsync and never stall durable flush(), while document saves still fsync before acknowledging', async () => {
+    const A = await import('@automerge/automerge')
+    await withStorage(async directory => {
+      const syncStateFsyncs = []
+      const docFsyncs = []
+      const syncStateGate = Promise.withResolvers()
+      const firstSyncStateEntered = Promise.withResolvers()
+      let holdFirstSyncState = true
+
+      const io = {
+        ...fs,
+        open: async (filePath, ...rest) => {
+          const p = String(filePath)
+          const isSyncState = p.includes('/sync-state/')
+          if (isSyncState && holdFirstSyncState) {
+            holdFirstSyncState = false
+            firstSyncStateEntered.resolve()
+            await syncStateGate.promise
+          }
+          const handle = await fs.open(filePath, ...rest)
+          const origSync = handle.sync.bind(handle)
+          handle.sync = async () => {
+            if (isSyncState) syncStateFsyncs.push(p)
+            else docFsyncs.push(p)
+            return origSync()
+          }
+          return handle
+        },
+      }
+      const adapter = new NodeFSStorageAdapter(directory, { io })
+      const repo = new DurableRepo({ storage: adapter })
+      try {
+        const handle = repo.create({ title: 'durable board', count: 0 })
+        await repo.flush()
+        const fsyncsAfterCreate = docFsyncs.length
+        assert.ok(fsyncsAfterCreate >= 1, 'initial document save must call handle.sync() before flush resolves')
+
+        const syncState = A.initSyncState()
+        // Queue a burst of 20 saveSyncState calls while the first sync-state write is blocked at I/O.
+        const burst = []
+        for (let peer = 0; peer < 20; peer++) {
+          burst.push(repo.storageSubsystem.saveSyncState(handle.documentId, `peer-${peer}`, syncState))
+        }
+        await firstSyncStateEntered.promise
+
+        // A concurrent durable document flush must complete without waiting for the blocked sync-state I/O.
+        handle.change(doc => { doc.count = 1 })
+        const flushPromise = repo.flush()
+        const race = await Promise.race([
+          flushPromise.then(() => 'flushed'),
+          new Promise(resolve => setTimeout(() => resolve('stalled'), 1500)),
+        ])
+        assert.equal(race, 'flushed', 'durable flush() must not wait behind blocked sync-state I/O')
+        assert.ok(docFsyncs.length > fsyncsAfterCreate, 'durable document flush must call handle.sync() before acknowledging')
+        assert.deepEqual(repo.persistedHeads.get(handle.documentId), A.getHeads(handle.doc()))
+
+        syncStateGate.resolve()
+        await Promise.all(burst)
+        await repo.syncStateQueue
+        assert.deepEqual(syncStateFsyncs, [], 'sync-state writes must never call handle.sync()')
+      } finally {
+        syncStateGate.resolve()
+        await repo.shutdown()
+      }
+    })
+  })
+
+  it('coalesces sync-state bursts, flushes pending coalesced state on shutdown, and drops late calls after close', async () => {
+    const A = await import('@automerge/automerge')
+    await withStorage(async directory => {
+      const syncStateWrites = []
+      const adapter = new NodeFSStorageAdapter(directory)
+      const origSave = adapter.save.bind(adapter)
+      adapter.save = async (storageKey, bytes, options) => {
+        if (storageKey[1] === 'sync-state') syncStateWrites.push([...storageKey])
+        return origSave(storageKey, bytes, options)
+      }
+      const repo = new DurableRepo({ storage: adapter, syncStateSaveMs: 60_000 })
+      const handle = repo.create({ value: 1 })
+      await repo.flush()
+
+      const s1 = A.initSyncState()
+      const s2 = { ...A.initSyncState(), sharedHeads: A.getHeads(handle.doc()) }
+      handle.change(doc => { doc.value = 2 })
+      const s3 = { ...A.initSyncState(), sharedHeads: A.getHeads(handle.doc()) }
+      assert.notDeepEqual(A.encodeSyncState(s1), A.encodeSyncState(s3))
+
+      // Leading write lands immediately; subsequent updates within syncStateSaveMs coalesce in memory.
+      await repo.storageSubsystem.saveSyncState(handle.documentId, 'peer-coalesce', s1)
+      await repo.storageSubsystem.saveSyncState(handle.documentId, 'peer-coalesce', s2)
+      await repo.storageSubsystem.saveSyncState(handle.documentId, 'peer-coalesce', s3)
+      await repo.syncStateQueue
+      assert.equal(syncStateWrites.length, 1, 'burst within coalescing window must write only once before shutdown')
+
+      // Shutdown flushes the latest coalesced sync state cleanly.
+      await repo.shutdown()
+      assert.equal(syncStateWrites.length, 2, 'shutdown must flush the coalesced sync state')
+      const reloaded = await new NodeFSStorageAdapter(directory).load([handle.documentId, 'sync-state', 'peer-coalesce'])
+      assert.deepEqual(reloaded, A.encodeSyncState(s3))
+
+      // Calls after shutdown are dropped without writing to disk.
+      await repo.storageSubsystem.saveSyncState(handle.documentId, 'peer-after-close', s3)
+      await repo.syncStateQueue
+      assert.equal(syncStateWrites.length, 2, 'sync-state calls after shutdown must be dropped')
+      assert.equal(await new NodeFSStorageAdapter(directory).load([handle.documentId, 'sync-state', 'peer-after-close']), undefined)
+    })
+  })
+
+  it('atomicWrite skips redundant mkdir/rm on success and cleans up temp files on failure', async () => {
+    const { atomicWrite, PARDNER_TMP_MARKER } = await import('../lib/atomic-file.js')
+    await withStorage(async directory => {
+      const target = join(directory, 'nested', 'dir', 'file.bin')
+      const calls = { mkdir: 0, rm: 0, sync: 0 }
+      let failRename = false
+      let failWrite = false
+      const io = {
+        ...fs,
+        mkdir: async (...args) => { calls.mkdir++; return fs.mkdir(...args) },
+        rm: async (...args) => { calls.rm++; return fs.rm(...args) },
+        open: async (...args) => {
+          const handle = await fs.open(...args)
+          const origSync = handle.sync.bind(handle)
+          const origWrite = handle.writeFile.bind(handle)
+          handle.sync = async () => { calls.sync++; return origSync() }
+          handle.writeFile = async data => {
+            if (failWrite) throw Object.assign(new Error('write failure'), { code: 'EIO' })
+            return origWrite(data)
+          }
+          return handle
+        },
+        rename: async (...args) => {
+          if (failRename) throw Object.assign(new Error('rename failure'), { code: 'EIO' })
+          return fs.rename(...args)
+        },
+      }
+
+      // First write creates the missing directory on ENOENT, fsyncs, and skips post-rename rm.
+      await atomicWrite(target, new Uint8Array([1, 2, 3]), io)
+      assert.deepEqual(calls, { mkdir: 1, rm: 0, sync: 1 })
+      assert.deepEqual(new Uint8Array(await fs.readFile(target)), new Uint8Array([1, 2, 3]))
+
+      // Second write into the existing directory skips both mkdir and rm, still fsyncs.
+      await atomicWrite(target, new Uint8Array([4, 5]), io)
+      assert.deepEqual(calls, { mkdir: 1, rm: 0, sync: 2 })
+      assert.deepEqual(new Uint8Array(await fs.readFile(target)), new Uint8Array([4, 5]))
+
+      // sync: false skips handle.sync() while still writing atomically with mode 0o600 and skipping rm.
+      await atomicWrite(target, new Uint8Array([6]), io, { sync: false })
+      assert.deepEqual(calls, { mkdir: 1, rm: 0, sync: 2 })
+      assert.deepEqual(new Uint8Array(await fs.readFile(target)), new Uint8Array([6]))
+      assert.equal((await fs.stat(target)).mode & 0o777, 0o600)
+
+      // Failed rename cleans up the temporary file and preserves the previous target contents.
+      failRename = true
+      await assert.rejects(atomicWrite(target, new Uint8Array([7]), io), { code: 'EIO' })
+      failRename = false
+      assert.equal(calls.rm, 1, 'failed rename must remove the temporary file')
+      assert.deepEqual(new Uint8Array(await fs.readFile(target)), new Uint8Array([6]))
+
+      // Failed writeFile also cleans up the temporary file.
+      failWrite = true
+      await assert.rejects(atomicWrite(target, new Uint8Array([8]), io), { code: 'EIO' })
+      failWrite = false
+      assert.equal(calls.rm, 2, 'failed writeFile must remove the temporary file')
+
+      const entries = await fs.readdir(join(directory, 'nested', 'dir'))
+      assert.deepEqual(entries.filter(name => name.includes(PARDNER_TMP_MARKER)), [], 'no temporary files may remain')
+    })
+  })
+})
