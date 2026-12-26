@@ -107,6 +107,12 @@ soft-due.
 `test/storage-open-memory.test.js` opens a board with 200 loose changes under
 random operation IDs in its own process and limits its memory. It also compares
 the loader's two orders over generated histories and damaged files.
+
+`test/split-values.test.js` covers a large batch of received changes: the memory
+it takes, and on generated histories the same saved bytes, patches, sync state,
+reply and refusals as Automerge gives without the split.
+`SPLIT_VALUES_ROUNDS=150` runs a longer search, and `SPLIT_VALUES_FIRST=151` one
+from a later seed.
 The reopened board has the upstream loader's heads and view, through kills
 during and just after open, with Activity equal once it is derived again;
 overlapping snapshots with concurrent incremental tails load whole. An intact
