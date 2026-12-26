@@ -108,6 +108,7 @@ Production retries start at one second and reach a four-second cap.
 | 1 | UTF-8 JSON control message |
 | 2 | Native Automerge Repo CBOR message |
 | 3, 4 | Reserved for sealed ping and pong in #258. Empty payload. |
+| 6 | Zstd-compressed native Automerge Repo CBOR message (negotiated on sync phase via `encodings: ["zstd"]` in sealed `hello-confirm` and `encoding: "zstd"` in sealed `welcome`; decompressed with `MAX_PAYLOAD` and `ZSTD_d_windowLogMax` limits after AEAD verification) |
 
 The WebSocket limit is 100 MiB including the type and tag. WebSocket control
 ping/pong every five seconds keeps the route open until #258. A replica drops
