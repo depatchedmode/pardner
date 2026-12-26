@@ -1,11 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as A from '@automerge/automerge'
-import { ChangeLog, MAX_CHANGE_OPS, deriveAll } from '../lib/change-log.js'
+import { ChangeLog, MAX_CHANGE_OPS, MAX_DEPTH, deriveAll } from '../lib/change-log.js'
 import { activityView } from '../lib/activity.js'
-import { OPERATION_TYPES } from '../lib/workspace-commands.js'
-import { canonical, plain } from '../lib/workspace-schema.js'
+import { OPERATION_TYPES, prepareOperation } from '../lib/workspace-commands.js'
+import { OperationError, canonical, commentView, issueLinkIndex, linkAlternatives, plain, recordState, taskState } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
+import { ChangeEncoder } from '../support/change-encoder.js'
 import { ALICE, BOB, MACHINES, actorsOf, board, everyOperation, run, signedByActor, writeRecords } from '../support/activity-fixture.js'
 
 // The per-change derivation (lib/change-log.js) and its view (lib/activity.js), as pure functions of the board's
@@ -269,4 +270,330 @@ test('a slice reads at most its operation budget, or one change alone when that 
   const derive = timed.add.bind(timed)
   timed.add = entry => { derive(entry); clock += 10 }
   assert.equal(timed.slice(), 1, 'a change was started after the slice’s time was used')
+})
+
+function assertEquivalentToReference(doc, label) {
+  const fast = deriveAll(doc, { fast: true })
+  const ref = deriveAll(doc, { fast: false })
+  assert.equal(fast.size, ref.size, `${label}: entry count mismatch`)
+  for (const [hash, expected] of ref) {
+    const actual = fast.get(hash)
+    assert.ok(actual, `${label}: missing entry for ${hash}`)
+    assert.equal(canonical(actual), canonical(expected), `${label}: canonical diff at change ${hash} (${expected.kind} ${expected.event?.type ?? ''})`)
+  }
+  return fast
+}
+
+test('fast derivation matches uncached WASM reference with zero canonical diffs across every operation type and uses zero historical WASM reads on linear history', () => {
+  const { project, doc: start } = board({ actors: false })
+  const { doc: operated } = everyOperation(start)
+  const linearDoc = writeRecords(operated, project.records)
+  // Verify 0 historical WASM calls on clean linear history.
+  const backend = A.getBackend(linearDoc)
+  const calls = { getAll: 0, keys: 0, length: 0 }
+  const origGetAll = backend.getAll.bind(backend), origKeys = backend.keys.bind(backend), origLength = backend.length.bind(backend)
+  backend.getAll = (...args) => { calls.getAll++; return origGetAll(...args) }
+  backend.keys = (...args) => { calls.keys++; return origKeys(...args) }
+  backend.length = (...args) => { calls.length++; return origLength(...args) }
+  let linearFast
+  try { linearFast = deriveAll(linearDoc, { fast: true }) } finally {
+    backend.getAll = origGetAll
+    backend.keys = origKeys
+    backend.length = origLength
+  }
+  assert.deepEqual(calls, { getAll: 0, keys: 0, length: 0 }, 'clean linear history should make zero historical WASM reads')
+  const linearRef = deriveAll(linearDoc, { fast: false })
+  assert.equal(linearFast.size, linearRef.size)
+  for (const [hash, expected] of linearRef) {
+    assert.equal(canonical(linearFast.get(hash)), canonical(expected), `linear diff at ${hash}`)
+  }
+  // Membership vandalism + remake write-back + subsequent operation after cursor reset.
+  let doc = A.change(A.clone(linearDoc, { actor: bob(20) }), draft => { draft.membership = {} })
+  doc = writeRecords(doc, project.all, { remake: true })
+  doc = run(doc, { type: 'goal.create', payload: { title: 'After remake' } }).doc
+  assertEquivalentToReference(doc, 'everyOperation + membership remake')
+})
+
+test('fast derivation matches uncached WASM reference with zero canonical diffs on multi-replica concurrent, conflicted, and retried histories (and across sliced/resumed logs)', () => {
+  const REPLICAS = [
+    { name: 'alice-1', actor: `${ALICE}${'31'.repeat(8)}`, actorIds: ['alice'] },
+    { name: 'alice-2', actor: `${ALICE}${'32'.repeat(8)}`, actorIds: ['alice', 'builder'] },
+    { name: 'bob-1', actor: `${BOB}${'41'.repeat(8)}`, actorIds: ['bob'] },
+    { name: 'bob-2', actor: `${BOB}${'42'.repeat(8)}`, actorIds: ['bob'] },
+  ]
+  const HANDLES = ['alice', 'bob', 'builder']
+  const OUTCOMES = [null, 'completed', 'dead-end', 'abandoned']
+  for (let seed = 1; seed <= 4; seed++) {
+    let state = (seed * 9973) >>> 0
+    const rand = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 2 ** 32 }
+    const pick = list => list[Math.floor(rand() * list.length)]
+    const { project, doc: start } = board()
+    const all = REPLICAS.map(replica => ({ ...replica, doc: A.clone(start, { actor: replica.actor }), online: true, clock: 0 }))
+    const syncOnline = () => {
+      const online = all.filter(replica => replica.online)
+      if (online.length < 2) return
+      let merged = online[0].doc
+      for (const replica of online.slice(1)) merged = A.merge(A.clone(merged), replica.doc)
+      for (const replica of online) replica.doc = A.merge(replica.doc, merged)
+    }
+    const perform = (replica, request, operationId) => {
+      let prepared
+      try {
+        prepared = prepareOperation(replica.doc, { ...request, operationId }, { replicaId: `r-${replica.name}`, timestamp: new Date(Date.UTC(2026, 10, 1) + replica.clock++ * 1000).toISOString() })
+      } catch (error) {
+        if (error instanceof OperationError || error?.code) return false
+        throw error
+      }
+      if (prepared.replayed) return false
+      replica.doc = A.change(replica.doc, prepared.change)
+      return true
+    }
+    let opNum = 0
+    const retries = []
+    for (let step = 0; step < 90; step++) {
+      if (step === 25) all[0].doc = writeRecords(all[0].doc, project.records)
+      const roll = rand()
+      if (roll < 0.1) {
+        const replica = pick(all)
+        if (!replica.online || all.filter(other => other.online).length > 1) replica.online = !replica.online
+      } else if (roll < 0.25) {
+        syncOnline()
+      } else {
+        const replica = pick(all), actorId = pick(replica.actorIds), doc = replica.doc
+        const threads = Object.keys(doc.threads ?? {})
+        const tasks = threads.filter(id => id.startsWith('task-'))
+        const goals = threads.filter(id => id.startsWith('goal-'))
+        const veins = threads.filter(id => id.startsWith('vein-'))
+        const comments = Object.keys(doc.comments ?? {}).filter(id => !doc.deletedComments[id])
+        const ownComments = comments.filter(id => plain(doc.comments[id]).actorId === actorId && !plain(doc.comments[id]).assignedTo)
+        const openTodos = comments.filter(id => plain(doc.comments[id]).assignedTo && !doc.todoCompletions[id])
+        const choices = [
+          () => ({ type: 'task.create', payload: { title: `Task ${step}`, tags: ['a', 'b'], ...(veins.length && rand() < 0.4 ? { veinIds: [pick(veins)] } : {}) } }),
+          () => ({ type: 'goal.create', payload: { title: `Goal ${step}` } }),
+        ]
+        if (goals.length) choices.push(() => ({ type: 'vein.create', payload: { title: `Vein ${step}`, goalId: pick(goals) } }))
+        if (tasks.length) {
+          const taskId = pick(tasks.slice(0, 2)), st = taskState(doc, taskId)
+          const field = pick(['title', 'outcome', 'priority', 'assignee', 'tags'])
+          const val = { title: `T ${step}`, outcome: pick(OUTCOMES), priority: pick(['p0', 'p1', 'p2']), assignee: rand() < 0.3 ? null : pick(HANDLES), tags: [`t${step % 3}`, 'x'] }[field]
+          if (Object.hasOwn(st.conflicts, field)) {
+            choices.push(() => ({ type: 'task.resolve', payload: { taskId, field, value: val, expectedRevisions: st.revisions[field] } }))
+          } else {
+            choices.push(() => ({ type: 'task.update', payload: { taskId, updates: { [field]: val }, expectedRevisions: { [field]: st.revisions[field] } } }))
+          }
+          choices.push(() => ({ type: 'comment.add', payload: { taskId, text: `Note ${step} @${pick(HANDLES)}` } }))
+          choices.push(() => ({ type: 'todo.add', payload: { taskId, to: pick(HANDLES), text: `Todo ${step}` } }))
+          choices.push(() => ({ type: 'task.link-issue', payload: { taskId, repository: 'example/pardner', number: 1 + (step % 3) } }))
+          const links = issueLinkIndex(doc)[taskId] ?? []
+          if (links.length) { const link = pick(links); choices.push(() => ({ type: 'task.unlink-issue', payload: { taskId, repository: link.repository, number: link.number, expectedRevisions: link.revisions } })) }
+          if (veins.length) {
+            const veinId = pick(veins), linked = linkAlternatives(doc, taskId, veinId)
+            choices.push(() => ({ type: 'task.link-vein', payload: { taskId, veinId } }))
+            if (linked.some(link => link.value === true)) choices.push(() => ({ type: 'task.unlink-vein', payload: { taskId, veinId, expectedRevisions: linked.map(link => link.operationId) } }))
+          }
+          if (!st.task.branch_of) choices.push(() => ({ type: 'task.branch', payload: { taskId, name: `b${step}` } }))
+          if (st.task.branch_of && !st.task.merged) choices.push(() => ({ type: 'task.merge', payload: { branchId: taskId, expectedRevisions: taskState(doc, st.task.branch_of).revisions } }))
+        }
+        if (openTodos.length) choices.push(() => ({ type: 'todo.complete', payload: { commentId: pick(openTodos) } }))
+        if (ownComments.length) {
+          const cv = commentView(doc, pick(ownComments))
+          if (cv.conflicts.length) choices.push(() => ({ type: 'comment.resolve', payload: { commentId: cv.id, text: `Res ${step} @${pick(HANDLES)}`, expectedRevisions: cv.revisionIds } }))
+          else {
+            choices.push(() => ({ type: 'comment.edit', payload: { commentId: cv.id, text: `Edit ${step} @${pick(HANDLES)}`, expectedRevisions: cv.revisionIds } }))
+            choices.push(() => ({ type: 'comment.delete', payload: { commentId: cv.id, expectedRevisions: cv.revisionIds } }))
+          }
+        }
+        if (veins.length && goals.length) {
+          const veinId = pick(veins), vs = recordState(doc, 'vein', veinId)
+          if (!Object.hasOwn(vs.conflicts, 'goalId')) choices.push(() => ({ type: 'vein.update', payload: { veinId, updates: { goalId: pick(goals) }, expectedRevisions: { goalId: vs.revisions.goalId } } }))
+        }
+        const request = { ...pick(choices)(), actorId }
+        const operationId = `prop-${seed}-${opNum++}`
+        if (perform(replica, request, operationId) && rand() < 0.2) {
+          const twins = all.filter(other => other !== replica && other.actorIds.includes(actorId))
+          if (twins.length) retries.push({ at: step + Math.floor(rand() * 5), twin: pick(twins), request, operationId })
+        }
+      }
+      for (const retry of retries.filter(item => item.at <= step)) {
+        retries.splice(retries.indexOf(retry), 1)
+        perform(retry.twin, retry.request, retry.operationId)
+      }
+    }
+    for (const replica of all) replica.online = true
+    syncOnline()
+    const doc = all[0].doc
+    assertEquivalentToReference(doc, `multi-replica seed ${seed}`)
+    // Also verify small-budget slicing and store-resumed derivation match reference.
+    const metas = A.getChangesMetaSince(doc, [])
+    const rows = new Map()
+    const store = { derivedEntries: wanted => [...rows].filter(([hash]) => wanted.has(hash)), addDerived: added => { for (const [hash, entry] of added) rows.set(hash, structuredClone(entry)) } }
+    const half = Math.floor(metas.length / 2)
+    const first = new ChangeLog({ board: { doc: () => doc }, store, opsPerSlice: 35, msPerSlice: Infinity })
+    first.load(metas.slice(0, half))
+    while (!first.complete) { first.slice(); first.save() }
+    const resumed = new ChangeLog({ board: { doc: () => doc }, store, opsPerSlice: 35, msPerSlice: Infinity })
+    resumed.load(metas)
+    while (!resumed.complete) { resumed.slice(); resumed.save() }
+    const ref = deriveAll(doc, { fast: false })
+    assert.equal(resumed.entries.size, ref.size)
+    for (const [hash, expected] of ref) {
+      assert.equal(canonical(resumed.entries.get(hash)), canonical(expected), `resumed seed ${seed} diff at ${hash}`)
+    }
+  }
+})
+
+test('fast derivation matches uncached WASM reference with zero canonical diffs on adversarial, tampered, and boundary changes', () => {
+  const { doc: start } = board()
+  const task = run(start, { type: 'task.create', payload: { title: 'Base task', tags: ['one', 'two'] } })
+  const taskId = task.event.result.taskId
+  const comment = run(task.doc, { type: 'comment.add', payload: { taskId, text: 'Hello @bob' } })
+  const commentId = comment.event.result.commentId
+  const base = comment.doc
+
+  const variants = []
+
+  // 1. Duplicate key with empty pred inside an own map (within-change conflict).
+  {
+    const enc = new ChangeEncoder(base, bob(50))
+    const ev = enc.value({ obj: enc.root('operations'), key: 'op-dup-key' }, { ...task.event, operationId: 'op-dup-key' })
+    enc.op({ action: 'set', obj: ev, key: 'extra', value: 'first', pred: [] })
+    enc.op({ action: 'set', obj: ev, key: 'extra', value: 'second', pred: [] })
+    variants.push(['duplicate own-map key', enc.apply().doc])
+  }
+
+  // 2. makeMap followed by set on operations[k], and set followed by makeMap on operations[k2].
+  {
+    const enc = new ChangeEncoder(base, bob(51))
+    const m1 = enc.value({ obj: enc.root('operations'), key: 'op-map-then-set' }, task.event)
+    enc.op({ action: 'set', obj: enc.root('operations'), key: 'op-map-then-set', value: 5, datatype: 'int', pred: [m1] })
+    enc.op({ action: 'set', obj: enc.root('operations'), key: 'op-set-then-map', value: 7, datatype: 'int', pred: [] })
+    enc.value({ obj: enc.root('operations'), key: 'op-set-then-map' }, task.event)
+    const { doc } = enc.apply()
+    variants.push(['operations makeMap/set collision', run(doc, { type: 'goal.create', payload: { title: 'After collision' } }).doc])
+  }
+
+  // 3. Write then del, del then write, and inc on top-level map + inside own object.
+  {
+    const enc = new ChangeEncoder(base, bob(52))
+    const w1 = enc.value({ obj: enc.root('threadFields'), key: `${taskId}:del1` }, { value: 'gone' })
+    enc.op({ action: 'del', obj: enc.root('threadFields'), key: `${taskId}:del1`, pred: [w1] })
+    enc.op({ action: 'del', obj: enc.root('threadFields'), key: `${taskId}:title`, pred: A.getBackend(base).getAll(enc.root('threadFields'), `${taskId}:title`).map(v => v[1]) })
+    enc.op({ action: 'inc', obj: enc.root('threadFields'), key: `${taskId}:cnt`, value: 1, pred: [] })
+    const { doc } = enc.apply()
+    variants.push(['top-level del and inc + follow-up', run(doc, { type: 'comment.add', payload: { taskId, text: 'After del @bob' } }).doc])
+  }
+
+  // 4. Out-of-order list inserts (insert at _head twice) and list element replacement/deletion.
+  {
+    const enc = new ChangeEncoder(base, bob(53))
+    const ev = enc.value({ obj: enc.root('operations'), key: 'op-list' }, { ...task.event, operationId: 'op-list', recordIds: [] })
+    const list = enc.op({ action: 'makeList', obj: ev, key: 'weirdList' })
+    enc.op({ action: 'set', obj: list, elemId: '_head', insert: true, value: 'second' })
+    enc.op({ action: 'set', obj: list, elemId: '_head', insert: true, value: 'first' })
+    variants.push(['out-of-order list inserts', enc.apply().doc])
+  }
+
+  // 5. Foreign write mutating an existing actor and threadField, followed by an honest operation reading them.
+  {
+    let doc = A.change(A.clone(base, { actor: bob(54) }), draft => {
+      draft.actors.bob.handle = new A.ImmutableString('bobby')
+      draft.threadFields[`${taskId}:priority`].value = new A.ImmutableString('p0')
+    })
+    doc = run(doc, { type: 'comment.add', payload: { taskId, text: 'Ping @bobby and @bob' } }).doc
+    variants.push(['foreign mutation + subsequent read', doc])
+  }
+
+  // 6. Crafted write with empty pred on an already-occupied top-level key (creates top-level conflict), then normal op.
+  {
+    const enc = new ChangeEncoder(base, bob(55))
+    enc.value({ obj: enc.root('threadFields'), key: `${taskId}:priority` }, {
+      value: 'p0', operationId: 'op-craft', actorId: 'bob', replicaId: 'r-bob', timestamp: '2026-11-02T00:00:00.000Z',
+    }, [])
+    let { doc } = enc.apply()
+    const st = taskState(doc, taskId)
+    doc = run(doc, { type: 'task.resolve', payload: { taskId, field: 'priority', value: 'p1', expectedRevisions: st.revisions.priority } }).doc
+    variants.push(['empty pred conflict + resolve', doc])
+  }
+
+  // 7. Unexpected datatypes: bytes, Date, Counter, makeText, Infinity, -Infinity, NaN, -0, uint.
+  {
+    let doc = base
+    for (const [idx, odd] of [new Uint8Array([1, 2, 3]), new Date(0), new A.Counter(3), Infinity, -Infinity, NaN].entries()) {
+      doc = A.change(A.clone(doc, { actor: bob(60 + idx) }), draft => {
+        draft.threadFields[`${taskId}:odd${idx}`] = odd
+      })
+    }
+    doc = A.change(A.clone(doc, { actor: bob(67) }), draft => {
+      draft.operations['op-collab-text'] = { ...plain(draft.operations[task.event.operationId]), payload: { title: 'collab text' } }
+    })
+    const enc = new ChangeEncoder(doc, bob(68))
+    enc.op({ action: 'set', obj: enc.root('threadFields'), key: `${taskId}:uint`, value: 42, datatype: 'uint', pred: [] })
+    enc.op({ action: 'set', obj: enc.root('threadFields'), key: `${taskId}:maxSafe`, value: Number.MAX_SAFE_INTEGER, datatype: 'int', pred: [] })
+    enc.op({ action: 'set', obj: enc.root('threadFields'), key: `${taskId}:maxSafeMinus1`, value: Number.MAX_SAFE_INTEGER - 1, datatype: 'int', pred: [] })
+    enc.op({ action: 'set', obj: enc.root('threadFields'), key: `${taskId}:minSafe`, value: Number.MIN_SAFE_INTEGER, datatype: 'int', pred: [] })
+    enc.op({ action: 'set', obj: enc.root('threadFields'), key: `${taskId}:negzero`, value: -0, datatype: 'float64', pred: [] })
+    doc = enc.apply().doc
+    variants.push(['unexpected datatypes and uint/MAX_SAFE_INTEGER/-0', doc])
+  }
+
+  // 8. Exact MAX_DEPTH (readable) vs MAX_DEPTH + 1 (unreadable).
+  {
+    let atLimit = 'ok'
+    for (let d = 1; d < MAX_DEPTH; d++) atLimit = { n: atLimit }
+    let overLimit = 'too-deep'
+    for (let d = 1; d <= MAX_DEPTH; d++) overLimit = { n: overLimit }
+    const enc = new ChangeEncoder(base, bob(69))
+    enc.value({ obj: enc.root('threadFields'), key: `${taskId}:atLimit` }, atLimit)
+    enc.value({ obj: enc.root('threadFields'), key: `${taskId}:overLimit` }, overLimit)
+    variants.push(['exact MAX_DEPTH vs MAX_DEPTH+1', enc.apply().doc])
+  }
+
+  // 9. __proto__ / constructor / toString keys nested AND top-level.
+  {
+    const enc = new ChangeEncoder(base, bob(70))
+    const ev = enc.value({ obj: enc.root('operations'), key: '__proto__' }, {})
+    enc.value({ obj: ev, key: '__proto__' }, { operationId: 'fake' })
+    enc.value({ obj: ev, key: 'constructor' }, 'plain')
+    enc.value({ obj: ev, key: 'toString' }, 'plain2')
+    enc.value({ obj: enc.root('threadFields'), key: `${taskId}:__proto__` }, {
+      value: 'v', operationId: '__proto__', actorId: 'bob', replicaId: 'r', timestamp: '2026-11-01T00:00:00.000Z',
+    })
+    variants.push(['prototype-named keys', enc.apply().doc])
+  }
+
+  // 10. Bogus task.unlink-issue and mention.pickup querying evicted operation keys in LinearBoardView.
+  {
+    const bogusUnlink = {
+      ...task.event, type: 'task.unlink-issue', operationId: 'op-bogus-unlink', requestId: 'req-bogus-unlink',
+      payload: { taskId, repository: 'example/pardner', number: 1, expectedRevisions: [task.event.operationId] },
+      changes: [], recordIds: [taskId], result: { taskId, repository: 'example/pardner', number: 1 },
+    }
+    const bogusPickup = {
+      ...task.event, type: 'mention.pickup', operationId: 'op-bogus-pickup', requestId: 'req-bogus-pickup',
+      payload: { mentionId: Object.keys(base.mentions)[0], action: 'done', pickupId: task.event.operationId },
+      changes: [], recordIds: [taskId], result: { taskId, commentId, mentionId: Object.keys(base.mentions)[0], toActorId: 'bob', pickupId: task.event.operationId },
+    }
+    let doc = A.change(A.clone(base, { actor: bob(71) }), draft => {
+      draft.operations[bogusUnlink.operationId] = storageValue(bogusUnlink)
+      draft.operationRequests[bogusUnlink.requestId] = storageValue(bogusUnlink.operationId)
+    })
+    doc = A.change(A.clone(doc, { actor: bob(72) }), draft => {
+      draft.operations[bogusPickup.operationId] = storageValue(bogusPickup)
+      draft.operationRequests[bogusPickup.requestId] = storageValue(bogusPickup.operationId)
+    })
+    variants.push(['evicted operations fallback in LinearBoardView', doc])
+  }
+
+  // 11. Empty change (0 ops), undecodable change (2^60), and root replacement followed by normal change.
+  {
+    const empty = new ChangeEncoder(base, bob(73)).apply().doc
+    const bigInt = A.change(A.clone(empty, { actor: bob(74) }), draft => {
+      draft.operations['op-huge'] = storageValue({ ...task.event, payload: { title: 'Big' } })
+      draft.operations['op-huge'].payload.big = 2 ** 60
+    })
+    const afterBig = run(bigInt, { type: 'comment.add', payload: { taskId, text: 'After huge @bob' } }).doc
+    variants.push(['empty + undecodable + follow-up', afterBig])
+  }
+
+  for (const [label, doc] of variants) assertEquivalentToReference(doc, label)
 })
