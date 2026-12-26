@@ -1360,3 +1360,92 @@ test('an agents-only machine cannot enroll a missing agent via agent-grant, loca
     error => error.code === 'FORBIDDEN' && /Agent invitation/.test(error.message))
   assert.equal(alice.client.project(project.id).people[extraId], undefined)
 })
+
+test('LocalClient serves immutable Cache-Control on /pardner/assets/* while keeping index.html no-cache and API routes no-store', { timeout: 20000 }, async t => {
+  const { client } = await fixture(t, 'Alice')
+  const index = await fetch(`${client.url}/pardner/`)
+  assert.equal(index.status, 200)
+  assert.equal(index.headers.get('cache-control'), 'no-cache')
+  const html = await index.text()
+  const assets = [...html.matchAll(/(?:src|href)="([^"]*\/assets\/[^"]+)"/g)].map(match => match[1])
+  assert.ok(assets.length > 0, 'built UI must include hashed assets under /pardner/assets/')
+  for (const asset of assets) {
+    const res = await fetch(new URL(asset, `${client.url}/pardner/`))
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+  }
+  const indexHtml = await fetch(`${client.url}/pardner/index.html`)
+  assert.equal(indexHtml.headers.get('cache-control'), 'no-cache')
+  const config = await fetch(`${client.url}/pardner/config`)
+  assert.equal(config.headers.get('cache-control'), 'no-store')
+  const session = await fetch(`${client.url}${CLIENT_API}/session`, {
+    headers: { Authorization: `Bearer ${client.registry.read().operatorToken}` },
+  })
+  assert.equal(session.headers.get('cache-control'), 'no-store')
+})
+
+test('LocalClient multiplexes multiple browser WebSocket tabs onto one upstream socket and cleans up on close and removal', { timeout: 30000 }, async t => {
+  const { WebSocket } = await import('ws')
+  const { client, api } = await fixture(t, 'Alice')
+  const { result: { project } } = await api('/projects', { name: 'Multiplex', operationId: 'create' })
+  const token = client.registry.read().operatorToken
+
+  const openTab = async () => {
+    const { result: { ticket } } = await api(`/projects/${project.id}/api/automerge/ws-ticket`, { purpose: 'ui' })
+    const ws = new WebSocket(`${client.url.replace('http:', 'ws:')}${project.wsPath}?ticket=${ticket}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    const inbox = []
+    ws.on('message', data => inbox.push(JSON.parse(data.toString())))
+    const next = async type => {
+      const deadline = Date.now() + 5000
+      for (;;) {
+        const index = inbox.findIndex(frame => frame.type === type)
+        if (index >= 0) return inbox.splice(index, 1)[0]
+        assert.ok(Date.now() < deadline, `missing ${type}`)
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+    }
+    const initial = await next('document-state')
+    return { ws, inbox, next, initial }
+  }
+
+  const [tab1, tab2, tab3] = await Promise.all([openTab(), openTab(), openTab()])
+  t.after(() => { for (const tab of [tab1, tab2, tab3]) tab.ws.terminate() })
+  assert.equal(tab1.initial.doc.workspaceId, project.id)
+  assert.equal(tab2.initial.doc.workspaceId, project.id)
+  assert.equal(tab3.initial.doc.workspaceId, project.id)
+  // 3 downstream tabs share 1 upstream runtime WS (total 4 sockets, 1 browserHub).
+  assert.equal(client.browserHubs.size, 1)
+  assert.equal(client.sockets.size, 4)
+
+  // Per-tab ping stays isolated to the requesting tab.
+  tab1.ws.send(JSON.stringify({ type: 'ping' }))
+  assert.equal((await tab1.next('pong')).type, 'pong')
+  assert.equal(tab2.inbox.filter(m => m.type === 'pong').length, 0)
+
+  // One board write fans out to all 3 tabs through the single upstream WS.
+  const { result: created } = await api(`/projects/${project.id}/api/automerge/operations`, {
+    operationId: 'mux-task-1', type: 'task.create', payload: { title: 'Fanned out once' },
+  })
+  const updates = await Promise.all([tab1, tab2, tab3].map(tab => tab.next('document-update')))
+  for (const update of updates) assert.equal(update.doc.tasks[created.result.taskId].title, 'Fanned out once')
+
+  // Closing all tabs tears down the shared upstream WS cleanly.
+  for (const tab of [tab1, tab2, tab3]) {
+    const closed = new Promise(resolve => tab.ws.once('close', resolve))
+    tab.ws.close()
+    await closed
+  }
+  await eventually(() => client.browserHubs.size === 0 && client.sockets.size === 0, v => v)
+
+  // Reopening and removing the project terminates downstream tabs and tears down the hub.
+  const tab4 = await openTab()
+  t.after(() => tab4.ws.terminate())
+  assert.equal(client.browserHubs.size, 1)
+  const closedOnRemoval = new Promise(resolve => tab4.ws.once('close', resolve))
+  client.removed(client.project(project.id), { kind: 'machine' })
+  await closedOnRemoval
+  assert.equal(client.browserHubs.size, 0)
+  assert.equal(client.sockets.size, 0)
+})
