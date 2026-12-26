@@ -6,12 +6,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
-import { change, from, getHeads, ImmutableString } from '@automerge/automerge'
+import { change, clone, from, getHeads, ImmutableString, merge, Counter } from '@automerge/automerge'
 import { ACTIVITY_INDEX_FILE, ActivityIndex } from '../lib/activity-index.js'
 import { ChangeLog, DERIVATION_VERSION } from '../lib/change-log.js'
-import { shardOf, signChange } from '../lib/change-signatures.js'
+import { machineActor, shardOf, signChange } from '../lib/change-signatures.js'
+import { actorId as actorFor } from '../lib/client-identity.js'
+import { generateMachineKey } from '../lib/machine-key.js'
+import { buildRecord } from '../lib/membership.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { canonical } from '../lib/workspace-schema.js'
+import { storageValue } from '../lib/workspace-values.js'
 import { SIGNATURE_CACHE_FILE } from '../lib/signature-cache.js'
 import { eventually, execute, unsignedTiming, withHub, writeTask } from '../support/signed-hub.js'
 import { hubRuntime, replicaRuntime, testProject } from '../support/machines.js'
@@ -627,4 +631,370 @@ it('reads the Activity of the operations that wrote a vein’s and a goal’s fi
       assert.ok(revisionActivity.some(entry => entry.key === outcomes[kind] && entry.shows.actorId === 'alice'), `${kind}: the outcome's writer is listed`)
     }
   })
+})
+
+function allPagedActivity(runtime) {
+  const entries = []
+  let cursor = undefined
+  do {
+    const page = runtime.activityPage(cursor ? { cursor } : {})
+    entries.push(...page.entries)
+    cursor = page.cursor
+  } while (cursor)
+  return entries
+}
+
+it('updates Activity and operation_keys incrementally across profile, machine add, custom agent label, and machine removals', { timeout: 60_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-activity-membership-inc-'))
+  const project = testProject({ members: 2 })
+  const ownerActor = actorFor(project.owner.machineId)
+  const m0Actor = actorFor(project.keys[0].machineId)
+  const m1Actor = actorFor(project.keys[1].machineId)
+  const customAgent = actorFor(project.keys[1].machineId, 'custom-harness')
+  const runtime = hubRuntime(root, {
+    project,
+    actors: [
+      { id: ownerActor, handle: 'owner', kind: 'human' },
+      { id: m0Actor, handle: 'member0', kind: 'human' },
+      { id: m1Actor, handle: 'member1', kind: 'human' },
+      { id: customAgent, handle: 'm1-custom', kind: 'agent' },
+    ],
+  })
+  try {
+    await runtime.init()
+    await runtime.addRecords(project.records)
+    const { result: { taskId } } = await runtime.execute({ operationId: 'seed-task', type: 'task.create', actorId: ownerActor, payload: { title: 'Seed' } })
+    await runtime.execute({ operationId: 'seed-issue', type: 'task.link-issue', actorId: ownerActor, payload: { taskId, repository: 'example/work', number: 12 } })
+    // Seed 50 signed pre-removal edits by member1 plus 1 custom-harness edit (initially actorMismatch).
+    let m1Doc = clone(runtime.docHandle.doc(), { actor: machineActor(project.keys[1]) })
+    const m1Sigs = []
+    for (let i = 0; i < 50; i++) {
+      const prep = prepareOperation(m1Doc, {
+        operationId: `m1-pre-${i}`, actorId: m1Actor, type: 'comment.add', payload: { taskId, text: `Pre ${i}` },
+      }, { replicaId: 'm1-replica', timestamp: new Date(1_700_000_000_000 + i * 1000).toISOString() })
+      m1Doc = change(m1Doc, prep.change)
+      const hash = getHeads(m1Doc)[0]
+      m1Sigs.push({ hash, machineId: project.keys[1].machineId, signature: signChange(project.keys[1], project.projectId, hash) })
+    }
+    const customPrep = prepareOperation(m1Doc, {
+      operationId: 'm1-custom-op', actorId: customAgent, type: 'comment.add', payload: { taskId, text: 'Custom harness edit' },
+    }, { replicaId: 'm1-replica', timestamp: new Date(1_700_000_100_000).toISOString() })
+    m1Doc = change(m1Doc, customPrep.change)
+    const customHash = getHeads(m1Doc)[0]
+    m1Sigs.push({ hash: customHash, machineId: project.keys[1].machineId, signature: signChange(project.keys[1], project.projectId, customHash) })
+    runtime.signatureCache.add(m1Sigs)
+    runtime.workspace.signatures.change(doc => { for (const { hash, signature } of m1Sigs) doc[shardOf(hash)][hash] = signature })
+    runtime.docHandle.update(doc => merge(doc, m1Doc))
+    await runtime.repo.flush(runtime.workspace.documents())
+    await ready(runtime)
+    compareViews(runtime)
+    same(allPagedActivity(runtime), runtime.getDoc().activity)
+    assert.equal(runtime.getDoc({ paged: true }).attribution.summary.review, 1, 'unlabelled custom harness edit starts flagged')
+
+    // Snapshot base doc BEFORE member1's removal so we can also make 50 concurrent (post-removal) edits.
+    let m1PostDoc = clone(runtime.docHandle.doc(), { actor: machineActor(project.keys[1]) })
+
+    // Spy on ActivityIndex.rebuild and block full operation_keys wipe (trigger allows per-key deletes only if keys wiped? No: clean records writes zero deletes).
+    let rebuilds = 0
+    const origRebuild = runtime.activityIndex.rebuild.bind(runtime.activityIndex)
+    runtime.activityIndex.rebuild = (...args) => { rebuilds++; return origRebuild(...args) }
+    runtime.activityIndex.db.exec(`CREATE TRIGGER forbid_op_keys_wipe BEFORE DELETE ON operation_keys
+      BEGIN SELECT RAISE(ABORT, 'unexpected operation_keys delete'); END`)
+
+    const verifyIncremental = async label => {
+      await ready(runtime)
+      assert.equal(rebuilds, 0, `${label}: must not trigger full ActivityIndex.rebuild()`)
+      compareViews(runtime)
+      same(allPagedActivity(runtime), runtime.getDoc().activity, `${label}: all paginated entries match full rebuild`)
+      assert.deepEqual(runtime.getDoc({ paged: true }).tasks[taskId].issues.length, 1, `${label}: operation_keys preserved`)
+    }
+
+    // 1. Profile update
+    const profileRecord = buildRecord(project.owner, {
+      projectId: project.projectId, kind: 'profile', subject: project.ownerId, displayName: 'Owner Renamed', email: 'owner@example.test',
+    })
+    await runtime.addRecords([profileRecord])
+    await verifyIncremental('profile update')
+
+    // 2. Machine admission (brand new member with 0 edits)
+    const extraKey = generateMachineKey()
+    const extraRecord = project.admit(extraKey, 2)
+    await runtime.addRecords([extraRecord])
+    await verifyIncremental('machine add')
+
+    // 3. Agent label for custom harness clears m1's actorMismatch incrementally
+    const labelRecord = buildRecord(project.keys[1], {
+      projectId: project.projectId, kind: 'agent.name', subject: customAgent, machineId: project.keys[1].machineId,
+      displayName: 'Custom Harness', harness: 'custom-harness',
+    })
+    await runtime.addRecords([labelRecord])
+    await verifyIncremental('custom agent.name label')
+    assert.equal(runtime.getDoc({ paged: true }).attribution.summary.review, 0, 'custom harness label cleared actorMismatch')
+
+    // 4. Machine removal with 0 edits (member0)
+    await runtime.addRecords([project.remove(project.keys[0])])
+    await verifyIncremental('remove machine with 0 edits')
+    assert.equal(runtime.getDoc({ paged: true }).attribution.summary.removed, 0)
+
+    // 5. Machine removal with 50 pre-removal edits (member1) — pre-removal edits stay signed
+    await runtime.addRecords([project.remove(project.keys[1])])
+    await verifyIncremental('remove machine with 50 pre-removal edits')
+    assert.equal(runtime.getDoc({ paged: true }).attribution.summary.removed, 0)
+
+    // 6. Now merge 50 concurrent edits by removed member1 (not ancestors of removal write) -> flagged as removed incrementally
+    const m1PostSigs = []
+    for (let i = 0; i < 50; i++) {
+      const prep = prepareOperation(m1PostDoc, {
+        operationId: `m1-post-${i}`, actorId: m1Actor, type: 'comment.add', payload: { taskId, text: `Post ${i}` },
+      }, { replicaId: 'm1-replica', timestamp: new Date(1_700_000_200_000 + i * 1000).toISOString() })
+      m1PostDoc = change(m1PostDoc, prep.change)
+      const hash = getHeads(m1PostDoc)[0]
+      m1PostSigs.push({ hash, machineId: project.keys[1].machineId, signature: signChange(project.keys[1], project.projectId, hash) })
+    }
+    runtime.activityIndex.db.exec('DROP TRIGGER forbid_op_keys_wipe')
+    runtime.signatureCache.add(m1PostSigs)
+    runtime.workspace.signatures.change(doc => { for (const { hash, signature } of m1PostSigs) doc[shardOf(hash)][hash] = signature })
+    runtime.docHandle.update(doc => merge(doc, m1PostDoc))
+    await runtime.repo.flush(runtime.workspace.documents())
+    await verifyIncremental('50 concurrent edits by removed machine')
+    assert.equal(runtime.getDoc({ paged: true }).attribution.summary.removed, 50)
+
+    // 7. Admit removal record BEFORE it enters the board (extraKey with 1 edit), then write it to the board -> transitions signed -> removed -> signed incrementally
+    const extraActor = actorFor(extraKey.machineId)
+    await runtime.execute({ operationId: 'register-extra', type: 'actor.register', actorId: ownerActor, payload: { id: extraActor, handle: 'extra', kind: 'human' } })
+    let extraDoc = clone(runtime.docHandle.doc(), { actor: machineActor(extraKey) })
+    const extraPrep = prepareOperation(extraDoc, {
+      operationId: 'extra-pre-op', actorId: extraActor, type: 'comment.add', payload: { taskId, text: 'Before removal' },
+    }, { replicaId: 'extra-replica', timestamp: new Date(1_700_000_300_000).toISOString() })
+    extraDoc = change(extraDoc, extraPrep.change)
+    const extraHash = getHeads(extraDoc)[0]
+    const extraSig = { hash: extraHash, machineId: extraKey.machineId, signature: signChange(extraKey, project.projectId, extraHash) }
+    runtime.signatureCache.add([extraSig])
+    runtime.workspace.signatures.change(doc => { doc[shardOf(extraHash)][extraHash] = extraSig.signature })
+    runtime.docHandle.update(doc => merge(doc, extraDoc))
+    await runtime.repo.flush(runtime.workspace.documents())
+    await verifyIncremental('extra machine pre-removal edit')
+    assert.equal(runtime.attribution.stateOf(extraHash).state, 'signed')
+
+    const removeExtra = project.remove(extraKey)
+    runtime.records.admit([removeExtra])
+    // Invoke attribution.onMembership() before harvest writes removeExtra into the board (as on a replica ahead of board sync).
+    runtime.attribution.onMembership()
+    await verifyIncremental('extra machine removed before board write')
+    assert.equal(runtime.attribution.stateOf(extraHash).state, 'removed')
+
+    runtime.boardChange(doc => { doc.membership[removeExtra.recordId] = storageValue(removeExtra) })
+    await runtime.repo.flush(runtime.workspace.documents())
+    await verifyIncremental('extra machine removal written to board reverts pre-removal edit to signed')
+    assert.equal(runtime.attribution.stateOf(extraHash).state, 'signed')
+  } finally {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('handles 65-200 change reconnect batches incrementally in slices without breaking cursors or losing concurrent edits', { timeout: 60_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-activity-batch-inc-'))
+  const project = testProject({ members: 0 })
+  const ownerActor = actorFor(project.owner.machineId)
+  const runtime = hubRuntime(root, {
+    project,
+    actors: [{ id: ownerActor, handle: 'owner', kind: 'human' }],
+  })
+  try {
+    await runtime.init()
+    runtime.attribution.paused = true
+    const { result: { taskId } } = await runtime.execute({ operationId: 'batch-task', type: 'task.create', actorId: ownerActor, payload: { title: 'Batch board' } })
+    let seq = 0
+    for (let i = 0; i < 400; i++) {
+      const prep = prepareOperation(runtime.docHandle.doc(), {
+        operationId: `base-${i}`, actorId: ownerActor, type: 'comment.add', payload: { taskId, text: `Base ${i}` },
+      }, { replicaId: runtime.manifest.replicaId, timestamp: new Date(1_700_000_000_000 + (++seq) * 1000).toISOString() })
+      runtime.boardChange(prep.change)
+    }
+    await runtime.repo.flush(runtime.workspace.documents())
+    runtime.attribution.paused = false
+    runtime.attribution.schedule()
+    await ready(runtime)
+    const beforePage1 = runtime.activityPage({ limit: 10 })
+    const beforePage2 = runtime.activityPage({ limit: 10, cursor: beforePage1.cursor })
+
+    let rebuilds = 0
+    const origRebuild = runtime.activityIndex.rebuild.bind(runtime.activityIndex)
+    runtime.activityIndex.rebuild = (...args) => { rebuilds++; return origRebuild(...args) }
+
+    // Merge 120 changes (> 64, <= 40% of 402 -> incremental sliced catchup, not rebuild)
+    runtime.attribution.paused = true
+    let branchDoc = clone(runtime.docHandle.doc(), { actor: machineActor(project.owner) })
+    const sigs = []
+    for (let i = 0; i < 120; i++) {
+      const prep = prepareOperation(branchDoc, {
+        operationId: `reconnect-${i}`, actorId: ownerActor, type: 'comment.add', payload: { taskId, text: `Reconnect ${i}` },
+      }, { replicaId: 'reconnected-peer', timestamp: new Date(1_700_000_000_000 + (++seq) * 1000).toISOString() })
+      branchDoc = change(branchDoc, prep.change)
+      const hash = getHeads(branchDoc)[0]
+      sigs.push({ hash, machineId: project.owner.machineId, signature: signChange(project.owner, project.projectId, hash) })
+    }
+    runtime.signatureCache.add(sigs)
+    runtime.workspace.signatures.change(doc => { for (const { hash, signature } of sigs) doc[shardOf(hash)][hash] = signature })
+    runtime.docHandle.update(doc => merge(doc, branchDoc))
+    await runtime.repo.flush(runtime.workspace.documents())
+    while (!runtime.attribution.log.complete) runtime.attribution.log.slice({ ms: Infinity })
+    runtime.attribution.log.save()
+    assert.equal(runtime.activityIndex.dirty.size, 120)
+
+    // Inject a concurrent live edit during incremental update to prove dirty-set swap preserves it.
+    let liveEdit
+    const origWrite = runtime.activityIndex.write
+    runtime.activityIndex.write = function (...args) {
+      if (!liveEdit) {
+        const prep = prepareOperation(runtime.docHandle.doc(), {
+          operationId: 'live-during-batch', actorId: ownerActor, type: 'comment.add', payload: { taskId, text: 'Arrived mid-batch' },
+        }, { replicaId: runtime.manifest.replicaId, timestamp: new Date(1_700_000_000_000 + (++seq) * 1000).toISOString() })
+        runtime.boardChange(prep.change)
+        liveEdit = prep.event.operationId
+      }
+      return origWrite.apply(this, args)
+    }
+    try {
+      await runtime.attribution.refreshActivity()
+    } finally {
+      runtime.activityIndex.write = origWrite
+    }
+    await runtime.repo.flush(runtime.workspace.documents())
+    runtime.attribution.paused = false
+    runtime.attribution.schedule()
+    await ready(runtime)
+
+    assert.equal(rebuilds, 0, '120-change reconnect batch must stay incremental on a 402-row board')
+    same(runtime.activityPage({ limit: 10, cursor: beforePage1.cursor }), beforePage2, 'existing cursor stayed on its original cut')
+    compareViews(runtime)
+    const all = allPagedActivity(runtime)
+    same(all, runtime.getDoc().activity)
+    assert.ok(all.some(entry => entry.key === liveEdit), 'concurrent edit during sliced catchup was not lost')
+    assert.equal(all.length, beforePage1.total + 121)
+
+    // Exceeding the 40% proportional threshold falls back to rebuild cleanly.
+    const bigBatch = 250 // > 40% of 523
+    runtime.attribution.paused = true
+    let bigDoc = clone(runtime.docHandle.doc(), { actor: machineActor(project.owner) })
+    const bigSigs = []
+    for (let i = 0; i < bigBatch; i++) {
+      const prep = prepareOperation(bigDoc, {
+        operationId: `big-${i}`, actorId: ownerActor, type: 'comment.add', payload: { taskId, text: `Big ${i}` },
+      }, { replicaId: 'reconnected-peer', timestamp: new Date(1_700_000_000_000 + (++seq) * 1000).toISOString() })
+      bigDoc = change(bigDoc, prep.change)
+      const hash = getHeads(bigDoc)[0]
+      bigSigs.push({ hash, machineId: project.owner.machineId, signature: signChange(project.owner, project.projectId, hash) })
+    }
+    runtime.signatureCache.add(bigSigs)
+    runtime.workspace.signatures.change(doc => { for (const { hash, signature } of bigSigs) doc[shardOf(hash)][hash] = signature })
+    runtime.docHandle.update(doc => merge(doc, bigDoc))
+    await runtime.repo.flush(runtime.workspace.documents())
+    runtime.attribution.paused = false
+    runtime.attribution.schedule()
+    await ready(runtime)
+    assert.equal(rebuilds, 1, 'batch exceeding 40% proportional threshold falls back to rebuild')
+    compareViews(runtime)
+  } finally {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('currentWriters(index) matches full currentWriters() across clean, unsigned, actor-mismatch, removed, conflicted, foreign, deleted, and unreadable comments', { timeout: 60_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-activity-comment-writers-'))
+  const project = testProject({ members: 1 })
+  const ownerActor = actorFor(project.owner.machineId)
+  const m0Actor = actorFor(project.keys[0].machineId)
+  const runtime = hubRuntime(root, {
+    project,
+    actors: [
+      { id: ownerActor, handle: 'owner', kind: 'human' },
+      { id: m0Actor, handle: 'member0', kind: 'human' },
+    ],
+  })
+  try {
+    await runtime.init()
+    await runtime.addRecords(project.records)
+    const { result: { taskId } } = await runtime.execute({ operationId: 'cw-task', type: 'task.create', actorId: ownerActor, payload: { title: 'Comment writers' } })
+
+    // 1. Clean comments (including an edited one)
+    const clean = await runtime.execute({ operationId: 'cw-clean', type: 'comment.add', actorId: ownerActor, payload: { taskId, text: 'Clean' } })
+    const cleanId = clean.result.commentId
+    const cleanRev = runtime.workspace.handle.doc().commentBodies[cleanId].operationId
+    await runtime.execute({ operationId: 'cw-clean-edit', type: 'comment.edit', actorId: ownerActor, payload: { commentId: cleanId, text: 'Clean edited', expectedRevisions: [cleanRev] } })
+
+    // 2. Actor-mismatch comment (owner machine acting as m0Actor)
+    const mismatch = await runtime.execute({ operationId: 'cw-mismatch', type: 'comment.add', actorId: m0Actor, payload: { taskId, text: 'Wrong machine' } })
+
+    // 3. Deleted comment
+    const toDelete = await runtime.execute({ operationId: 'cw-del', type: 'comment.add', actorId: ownerActor, payload: { taskId, text: 'Delete me' } })
+    const delId = toDelete.result.commentId
+    await runtime.execute({ operationId: 'cw-del-op', type: 'comment.delete', actorId: ownerActor, payload: { commentId: delId, expectedRevisions: [toDelete.operationId] } })
+
+    // 4. Foreign write mutating commentBodies[id].value in place
+    const foreignBody = await runtime.execute({ operationId: 'cw-foreign-body', type: 'comment.add', actorId: ownerActor, payload: { taskId, text: 'Before foreign body' } })
+    runtime.boardChange(doc => { doc.commentBodies[foreignBody.result.commentId].value = new ImmutableString('Mutated body') })
+
+    // 5. Foreign write mutating comments[id].actorId in place
+    const foreignAuthor = await runtime.execute({ operationId: 'cw-foreign-author', type: 'comment.add', actorId: ownerActor, payload: { taskId, text: 'Before foreign author' } })
+    runtime.boardChange(doc => { doc.comments[foreignAuthor.result.commentId].actorId = new ImmutableString(m0Actor) })
+
+    // 6. Conflicted concurrent overwrite on doc.comments[id]
+    const conflicted = await runtime.execute({ operationId: 'cw-conflict', type: 'comment.add', actorId: ownerActor, payload: { taskId, text: 'Conflicted comment' } })
+    let forkDoc = clone(runtime.docHandle.doc(), { actor: machineActor(project.keys[0]) })
+    forkDoc = change(forkDoc, doc => { doc.comments[conflicted.result.commentId] = { id: conflicted.result.commentId, taskId, actorId: new ImmutableString(m0Actor), created_at: new ImmutableString('2025-01-01T00:00:00Z') } })
+    const forkHash = getHeads(forkDoc)[0]
+    const forkSig = { hash: forkHash, machineId: project.keys[0].machineId, signature: signChange(project.keys[0], project.projectId, forkHash) }
+    runtime.signatureCache.add([forkSig])
+    runtime.workspace.signatures.change(doc => { doc[shardOf(forkHash)][forkHash] = forkSig.signature })
+    runtime.docHandle.update(doc => merge(doc, forkDoc))
+
+    // 7. Removed machine post-removal comment
+    await runtime.addRecords([project.remove(project.keys[0])])
+    let removedDoc = clone(runtime.docHandle.doc(), { actor: machineActor(project.keys[0]) })
+    const remPrep = prepareOperation(removedDoc, {
+      operationId: 'cw-removed', actorId: m0Actor, type: 'comment.add', payload: { taskId, text: 'After removal' },
+    }, { replicaId: 'm0-replica', timestamp: new Date().toISOString() })
+    removedDoc = change(removedDoc, remPrep.change)
+    const remHash = getHeads(removedDoc)[0]
+    const remSig = { hash: remHash, machineId: project.keys[0].machineId, signature: signChange(project.keys[0], project.projectId, remHash) }
+    runtime.signatureCache.add([remSig])
+    runtime.workspace.signatures.change(doc => { doc[shardOf(remHash)][remHash] = remSig.signature })
+    runtime.docHandle.update(doc => merge(doc, removedDoc))
+
+    // 8. Unsigned comment (merged without signature -> pending)
+    let unsignedDoc = clone(runtime.docHandle.doc(), { actor: machineActor(generateMachineKey()) })
+    const unsPrep = prepareOperation(unsignedDoc, {
+      operationId: 'cw-unsigned', actorId: ownerActor, type: 'comment.add', payload: { taskId, text: 'Unsigned comment' },
+    }, { replicaId: 'stranger', timestamp: new Date().toISOString() })
+    unsignedDoc = change(unsignedDoc, unsPrep.change)
+    runtime.docHandle.update(doc => merge(doc, unsignedDoc))
+
+    await runtime.repo.flush(runtime.workspace.documents())
+    await eventually(() => runtime.attribution.log.complete && !runtime.attribution.activityStale, 'Activity did not settle')
+
+    const indexedWriters = runtime.currentWriters(runtime.activityIndex)
+    const fullWriters = runtime.currentWriters()
+    same(indexedWriters, fullWriters, 'flagged-only currentWriters(index) matches full currentWriters()')
+    assert.equal(indexedWriters.comments[cleanId], undefined, 'clean edited comment is not listed')
+    assert.ok(indexedWriters.comments[mismatch.result.commentId]?.changedBy.length)
+    assert.ok(indexedWriters.comments[foreignBody.result.commentId]?.changedBy.length)
+    assert.ok(indexedWriters.comments[foreignAuthor.result.commentId]?.changedBy.length)
+    assert.ok(indexedWriters.comments[conflicted.result.commentId]?.changedBy.length)
+    assert.ok(indexedWriters.comments[remPrep.event.result.commentId]?.changedBy.length)
+    assert.ok(indexedWriters.comments[unsPrep.event.result.commentId]?.changedBy.length)
+    assert.ok(indexedWriters.deletions[delId]?.length)
+
+    // 9. Unreadable write (Automerge Counter in doc.comments) exercises incompleteEffects fallback
+    runtime.boardChange(doc => { doc.comments['counter-comment'] = new Counter(1) })
+    await runtime.repo.flush(runtime.workspace.documents())
+    await eventually(() => runtime.attribution.log.complete && !runtime.attribution.activityStale, 'Activity did not settle after unreadable write')
+    same(runtime.currentWriters(runtime.activityIndex), runtime.currentWriters(), 'incompleteEffects fallback matches full currentWriters()')
+    assert.ok(runtime.currentWriters(runtime.activityIndex).comments['counter-comment']?.changedBy.length)
+  } finally {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  }
 })
