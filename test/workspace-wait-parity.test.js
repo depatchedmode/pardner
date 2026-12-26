@@ -354,6 +354,23 @@ describe('agents that wait', () => {
     assert.ok(total.events > SEEDS * 20 && total.ahead > SEEDS * 2, JSON.stringify({ events: total.events, ahead: total.ahead }))
   })
 
+  it('gives each waiter its own list of veins for the same new task', async () => {
+    const { doc, veinId, goalId } = watchedBoard(), here = { name: 'here', doc }, board = hub(doc)
+    const waits = new WorkspaceWaits(board.store), stop = new AbortController()
+    try {
+      const first = waits.wait({ goalId }, stop.signal)
+      const second = waits.wait({ veinId }, stop.signal)
+      const { taskId } = write(here, 'task.create', { title: 'Available', veinIds: [veinId] })
+      board.state.doc = here.doc
+      await board.save(A.getHeads(here.doc))
+      const [a, b] = await Promise.all([first, second])
+      assert.equal(a.events[0].task.id, taskId)
+      assert.equal(b.events[0].task.id, taskId)
+      a.events[0].task.veinIds.push('other')
+      assert.deepEqual(b.events[0].task.veinIds, [veinId])
+    } finally { stop.abort(); waits.close() }
+  })
+
   it('are told of a task given back, and not of one that was open all along', { timeout: 60000 }, async () => {
     const { doc, veinId, taskIds: [taskId] } = watchedBoard(), here = { name: 'here', doc }, board = hub(doc), agents = new Agents(board)
     const workspaceId = board.store.manifest.workspaceId, start = encodeBoardVersion({ workspaceId, heads: board.saved() })
