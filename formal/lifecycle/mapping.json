@@ -3,7 +3,7 @@
   "files": {
     "automerge-sync-server.js": "0e63c50310eaa2cdc57b27000154a25ba0f83d5eff08dce491c7bb3a37c5a6e3",
     "lib/ack-step.js": "f223f9c353b67b1074ba191630ebbd85ee5aaca9a8a74ab84bfe2fe80ba28ae6",
-    "lib/durable-repo.js": "b9dc665cebac3ba6db11fd423618a2133f13a0614cceeedafc8255b594e97740",
+    "lib/durable-repo.js": "8e80e229cd9535d959bfc6107b106db961f68dd0b2119e47414283e0b7265b6b",
     "lib/workspace-runtime.js": "4abb615388b0b1094822014ce544d237d9f3d1211025af4b36290dd0b836d1b4",
     "lib/workspace.js": "34b800d19afe40b2c6334f0a8f40a401c5129341c44aa29dc8b7cdd74f13afde"
   }
