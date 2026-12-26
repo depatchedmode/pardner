@@ -88,8 +88,8 @@ for (const uuidAvailable of [true, false]) it(
     const tasks = async () => Object.values((await host.doc()).tasks)
     try {
       const pages = []
-      // Live updates showing the raced vein outcome are held, not lost, until released.
-      let delayedVeinId, releaseVeinUpdates = () => { delayedVeinId = undefined }
+      // Live updates showing the raced vein outcome (or held during the fallback refresh check) are held, not lost, until released.
+      let delayedVeinId, holdDocUpdates = false, releaseVeinUpdates = () => { delayedVeinId = undefined }, releaseHeldUpdates = () => { holdDocUpdates = false }
       for (const person of [host, guest]) {
         const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
         if (!uuidAvailable) await context.addInitScript(() => {
@@ -99,12 +99,12 @@ for (const uuidAvailable of [true, false]) it(
         if (person === host) await page.routeWebSocket(/\/projects\/[^/]+\/ws\?/, socket => {
           const server = socket.connectToServer()
           const held = []
-          releaseVeinUpdates = () => {
-            delayedVeinId = undefined
-            for (const message of held.splice(0)) socket.send(message)
-          }
+          const flush = () => { for (const message of held.splice(0)) socket.send(message) }
+          releaseVeinUpdates = () => { delayedVeinId = undefined; flush() }
+          releaseHeldUpdates = () => { holdDocUpdates = false; flush() }
           server.onMessage(message => {
-            if (delayedVeinId && JSON.parse(message).doc?.veins[delayedVeinId]?.outcome === 'dead-end') held.push(message)
+            if (holdDocUpdates && JSON.parse(message).type === 'document-update') held.push(message)
+            else if (delayedVeinId && JSON.parse(message).doc?.veins[delayedVeinId]?.outcome === 'dead-end') held.push(message)
             else socket.send(message)
           })
         })
@@ -275,9 +275,12 @@ for (const uuidAvailable of [true, false]) it(
         await route.fulfill({ response })
       })
       try {
+        // Hold live updates briefly so submit() falls back to HTTP /automerge/doc, then let the newer WS update beat it.
+        holdDocUpdates = true
         await alice.getByLabel('Comment', { exact: true }).fill('Save while another Actor creates work')
         await alice.getByRole('button', { name: 'Add comment', exact: true }).click()
         const oldSnapshot = await captured
+        releaseHeldUpdates()
         const created = await host.operate('task.create', { title: 'Arrived during an HTTP refresh' }, 'builder')
         const newCard = alice.getByRole('button', { name: /Arrived during an HTTP refresh/ })
         await newCard.waitFor()
@@ -289,6 +292,7 @@ for (const uuidAvailable of [true, false]) it(
         assert.equal(await newCard.isVisible(), true, 'an older HTTP response must not replace the WebSocket update')
         await alice.getByRole('button', { name: 'Cancel edit', exact: true }).click()
       } finally {
+        releaseHeldUpdates()
         releaseSnapshot()
         await alice.unroute('**/automerge/doc')
       }
