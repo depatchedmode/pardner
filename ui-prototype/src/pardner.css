@@ -343,6 +343,9 @@ nav label {
   padding-inline: 20px;
   overflow-x: auto;
 }
+.board[hidden] {
+  display: none;
+}
 .board-empty {
   margin: 4px 28px 12px;
   color: var(--muted);
@@ -532,7 +535,7 @@ nav label {
   padding: var(--panel-padding);
   z-index: 5;
 }
-.side-panel:has(> .task-panel-body) {
+.side-panel[data-layout='body'] {
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1991,10 +1994,10 @@ form > .draft-restored { margin: 0; }
 /* Empty until Escape is refused in a field with text, so it takes no room while silent. */
 .escape-note { margin: 0; }
 .escape-note:not(:empty) { margin-top: 12px; }
-.side-panel:has(> .task-panel-body) > .escape-note:not(:empty) { margin: 0; padding: 0 var(--panel-padding) 0.75rem; }
+.side-panel[data-layout='body'] > .escape-note:not(:empty) { margin: 0; padding: 0 var(--panel-padding) 0.75rem; }
 .draft-storage-notice { margin-top: 12px; }
 .draft-storage-notice p { margin: 0; }
-.side-panel:has(> .task-panel-body) > .draft-storage-notice { margin: 0 var(--panel-padding) 0.75rem; }
+.side-panel[data-layout='body'] > .draft-storage-notice { margin: 0 var(--panel-padding) 0.75rem; }
 
 @media (max-width: 760px) {
   .client-header { padding: 10px 16px; }
@@ -2006,10 +2009,10 @@ form > .draft-restored { margin: 0; }
   .app[data-client] {
     --desktop-panel-width: clamp(480px, 50%, var(--panel-width));
   }
-  .app[data-client]:has(> .side-panel) .board-content > :not(.client-header, .new-task-fab) {
+  .app[data-client][data-panel-open] .board-content > :not(.client-header, .new-task-fab) {
     margin-inline-end: var(--desktop-panel-width);
   }
-  .app[data-client]:has(> .side-panel) nav > label {
+  .app[data-client][data-panel-open] nav > label {
     flex: 1 1 var(--filter-min);
     max-inline-size: var(--filter-width);
   }
