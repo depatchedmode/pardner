@@ -5,6 +5,7 @@ import { Failure, withCode } from './Failure.jsx'
 import { isReplicationPending, pendingReplicationText, replicationStatus } from './sync-status.js'
 
 const SHARE_POLL_MS = 5000
+const DATETIME_DEFAULT = new Intl.DateTimeFormat()
 const warningGlyph = 'M7.1 2.8a1 1 0 0 1 1.8 0l5.4 9.6a1 1 0 0 1-.9 1.5H2.6a1 1 0 0 1-.9-1.5ZM8 6.35v3m0 2.3h.01'
 const pendingGlyph = 'M5 7.5 3.5 10v3h9v-3L11 7.5M3.5 10h2.8l.8 1.3h1.8l.8-1.3h2.8M8 8.1V2.4m-2 2 2-2 2 2'
 
@@ -48,14 +49,39 @@ export function BoardStatus({ api, project, status, connected, heads }) {
   const [failure, setFailure] = useState(null)
   const [sharingOpen, setSharingOpen] = useState(false)
   const statusTrigger = useRef(null)
+  const lastShareJson = useRef(JSON.stringify(project.share ?? null))
   const projectId = project.id
   useEffect(() => {
     if (changing) return
     let live = true
-    const load = () => api.share(projectId).then(result => { if (live) setShare(result.share) }).catch(() => {})
+    let timer = null
+    const load = () => api.share(projectId).then(result => {
+      if (!live) return
+      const next = result.share ?? null
+      const json = JSON.stringify(next)
+      if (json !== lastShareJson.current) {
+        lastShareJson.current = json
+        setShare(next)
+      }
+    }).catch(() => {})
+    const start = () => {
+      clearInterval(timer)
+      timer = null
+      if (!live || document.visibilityState === 'hidden') return
+      timer = setInterval(load, SHARE_POLL_MS)
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') { clearInterval(timer); timer = null }
+      else { void load(); start() }
+    }
     load()
-    const timer = setInterval(load, SHARE_POLL_MS)
-    return () => { live = false; clearInterval(timer) }
+    start()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      live = false
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [api, projectId, changing, project.share?.state])
 
   const stopSharing = async () => {
@@ -63,7 +89,9 @@ export function BoardStatus({ api, project, status, connected, heads }) {
     setChanging(true)
     setFailure(null)
     try {
-      setShare((await api.setShare(projectId, false)).share)
+      const next = (await api.setShare(projectId, false)).share ?? null
+      lastShareJson.current = JSON.stringify(next)
+      setShare(next)
       setSharingOpen(false)
       requestAnimationFrame(() => statusTrigger.current?.focus())
     } catch (error) { setFailure(error) }
@@ -118,7 +146,7 @@ export function BoardStatus({ api, project, status, connected, heads }) {
           {replication && <div className="status-fact">
             <dt>Sync</dt>
             <dd><p>{replication.text}</p>
-              {lastSynced && <p className="muted small">Last synced {new Date(lastSynced).toLocaleString()}.</p>}
+              {lastSynced && <p className="muted small">Last synced {DATETIME_DEFAULT.format(new Date(lastSynced))}.</p>}
             </dd>
           </div>}
           {hosted && project.configuredRoute && <div className="status-fact">

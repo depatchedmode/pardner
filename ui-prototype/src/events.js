@@ -357,5 +357,8 @@ const stamp = event => {
 }
 
 export function sortEvents(events) {
-  return [...events].sort((a, b) => stamp(b) - stamp(a) || (String(a.operationId) < String(b.operationId) ? 1 : String(a.operationId) > String(b.operationId) ? -1 : 0))
+  if (events.length <= 1) return [...events]
+  const keyed = events.map(event => ({ event, ts: stamp(event), id: String(event.operationId) }))
+  keyed.sort((a, b) => b.ts - a.ts || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+  return keyed.map(item => item.event)
 }

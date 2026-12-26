@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { STATE_LABELS as LABELS } from '@pardner/domain-vocab'
 import ActorMarkdown from './ActorMarkdown.jsx'
 import Chevron from './Chevron.jsx'
@@ -30,7 +30,7 @@ export function requestFocusTarget(requestIds) {
  * record holds yet, then the task's conflicts, commits and issue links, read from the task's context when opened and
  * labelled as the task's: none of them belongs to this request.
  */
-export default function RequestEntry({ entry: item, actorName, disabled, heads, request, actor, onOpenTask, onMarkDone }) {
+const RequestEntry = memo(function RequestEntry({ entry: item, actorName, disabled, heads, request, actor, onOpenTask, onMarkDone }) {
   const [open, setOpen] = useState(false)
   const [context, setContext] = useState(null)
   const [failure, setFailure] = useState(null)
@@ -63,7 +63,7 @@ export default function RequestEntry({ entry: item, actorName, disabled, heads, 
         <span>For <bdi>{actorName(item.todo.assignee)}</bdi></span>
       </p>
       <button type="button" className="request-task" aria-label={`${title}${item.taskState === 'ended' ? ', Ended' : ''} · To-do ${short}`}
-        onClick={event => onOpenTask(event.currentTarget)}>
+        onClick={event => onOpenTask(event.currentTarget, item.taskId)}>
         <strong><bdi>{title}</bdi></strong>
         {item.taskState === 'ended' && <span className="task-meta">Ended</span>}
       </button>
@@ -76,6 +76,7 @@ export default function RequestEntry({ entry: item, actorName, disabled, heads, 
         if (!opened) { setContext(null); setFailure(null) }
       }}>
         <summary className="quiet-button" aria-label={`Evidence for to-do ${short}`}>Evidence <Chevron /></summary>
+        {open && <>
         <dl className="request-facts">
           <div><dt>Request text revision</dt><dd><code>{item.revisionId}</code></dd></div>
           <div><dt>Recommendation</dt><dd>No recommendation supplied</dd></div>
@@ -120,9 +121,12 @@ export default function RequestEntry({ entry: item, actorName, disabled, heads, 
               && <p>No conflicts, linked commits or GitHub issues.</p>}
           </>}
         </section>
-        <button type="button" className="quiet-button" onClick={event => onOpenTask(event.currentTarget)}>Open full task</button>
+        <button type="button" className="quiet-button" onClick={event => onOpenTask(event.currentTarget, item.taskId)}>Open full task</button>
+        </>}
       </details>
-      <button type="button" disabled={disabled} aria-label={`Mark to-do ${short} done`} onClick={onMarkDone}>Mark done</button>
+      <button type="button" disabled={disabled} aria-label={`Mark to-do ${short} done`} onClick={event => onMarkDone(item.id, event)}>Mark done</button>
     </li>
   )
-}
+})
+
+export default RequestEntry

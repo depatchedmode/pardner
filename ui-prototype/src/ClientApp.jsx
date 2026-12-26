@@ -24,6 +24,20 @@ const readJson = (store, key) => { try { return JSON.parse(store.getItem(key)) }
 const writeJson = (store, key, value) => {
   try { value === null ? store.removeItem(key) : store.setItem(key, JSON.stringify(value)) } catch { /* optional convenience */ }
 }
+// Volatile server clocks (`observedAt`, `ttlMs`) advance on every poll even when nobody's presence changed.
+function presenceSignature(snapshot) {
+  if (!snapshot) return 'null'
+  const actors = (snapshot.actors ?? []).map(actor => ({
+    ...actor,
+    sessions: (actor.sessions ?? []).map(({ ttlMs: _ttlMs, ...session }) => session),
+  }))
+  return JSON.stringify({ available: snapshot.available ?? null, actors })
+}
+function detailsSignature(details) {
+  if (!details) return 'null'
+  const { presence: _presence, ...rest } = details
+  return JSON.stringify(rest)
+}
 
 async function digest(text) {
   try {
@@ -66,6 +80,17 @@ export default function ClientApp({ config }) {
     try { localStorage.setItem(LAST_PROJECT, id) } catch { /* optional convenience */ }
   }, [])
   const authLost = useCallback(() => setPhase({ name: 'signed-out' }), [])
+  const startOrJoin = useCallback(() => setChoosing(true), [])
+  const projects = session?.projects
+  const removedProjectsRaw = session?.removedProjects
+  const switcherProjects = useMemo(() => {
+    const active = projects ?? []
+    // A project this computer was removed from stays visible as removed, never as "signed out" or gone (#154).
+    const removed = (removedProjectsRaw ?? []).map(project => ({ ...project, removed: true }))
+    return [...active, ...removed]
+  }, [projects, removedProjectsRaw])
+  const switcher = useMemo(() => ({ projects: switcherProjects, onSelect: selectProject, onStartOrJoin: startOrJoin }),
+    [switcherProjects, selectProject, startOrJoin])
 
   if (phase.name === 'loading') return <main className="connection"><h1>Pardner</h1><p role="status">Opening your local client…</p></main>
   if (phase.name === 'signed-out') return <SignedOut failure={phase.failure} retry={() => open(null)} />
@@ -74,15 +99,11 @@ export default function ClientApp({ config }) {
     <Failure error={phase.failure}><button onClick={() => { setPhase({ name: 'loading' }); void open(null) }}>Retry</button></Failure>
   </main>
   if (!session.identity) return <IdentityStep api={api} session={session} onDone={next => setSession(next)} />
-  const projects = session.projects ?? []
-  // A project this computer was removed from stays visible as removed, never as "signed out" or gone (#154).
-  const removedProjects = (session.removedProjects ?? []).map(project => ({ ...project, removed: true }))
-  const current = projects.find(project => project.id === projectId) ?? removedProjects.find(project => project.id === projectId)
-    ?? projects[0] ?? removedProjects[0]
+  const activeProjects = projects ?? []
+  const current = switcherProjects.find(project => project.id === projectId) ?? activeProjects[0] ?? switcherProjects[0]
   if (choosing || !current) return <Welcome api={api} session={session} current={current}
     onBack={current ? () => setChoosing(false) : null}
     onReady={async project => { await refreshSession().catch(() => {}); selectProject(project.id) }} />
-  const switcher = { projects: [...projects, ...removedProjects], onSelect: selectProject, onStartOrJoin: () => setChoosing(true) }
   if (current.removed) return <RemovedProject project={current} switcher={switcher} />
   return <ProjectView key={current.id} api={api} session={session} project={current} switcher={switcher}
     onAuthLost={authLost} refreshSession={refreshSession} />
@@ -436,32 +457,80 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   const [waitingRequests, setWaitingRequests] = useState(0)
   const [pairingDismissed, setPairingDismissed] = useState(() => { try { return localStorage.getItem(PAIRING_DISMISSED(project.id)) === 'true' } catch { return false } })
   const reporter = useRef(null)
+  const lastDetailsSig = useRef(null)
+  const lastPresenceSig = useRef(null)
+  const latestPresence = useRef(null)
   // Losing this project's membership is a project fact, shown as removed; only a lost browser session signs out (#154).
   const removed = useCallback(() => { void refreshSession().catch(() => {}) }, [refreshSession])
   const handle = useCallback(error => {
     if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed(); else setFailure(error)
   }, [onAuthLost, removed])
+  const applyPresence = useCallback(next => {
+    latestPresence.current = next
+    const sig = presenceSignature(next)
+    if (sig !== lastPresenceSig.current) {
+      lastPresenceSig.current = sig
+      setPresence(next)
+    }
+  }, [])
   const load = useCallback(async () => {
     const next = await api.project(project.id)
-    setDetails(next)
-    if (next.presence) setPresence(next.presence)
+    const nextDetailsSig = detailsSignature(next)
+    if (nextDetailsSig !== lastDetailsSig.current) {
+      lastDetailsSig.current = nextDetailsSig
+      setDetails(next)
+    }
+    if (next.presence) applyPresence(next.presence)
     setFailure(null)
     return next
-  }, [api, project.id])
+  }, [api, project.id, applyPresence])
   useEffect(() => {
     let stopped = false
-    load().catch(error => { if (!stopped) handle(error) })
+    let presenceTimer = null
+    let projectTimer = null
+    let requestsTimer = null
     // A revoked or expired session ends here too, without waiting for the board's socket; so does a removal.
     const lost = error => { if (stopped) return; if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed() }
-    const presenceTimer = setInterval(() => api.presence(project.id)
-      .then(next => { if (!stopped) setPresence(next) }).catch(lost), PRESENCE_POLL_MS)
-    const projectTimer = setInterval(() => load().catch(lost), PROJECT_POLL_MS)
+    const pollPresence = () => api.presence(project.id).then(next => {
+      if (!stopped) applyPresence(next)
+    }).catch(lost)
+    const pollProject = () => load().catch(lost)
     // Requests this machine may approve; an outage or an agent-only client simply shows none.
-    const requests = () => api.joinRequests(project.id).then(result => { if (!stopped) setWaitingRequests(result.requests.length) }, () => {})
-    void requests()
-    const requestsTimer = setInterval(requests, REQUESTS_POLL_MS)
-    return () => { stopped = true; clearInterval(presenceTimer); clearInterval(projectTimer); clearInterval(requestsTimer) }
-  }, [api, project.id, load, handle, onAuthLost, removed])
+    const pollRequests = () => api.joinRequests(project.id).then(result => {
+      if (!stopped) setWaitingRequests(result.requests.length)
+    }, () => {})
+    const clearTimers = () => {
+      clearInterval(presenceTimer); presenceTimer = null
+      clearInterval(projectTimer); projectTimer = null
+      clearInterval(requestsTimer); requestsTimer = null
+    }
+    const startTimers = () => {
+      clearTimers()
+      if (stopped || document.visibilityState === 'hidden') return
+      presenceTimer = setInterval(pollPresence, PRESENCE_POLL_MS)
+      projectTimer = setInterval(pollProject, PROJECT_POLL_MS)
+      requestsTimer = setInterval(pollRequests, REQUESTS_POLL_MS)
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        clearTimers()
+      } else {
+        void pollPresence()
+        void pollProject()
+        void pollRequests()
+        startTimers()
+      }
+    }
+    load().catch(error => { if (!stopped) handle(error) })
+    void pollRequests()
+    startTimers()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      stopped = true
+      clearTimers()
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [api, project.id, load, applyPresence, handle, onAuthLost, removed])
   useEffect(() => {
     const instance = createPresenceReporter({ api, projectId: project.id, onError: () => {} })
     reporter.current = instance
@@ -497,14 +566,22 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     const you = actorsById[current.actorId]
     return you ? [you, ...others] : others
   }, [actors, actorsById, current.actorId, index])
-  const openProfile = useCallback((actor, element) => setProfile({ actorId: actor.id, returnFocus: element }), [])
-  const openPeople = element => setPeopleOrigin(element)
-  const closePeople = () => setPeopleOrigin(null)
+  const openProfile = useCallback((actor, element) => {
+    if (latestPresence.current) setPresence(latestPresence.current)
+    setProfile({ actorId: actor.id, returnFocus: element })
+  }, [])
+  const openPeople = useCallback(element => setPeopleOrigin(element), [])
+  const closePeople = useCallback(() => setPeopleOrigin(null), [])
+  const closeAgentSetup = useCallback(() => setAgentSetupOrigin(null), [])
+  const onFocusChange = useCallback(taskIds => reporter.current?.setFocus(taskIds), [])
   const remotePresenceUnavailable = presence?.available === false || current.status?.hubConnected === false
   const presenceAvailable = Boolean(presence && !remotePresenceUnavailable)
   const canControl = details?.project.controlAvailable === true
-  const projectSwitcher = <ProjectSwitcher {...switcher} current={current} onAgentSetup={canControl ? setAgentSetupOrigin : undefined} />
-  const people = (
+  const projectSwitcher = useMemo(
+    () => <ProjectSwitcher {...switcher} current={current} onAgentSetup={canControl ? setAgentSetupOrigin : undefined} />,
+    [switcher, current, canControl],
+  )
+  const people = useMemo(() => (
     <div className="client-people">
       <div className="people-entry">
         {participants.length > 0 && <AvatarStack actors={participants} index={index} max={5} label="People in this project"
@@ -522,25 +599,30 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
       </div>
       {remotePresenceUnavailable && <span className="muted small">Remote presence unavailable</span>}
     </div>
-  )
+  ), [participants, index, current.actorId, openPeople, waitingRequests, remotePresenceUnavailable])
   const refreshRequests = () => api.joinRequests(project.id).then(result => setWaitingRequests(result.requests.length), () => {})
   // If the owner loses every machine, nobody can remove or demote admins: suggest pairing a second one early.
   const ownMachines = details?.membership?.machines?.filter(machine => machine.personId === session.identity.id).length
   const suggestPairing = current.memberRole === 'owner' && ownMachines === 1 && !pairingDismissed
-  const dismissPairing = () => { setPairingDismissed(true); try { localStorage.setItem(PAIRING_DISMISSED(project.id), 'true') } catch { /* optional convenience */ } }
+  const dismissPairing = useCallback(() => {
+    setPairingDismissed(true)
+    try { localStorage.setItem(PAIRING_DISMISSED(project.id), 'true') } catch { /* optional convenience */ }
+  }, [project.id])
   // Dismissing the board notice keeps the suggestion in the People panel until a second machine is paired.
-  const notice = suggestPairing ? <div className="notice" role="status" aria-label="Pair a second machine">
+  const notice = useMemo(() => (suggestPairing ? <div className="notice" role="status" aria-label="Pair a second machine">
     <p><strong>Pair a second machine with this project.</strong> If you lose every machine you own, nobody can remove or demote an admin any more, because only the owner can.</p>
     <div className="actions">
       <button onClick={event => openPeople(event.currentTarget)}>Open People</button>
       <button onClick={dismissPairing}>Not now</button>
     </div>
-  </div> : null
-  const sessionProps = useMemo(() => ({
-    actorsById, index, presenceAvailable, focus: focusByTask(index), onOpenProfile: openProfile, requestedTask,
-    onFocusChange: taskIds => reporter.current?.setFocus(taskIds),
-    onTasks: setTasks, onAuthLost, onRemoved: removed, canControl,
-  }), [actorsById, index, presenceAvailable, openProfile, requestedTask, onAuthLost, removed, canControl])
+  </div> : null), [suggestPairing, openPeople, dismissPairing])
+  const focus = useMemo(() => focusByTask(index), [index])
+  const workspaceSession = useMemo(() => ({
+    actorsById, index, presenceAvailable, focus, onOpenProfile: openProfile, requestedTask,
+    onFocusChange, onTasks: setTasks, onAuthLost, onRemoved: removed, canControl,
+    api, project: current, projectSwitcher, people, notice, agentSetupOrigin, closeAgentSetup,
+  }), [actorsById, index, presenceAvailable, focus, openProfile, requestedTask, onFocusChange,
+    onAuthLost, removed, canControl, api, current, projectSwitcher, people, notice, agentSetupOrigin, closeAgentSetup])
   if (!details) return <main className="connection">
     <h1>{project.name}</h1>
     <p role="status">{failure ? 'This project didn’t open.' : 'Opening project…'}</p>
@@ -553,7 +635,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   </main>
   return <>
     <Workspace key={JSON.stringify([config.workspaceId, config.actorId])} config={config} reloadConfiguration={reloadConfiguration}
-      session={{ ...sessionProps, api, project: current, projectSwitcher, people, notice, agentSetupOrigin, closeAgentSetup: () => setAgentSetupOrigin(null) }} />
+      session={workspaceSession} />
     {peopleOrigin && <PeoplePanel api={api} project={current} index={index} actorsById={actorsById} returnFocus={peopleOrigin}
       onOpenProfile={(actorId, element) => openProfile(actorsById[actorId], element)}
       onClose={closePeople} onRemoved={removed} onChanged={() => { void load().catch(() => {}); void refreshRequests() }} />}

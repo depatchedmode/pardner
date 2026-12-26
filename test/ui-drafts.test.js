@@ -433,3 +433,169 @@ for (const engine of [chromium, webkit]) it(`keeps a refused verdict reason avai
       assert.equal((await task(taskId)).task.outcomeReason, 'Tested on both machines.')
     })
   })
+
+for (const engine of [chromium, webkit]) it(`isolates typing drafts from board and markdown re-renders while flushing on unmount and reload in ${engine.name()}`,
+  { timeout: 120000 }, async () => {
+    await withClientWorkspace(engine, { actors: [BUILDER] }, async ({ page, operate, open }) => {
+      const { result: { taskId } } = await operate('task.create', {
+        title: 'Rich markdown task',
+        description: 'Overview with code:\n\n```js\nconsole.log("hello")\n```\n',
+      })
+      await operate('comment.add', {
+        taskId,
+        text: 'Check table for @builder:\n\n| Col A | Col B |\n| --- | --- |\n| 1 | 2 |\n',
+      })
+      await page.addInitScript(() => {
+        window.__roConstructs = 0
+        const OrigRO = window.ResizeObserver
+        window.ResizeObserver = class extends OrigRO {
+          constructor(cb) {
+            window.__roConstructs++
+            super(cb)
+          }
+        }
+      })
+      await open()
+      const card = page.locator(`.task-card[data-task-id="${taskId}"]`)
+      await card.click()
+      const panel = page.getByRole('dialog', { name: 'Task details' })
+      await panel.locator('article.comment table').waitFor()
+      await panel.getByText('Reading pickups…').waitFor({ state: 'detached' })
+      await panel.getByText('Reading history…').waitFor({ state: 'detached' })
+      // Wait for initial presence report/focus state to settle before observing mutations.
+      await page.waitForTimeout(1200)
+
+      // Typing in Comment must not reconstruct ResizeObservers or mutate rendered comments/board.
+      await page.evaluate(() => {
+        window.__roConstructs = 0
+        window.__mutations = 0
+        window.__observer = new MutationObserver(records => { window.__mutations += records.length })
+        window.__observer.observe(document.querySelector('.board'), { childList: true, subtree: true, attributes: true, characterData: true })
+        window.__observer.observe(document.querySelector('.task-discussion'), { childList: true, subtree: true, attributes: true, characterData: true })
+        window.__commentPre = document.querySelector('.task-panel-body pre')
+      })
+      const commentField = panel.getByLabel('Comment', { exact: true })
+      await commentField.click()
+      await page.keyboard.type('Fast isolated comment draft')
+      const commentStats = await page.evaluate(() => ({
+        ro: window.__roConstructs,
+        mutations: window.__mutations,
+        samePre: document.querySelector('.task-panel-body pre') === window.__commentPre,
+      }))
+      assert.equal(commentStats.ro, 0, 'typing a comment constructs no ResizeObservers')
+      assert.equal(commentStats.mutations, 0, 'typing a comment does not mutate the board or rendered discussion')
+      assert.equal(commentStats.samePre, true, 'rendered markdown code block stays mounted across keystrokes')
+
+      // Typing in Verdict reason must also stay isolated from board/discussion.
+      await showTaskActions(panel)
+      await panel.getByRole('button', { name: 'Add reason' }).click()
+      const reason = panel.getByRole('textbox', { name: 'Verdict reason', exact: true })
+      await page.evaluate(() => { window.__roConstructs = 0; window.__mutations = 0 })
+      await page.keyboard.type('Isolated verdict reason')
+      const verdictStats = await page.evaluate(() => ({ ro: window.__roConstructs, mutations: window.__mutations }))
+      assert.equal(verdictStats.ro, 0, 'typing a verdict reason constructs no ResizeObservers')
+      assert.equal(verdictStats.mutations, 0, 'typing a verdict reason does not mutate the board or discussion')
+
+      // Immediate reload (within debounce window) must flush both comment and verdict drafts via pagehide/beforeunload.
+      await page.reload()
+      await page.getByRole('button', { name: /^Project status, / }).waitFor({ timeout: 30000 })
+      await panel.getByLabel('Comment', { exact: true }).waitFor()
+      assert.equal(await panel.getByLabel('Comment', { exact: true }).inputValue(), 'Fast isolated comment draft')
+      await showTaskActions(panel)
+      assert.equal(await panel.getByRole('textbox', { name: 'Verdict reason', exact: true }).inputValue(), 'Isolated verdict reason')
+
+      // New task typing isolates from board and flushes immediately on panel unmount.
+      await panel.getByRole('button', { name: 'Close', exact: true }).click()
+      await page.getByRole('button', { name: 'New task', exact: true }).click()
+      const newTask = page.getByRole('dialog', { name: 'New task' })
+      const title = newTask.getByLabel('Title', { exact: true })
+      await title.waitFor()
+      await page.evaluate(() => {
+        window.__roConstructs = 0
+        window.__mutations = 0
+        window.__observer = new MutationObserver(records => { window.__mutations += records.length })
+        window.__observer.observe(document.querySelector('.board'), { childList: true, subtree: true, attributes: true, characterData: true })
+      })
+      await title.click()
+      await page.keyboard.type('Isolated new task')
+      const newTaskStats = await page.evaluate(() => ({ ro: window.__roConstructs, mutations: window.__mutations }))
+      assert.equal(newTaskStats.ro, 0, 'typing in New task constructs no ResizeObservers')
+      assert.equal(newTaskStats.mutations, 0, 'typing in New task does not mutate the board')
+      await newTask.getByRole('button', { name: 'Close', exact: true }).click()
+      await page.getByRole('button', { name: 'New task', exact: true }).click()
+      await title.waitFor()
+      assert.equal(await title.inputValue(), 'Isolated new task', 'closing New task immediately flushes its draft')
+    })
+  })
+
+for (const engine of [chromium, webkit]) it(`bails out of identical idle polls and keeps board cards mounted across view switches in ${engine.name()}`,
+  { timeout: 120000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, operate, open }) => {
+      const { result: { taskId } } = await operate('task.create', {
+        title: 'Idle bailout task',
+        description: '```js\nconst stable = true\n```',
+      })
+      await page.addInitScript(() => {
+        window.__roConstructs = 0
+        const OrigRO = window.ResizeObserver
+        window.ResizeObserver = class extends OrigRO {
+          constructor(cb) {
+            window.__roConstructs++
+            super(cb)
+          }
+        }
+      })
+      let presencePolls = 0
+      let sharePolls = 0
+      page.on('response', response => {
+        const url = response.url()
+        if (url.endsWith('/presence')) presencePolls++
+        else if (url.endsWith('/share')) sharePolls++
+      })
+      await open()
+      const card = page.locator(`.task-card[data-task-id="${taskId}"]`)
+      await card.click()
+      const panel = page.getByRole('dialog', { name: 'Task details' })
+      await panel.locator('pre').waitFor()
+      await panel.getByText('Reading pickups…').waitFor({ state: 'detached' })
+      await panel.getByText('Reading history…').waitFor({ state: 'detached' })
+      // Wait for initial presence focus report and first poll cycle to settle.
+      await eventually(() => presencePolls >= 1 && sharePolls >= 1, 'initial polls did not settle', 12000)
+      await page.waitForTimeout(1200)
+      const presenceBefore = presencePolls
+      const shareBefore = sharePolls
+      await page.evaluate(id => {
+        window.__roConstructs = 0
+        window.__idleMutations = 0
+        window.__cardEl = document.querySelector(`.task-card[data-task-id="${id}"]`)
+        window.__preEl = document.querySelector('.task-panel-body pre')
+        window.__idleObserver = new MutationObserver(records => { window.__idleMutations += records.length })
+        window.__idleObserver.observe(document.querySelector('.board'), { childList: true, subtree: true, attributes: true, characterData: true })
+        window.__idleObserver.observe(document.querySelector('.task-panel-body'), { childList: true, subtree: true, attributes: true, characterData: true })
+      }, taskId)
+
+      // Wait for at least one full 5s poll cycle of /presence and /share.
+      await eventually(() => presencePolls > presenceBefore && sharePolls > shareBefore, 'idle polls did not fire', 12000)
+      await page.waitForTimeout(300)
+      const idleStats = await page.evaluate(id => ({
+        ro: window.__roConstructs,
+        mutations: window.__idleMutations,
+        sameCard: document.querySelector(`.task-card[data-task-id="${id}"]`) === window.__cardEl,
+        samePre: document.querySelector('.task-panel-body pre') === window.__preEl,
+      }), taskId)
+      assert.equal(idleStats.ro, 0, 'identical idle polls construct no ResizeObservers')
+      assert.equal(idleStats.mutations, 0, 'identical idle polls cause zero DOM mutations in board or task panel')
+      assert.equal(idleStats.sameCard, true)
+      assert.equal(idleStats.samePre, true)
+
+      // Switching Tasks -> Activity -> Tasks preserves the mounted board card DOM node and resets main scrollTop.
+      await panel.getByRole('button', { name: 'Close', exact: true }).click()
+      await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+      await page.getByRole('tabpanel', { name: 'Activity' }).getByRole('heading', { name: 'Activity' }).waitFor()
+      assert.equal(await page.locator('main').evaluate(main => main.scrollTop), 0)
+      await page.getByRole('tab', { name: 'Tasks', exact: true }).click()
+      await card.waitFor()
+      assert.equal(await page.evaluate(id => document.querySelector(`.task-card[data-task-id="${id}"]`) === window.__cardEl, taskId), true,
+        'switching Activity -> Tasks keeps the existing board card mounted')
+    })
+  })
