@@ -60,17 +60,32 @@ const recordActor = (attribution, record) => own(attribution?.personActors, own(
  * filtering use, all of it signed and read from the entry's one reading (`entry.shows`): its time and Actor, the type
  * of its event, its fields as its change wrote them, and the records it names.
  */
+const NULL_ATTRIBUTION = {}
+const rowCacheByAttribution = new WeakMap()
+
 export function activityRows(doc) {
   const attribution = doc?.attribution ?? null
+  const attrKey = attribution && typeof attribution === 'object' ? attribution : NULL_ATTRIBUTION
+  let cache = rowCacheByAttribution.get(attrKey)
+  if (!cache) {
+    cache = new WeakMap()
+    rowCacheByAttribution.set(attrKey, cache)
+  }
   const text = value => (typeof value === 'string' ? value : null)
   return (Array.isArray(doc?.activity) ? doc.activity : []).map(entry => {
+    if (entry && typeof entry === 'object') {
+      const cached = cache.get(entry)
+      if (cached) return cached
+    }
     const shows = entry.kind === 'operation' ? entry.shows ?? {} : null
-    return {
+    const row = {
       entry, operationId: entry.id, timestamp: text(entry.timestamp) ?? '',
       actorId: shows ? text(shows.actorId) : entry.kind === 'record' ? recordActor(attribution, entry.record) : null,
       type: shows ? text(shows.type) : entry.kind === 'record' ? `record.${text(entry.record?.kind) ?? 'unknown'}` : 'change.other',
       ...(shows ? { changes: Array.isArray(shows.changes) ? shows.changes : [], taskId: text(shows.taskId), recordIds: Array.isArray(shows.recordIds) ? shows.recordIds : [] } : {}),
     }
+    if (entry && typeof entry === 'object') cache.set(entry, row)
+    return row
   })
 }
 

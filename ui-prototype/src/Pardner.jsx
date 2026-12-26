@@ -1,4 +1,4 @@
-import { Fragment, cloneElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { OUTCOMES, STATE_LABELS as LABELS, WORK_STATES } from '@pardner/domain-vocab'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { Dialog, DialogContent } from '@ui-sdk/react/dialog'
@@ -14,7 +14,7 @@ import RecordConflicts from './RecordConflicts.jsx'
 import { disputedOutcomeText } from './record-conflicts.js'
 import { BoardStatus, PendingReplication } from './BoardStatus.jsx'
 import { isNewComment, newReceipts } from './comments.js'
-import { mentionHint, remarkMentionChips, unmatchedHandles } from './mentions.js'
+import { mentionHint, unmatchedHandles } from './mentions.js'
 import { describeEvent, sortEvents, table } from './events.js'
 import { boardData, dictionary } from './board-data.js'
 import { openRequests, verdictReason, verdictsDue } from '../../shared/requests.js'
@@ -32,14 +32,24 @@ const ACTIVITY_SHOWS = [
   ['commits', 'Commits and branches'], ['plans', 'Goals and veins'], ['members', 'People and machines'], ['actors', 'Actors registered'], ['reads', 'Read receipts'],
 ]
 const ACTIVITY_PAGE = 100
+const DRAFT_DEBOUNCE_MS = 150
+const PRIORITY_RANK = Object.assign(Object.create(null), { p0: 0, p1: 1, p2: 2, p3: 3 })
+const priorityRank = priority => PRIORITY_RANK[priority] ?? 99
+const DAY_HEADING_SAME_YEAR = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+const DAY_HEADING_OTHER_YEAR = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
+const TIME_SHORT = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+const DATETIME_MEDIUM_SHORT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const DATETIME_DEFAULT = new Intl.DateTimeFormat()
+const formatTimeShort = date => TIME_SHORT.format(date)
+const formatDateTimeMediumShort = date => DATETIME_MEDIUM_SHORT.format(date)
+const formatDateTimeDefault = date => DATETIME_DEFAULT.format(date)
 const dayStart = date => new Date(date.getFullYear(), date.getMonth(), date.getDate())
+const dayKey = date => date.getFullYear() * 10000 + date.getMonth() * 100 + date.getDate()
 function dayHeading(date, now = new Date()) {
   const days = Math.round((dayStart(now) - dayStart(date)) / 86400000)
   if (days === 0) return 'Today'
   if (days === 1) return 'Yesterday'
-  return date.toLocaleDateString(undefined, {
-    weekday: 'long', month: 'long', day: 'numeric', ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
-  })
+  return (date.getFullYear() === now.getFullYear() ? DAY_HEADING_SAME_YEAR : DAY_HEADING_OTHER_YEAR).format(date)
 }
 function hasTypedText(target) {
   const typed = target?.tagName === 'TEXTAREA' ||
@@ -68,7 +78,7 @@ function useFullWidthPanel() {
   }, [])
   return modal
 }
-function TaskPanel({ label, modal, onClose, notice = null, children }) {
+function TaskPanel({ label, modal, layout, onClose, notice = null, children }) {
   const panel = useRef(null)
   const revealFocus = event => {
     const pane = event.currentTarget
@@ -107,7 +117,7 @@ function TaskPanel({ label, modal, onClose, notice = null, children }) {
       setEscapeKept(true)
     } else onClose()
   }}>
-    <DialogContent ref={panel} className="side-panel" inline aria-label={label} initialFocus="none" finalFocus="none"
+    <DialogContent ref={panel} className="side-panel" data-layout={layout} inline aria-label={label} initialFocus="none" finalFocus="none"
       onFocusCapture={event => { setEscapeKept(false); revealFocus(event) }}
       onKeyDown={event => { if (event.key !== 'Escape') setEscapeKept(false) }}>
       {children}
@@ -245,13 +255,13 @@ function SelectActor({
     </label>
   )
 }
-function MarkdownBody({ children, extraPlugins = [], labelFor, assigneeHandle }) {
+const MarkdownBody = memo(function MarkdownBody({ children, extraPlugins, deliveredMentions, labelFor, assigneeHandle }) {
   return (
     <div className="markdown">
-      <ActorMarkdown extraPlugins={extraPlugins} labelFor={labelFor} assigneeHandle={assigneeHandle}>{children}</ActorMarkdown>
+      <ActorMarkdown extraPlugins={extraPlugins} deliveredMentions={deliveredMentions} labelFor={labelFor} assigneeHandle={assigneeHandle}>{children}</ActorMarkdown>
     </div>
   )
-}
+})
 // Buttons are type="button": the notice can sit inside the form that failed.
 // `notice` replaces the server text when an outcome-only update was refused.
 function ErrorNotice({ error, retry, discard, refused = null, busy, onDismiss, notice = null }) {
@@ -325,7 +335,7 @@ function AuthorshipNote({ attribution, changed, author, link }) {
 // what it shows is what that change wrote, and its signer line is that change's own verdict. Names and titles are
 // looked up now and marked so. Activity passes handlers so subjects become buttons; History passes none and stays
 // plain text.
-function EventRow({ event: row, lookups, within, onTask, onVein, onGoal, formatTime, ...articleProps }) {
+const EventRow = memo(function EventRow({ event: row, lookups, within, onTask, onVein, onGoal, formatTime, ...articleProps }) {
   const { attribution } = lookups
   const { entry } = row
   const description = entry.kind === 'record' ? describeRecord(row, attribution) : entry.kind === 'unrecognised' ? describeChange(row, attribution)
@@ -345,11 +355,11 @@ function EventRow({ event: row, lookups, within, onTask, onVein, onGoal, formatT
       {description.excerpt && <p className="event-detail">{description.excerpt}</p>}
       {signer && <p className="event-signer" data-tone={signer.tone}>{signer.text}</p>}
       {/* A record's own signature covers the record, not this time: it is when a machine wrote it to the board. */}
-      {timed ? <time dateTime={when.toISOString()} title={entry.kind === 'record' ? `${when.toLocaleString()}: when a machine wrote this record to the board. The record’s signer didn’t sign this time.` : when.toLocaleString()}>
+      {timed ? <time dateTime={when.toISOString()} title={entry.kind === 'record' ? `${formatDateTimeDefault(when)}: when a machine wrote this record to the board. The record’s signer didn’t sign this time.` : formatDateTimeDefault(when)}>
         {entry.kind === 'record' ? `Written to the board ${formatTime(when)}` : formatTime(when)}</time> : <time className="muted">Time unknown</time>}
     </article>
   )
-}
+})
 
 /** The note Activity and History carry: what is verified, what is the author's description, and what is looked up now. */
 const CurrentLegend = () => <p className="muted current-legend">Only the signer line is verified. What an entry says is its author’s description, checked against what the change wrote where Pardner can. Names and titles marked <Current>like this</Current> are as they are now.</p>
@@ -384,9 +394,9 @@ export default function Pardner() {
  * author is the signed-in Actor; `session` carries the client's header, presence
  * and callbacks.
  */
-export function Workspace({ config, reloadConfiguration, session }) {
+export const Workspace = memo(function Workspace({ config, reloadConfiguration, session }) {
   const client = useMemo(() => createConnection(config), [config])
-  // The session prop changes every render (presence, header); callbacks read it through this ref.
+  // The session prop may update with presence or header changes; callbacks read it through this ref.
   const sessionRef = useRef(session)
   const [pickupSession] = useState(() => 'session-' + createOperationId().replaceAll('-', ''))
   // The project grants control to people on this computer.
@@ -394,32 +404,43 @@ export function Workspace({ config, reloadConfiguration, session }) {
   sessionRef.current = session
   // Desktop task panels open below the client header so project controls stay reachable.
   const headerRef = useRef(null)
+  const mainRef = useRef(null)
   const [headerHeight, setHeaderHeight] = useState(0)
+  const [connectionError, setConnectionError] = useState(null)
+  const connectionAlert = useRef(null)
+  const [doc, setDoc] = useState(null)
+  const hasDoc = Boolean(doc)
   useEffect(() => {
     const element = headerRef.current
     if (!element || typeof ResizeObserver !== 'function') return
     const observer = new ResizeObserver(() => setHeaderHeight(Math.ceil(element.getBoundingClientRect().height)))
     observer.observe(element)
     return () => observer.disconnect()
-  })
-  const [connectionError, setConnectionError] = useState(null)
-  const connectionAlert = useRef(null)
-  const [doc, setDoc] = useState(null)
+  }, [hasDoc])
   const [status, setStatus] = useState(null)
   const [connected, setConnected] = useState(false)
   const actor = config.actorId
   const [selected, setSelected] = useState(() => client.preferences().selected || null)
   const [creating, setCreating] = useState(false)
-  // Every draft (New task, task edits, comments, handoffs) is kept in this tab's sessionStorage under the project and
-  // signed-in Actor, so it survives closing its panel, reloading and switching projects. Nothing is sent until submitted.
+  // Every draft (New task, task edits, comments, handoffs, verdicts) is kept in memory and persisted to this tab's
+  // sessionStorage under the project and signed-in Actor. Typing writes are debounced and flushed on unmount,
+  // pagehide/beforeunload, submit, or clear so keystrokes never trigger full-board re-renders or sync serialization.
   const drafts = useRef(new Map())
+  const pendingDraftWrites = useRef(new Map())
+  const lastDraftWriteAt = useRef(new Map())
   const readDraft = useCallback(name => drafts.current.has(name)
     ? drafts.current.get(name)
     : client.draft(name), [client])
   // Names of drafts whose latest text is only in memory because this tab's storage refused it.
   const [unkeptDrafts, setUnkeptDrafts] = useState(() => new Set())
-  const saveDraft = useCallback((name, draft) => {
-    drafts.current.set(name, draft)
+  const writeDraftNow = useCallback(name => {
+    const timer = pendingDraftWrites.current.get(name)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      pendingDraftWrites.current.delete(name)
+    }
+    lastDraftWriteAt.current.set(name, performance.now())
+    const draft = drafts.current.get(name)
     let kept = true
     try { client.saveDraft(name, draft) } catch { kept = false }
     setUnkeptDrafts(current => {
@@ -430,39 +451,103 @@ export function Workspace({ config, reloadConfiguration, session }) {
       return next
     })
   }, [client])
+  const flushDraft = useCallback(name => {
+    if (pendingDraftWrites.current.has(name)) writeDraftNow(name)
+  }, [writeDraftNow])
+  const flushAllDrafts = useCallback(() => {
+    for (const name of [...pendingDraftWrites.current.keys()]) writeDraftNow(name)
+  }, [writeDraftNow])
+  const saveDraft = useCallback((name, draft, { debounceMs = 0 } = {}) => {
+    drafts.current.set(name, draft)
+    const existing = pendingDraftWrites.current.get(name)
+    if (existing !== undefined) {
+      clearTimeout(existing)
+      pendingDraftWrites.current.delete(name)
+    }
+    const last = lastDraftWriteAt.current.get(name) ?? -Infinity
+    if (debounceMs > 0 && draft !== null && performance.now() - last < debounceMs) {
+      pendingDraftWrites.current.set(name, setTimeout(() => writeDraftNow(name), debounceMs))
+    } else {
+      writeDraftNow(name)
+    }
+  }, [writeDraftNow])
+  useEffect(() => {
+    const flush = () => flushAllDrafts()
+    const onVisibility = () => { if (document.visibilityState === 'hidden') flushAllDrafts() }
+    window.addEventListener('pagehide', flush)
+    window.addEventListener('beforeunload', flush)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      window.removeEventListener('beforeunload', flush)
+      document.removeEventListener('visibilitychange', onVisibility)
+      flushAllDrafts()
+    }
+  }, [flushAllDrafts])
   const unkeptNotice = unkeptDrafts.size > 0 && <div className="notice warning draft-storage-notice" role="status">
     <p>Your latest draft couldn’t be kept on this device. It stays while this page is open, but reloading or switching
       projects loses it.</p>
   </div>
-  const [verdictDrafts, setVerdictDrafts] = useState(() => new Map(Object.entries(readDraft(VERDICT_DRAFTS) ?? {})))
-  useEffect(() => { saveDraft(VERDICT_DRAFTS, verdictDrafts.size ? Object.fromEntries(verdictDrafts) : null) }, [saveDraft, verdictDrafts])
-  const verdicts = {
-    drafts: verdictDrafts,
-    set: (id, draft) => setVerdictDrafts(current => {
-      const next = new Map(current)
-      if (draft) next.set(id, draft)
-      else next.delete(id)
-      return next
-    }),
-  }
-  const [commentDrafts, setCommentDrafts] = useState(() => new Map(Object.entries(readDraft(COMMENT_DRAFTS) ?? {})))
-  useEffect(() => { saveDraft(COMMENT_DRAFTS, commentDrafts.size ? Object.fromEntries(commentDrafts) : null) }, [saveDraft, commentDrafts])
-  const updateCommentDraft = (taskId, text) => setCommentDrafts(current => {
-    const next = new Map(current)
-    if (text) next.set(taskId, text)
-    else next.delete(taskId)
-    return next
-  })
+  const verdictDraftsRef = useRef(null)
+  const verdictListenersRef = useRef(new Map())
+  const getVerdictMap = useCallback(() => {
+    if (!verdictDraftsRef.current) verdictDraftsRef.current = new Map(Object.entries(readDraft(VERDICT_DRAFTS) ?? {}))
+    return verdictDraftsRef.current
+  }, [readDraft])
+  const verdicts = useMemo(() => ({
+    get: id => getVerdictMap().get(id) ?? null,
+    set: (id, draft, { debounceMs = 0, notify = false } = {}) => {
+      const map = getVerdictMap()
+      if (draft) map.set(id, draft)
+      else map.delete(id)
+      saveDraft(VERDICT_DRAFTS, map.size ? Object.fromEntries(map) : null, { debounceMs })
+      if (notify) {
+        const listeners = verdictListenersRef.current.get(id)
+        if (listeners) for (const fn of listeners) fn(draft ?? null)
+      }
+    },
+    flush: () => flushDraft(VERDICT_DRAFTS),
+    subscribe: (id, listener) => {
+      let set = verdictListenersRef.current.get(id)
+      if (!set) { set = new Set(); verdictListenersRef.current.set(id, set) }
+      set.add(listener)
+      return () => {
+        set.delete(listener)
+        if (set.size === 0) verdictListenersRef.current.delete(id)
+      }
+    },
+  }), [getVerdictMap, saveDraft, flushDraft])
+  const commentDraftsRef = useRef(null)
+  const getCommentMap = useCallback(() => {
+    if (!commentDraftsRef.current) commentDraftsRef.current = new Map(Object.entries(readDraft(COMMENT_DRAFTS) ?? {}))
+    return commentDraftsRef.current
+  }, [readDraft])
+  const commentDraftStore = useMemo(() => ({
+    read: taskId => getCommentMap().get(taskId) ?? '',
+    write: (taskId, text, { debounceMs = DRAFT_DEBOUNCE_MS } = {}) => {
+      const map = getCommentMap()
+      if (text) map.set(taskId, text)
+      else map.delete(taskId)
+      saveDraft(COMMENT_DRAFTS, map.size ? Object.fromEntries(map) : null, { debounceMs: text ? debounceMs : 0 })
+    },
+    flush: () => flushDraft(COMMENT_DRAFTS),
+  }), [getCommentMap, saveDraft, flushDraft])
+  const newTaskDraftStore = useMemo(() => ({
+    read: () => readDraft(NEW_TASK_DRAFT),
+    write: (draft, { debounceMs = DRAFT_DEBOUNCE_MS } = {}) => saveDraft(NEW_TASK_DRAFT, draft, { debounceMs }),
+    clear: () => saveDraft(NEW_TASK_DRAFT, null),
+    flush: () => flushDraft(NEW_TASK_DRAFT),
+  }), [readDraft, saveDraft, flushDraft])
   const fullWidth = useFullWidthPanel()
   const panelOpen = Boolean(selected || creating)
   const modalPanel = fullWidth && panelOpen
-  // The New task draft ({ fields, tags }); null means the defaults.
-  const [newTaskDraft, setNewTaskDraft] = useState(() => readDraft(NEW_TASK_DRAFT))
-  useEffect(() => { saveDraft(NEW_TASK_DRAFT, newTaskDraft) }, [saveDraft, newTaskDraft])
   const [view, setView] = useState(() => {
     const saved = client.preferences().view
     return saved === 'goals' || saved === 'activity' ? saved : 'board'
   })
+  useLayoutEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0
+  }, [view])
   const [filter, setFilter] = useState(() => client.preferences().filter || '')
   const [stateFilter, setStateFilter] = useState(() => WORK_STATES.includes(client.preferences().stateFilter) ? client.preferences().stateFilter : '')
   const [todoFilter, setTodoFilter] = useState('')
@@ -632,7 +717,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     if (panelWasOpen.current && !panelOpen) {
       const from = opener.current
       const card = from?.taskId && document.querySelector(`.task-card[data-task-id="${CSS.escape(from.taskId)}"]`)
-      const usable = element => element?.isConnected && !element.disabled
+      const usable = element => element?.isConnected && !element.disabled && !element.closest('[hidden]')
       const entry = from?.requestIds && (usable(from.element) ? from.element : requestFocusTarget(from.requestIds))
       ;[entry || card || from, newTaskButton.current, viewNav.current?.querySelector('[aria-selected="true"]')].find(usable)?.focus()
     }
@@ -777,10 +862,12 @@ export function Workspace({ config, reloadConfiguration, session }) {
     // A confirmed retry may arrive after the editor closed. Clear only the submitted draft.
     const target = outcomeSelectTarget(operation)
     if (target) {
-      const draft = verdictDrafts.get(target.id)
+      const draft = verdicts.get(target.id)
       const { updates, reason, expectedRevisions } = operation.payload
       if (draft && draft.outcome === updates.outcome && draft.reason === (reason ?? '') &&
-        JSON.stringify(draft.base) === JSON.stringify(expectedRevisions.outcome)) verdicts.set(target.id, null)
+        JSON.stringify(draft.base) === JSON.stringify(expectedRevisions.outcome)) {
+        verdicts.set(target.id, null, { debounceMs: 0, notify: true })
+      }
     }
     let editDraft
     if (operation.type === 'task.update') {
@@ -797,12 +884,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     setConfirmedOperation({ ...operation, editDraft })
     if (operation.type === 'comment.add') {
       const { taskId, text } = operation.payload
-      setCommentDrafts(current => {
-        if (current.get(taskId) !== text) return current
-        const next = new Map(current)
-        next.delete(taskId)
-        return next
-      })
+      if (commentDraftStore.read(taskId) === text) commentDraftStore.write(taskId, '', { debounceMs: 0 })
     }
     // A handoff or to-do confirmed while its panel is closed (Retry from the page) must not come back as a draft.
     if (operation.type === 'task.handoff' || operation.type === 'todo.add') {
@@ -813,8 +895,8 @@ export function Workspace({ config, reloadConfiguration, session }) {
       }
     }
     if (operation.type === 'task.create') openPanel({ taskId: stored.taskId }, () => {
+      newTaskDraftStore.clear()
       setCreating(false)
-      setNewTaskDraft(null)
       setSelected(stored.taskId)
     })
     client.savePending(null)
@@ -834,13 +916,103 @@ export function Workspace({ config, reloadConfiguration, session }) {
     return () => { stale = true }
   }, [doc, pending, busy])
   // Each board preset sets every filter, so a stale one never hides its tasks.
-  const showBoard = ({ assignee = '', state = '', vein = '', todoFor = '' }) => {
+  const showBoard = useCallback(({ assignee = '', state = '', vein = '', todoFor = '' }) => {
     setFilter(assignee); setStateFilter(state); setVeinFilter(vein); setTodoFilter(todoFor); setView('board')
-  }
-  const retryConnection = () => setRetryGeneration(value => value + 1)
+  }, [])
+  const retryConnection = useCallback(() => setRetryGeneration(value => value + 1), [])
   const refusedOutcome = useRefusedOutcome(request, error,
     error?.code === 'STALE_UPDATE' ? errorOrigin?.outcomeSelect ?? null : null, actor,
     `${doc?.heads?.join(',')}|${doc?.activityPage?.version}`)
+  // The client's Actors carry each person's current profile name (and removal); the document keeps enrollment names.
+  // Each is held without a prototype (boardData), so a lookup by an ID from the board finds only what the board holds.
+  const actors = useMemo(() => (doc
+    ? (session.actorsById ? dictionary(doc.actors, session.actorsById) : doc.actors)
+    : null), [doc, session.actorsById])
+  const activeVeinFilter = doc && doc.veins[veinFilter] ? veinFilter : ''
+  const openTodos = useMemo(() => {
+    const map = new Map()
+    if (!doc) return map
+    for (const comment of Object.values(doc.comments)) {
+      if (!comment.todo || comment.todo.completion) continue
+      const list = map.get(comment.taskId)
+      if (list) list.push(comment.todo.assignee)
+      else map.set(comment.taskId, [comment.todo.assignee])
+    }
+    return map
+  }, [doc])
+  const showRequests = Boolean(actor) && todoFilter === actor
+  const boardTodoFilter = showRequests ? '' : todoFilter
+  const { tasks, tasksByColumn } = useMemo(() => {
+    const byColumn = Object.fromEntries(WORK_STATES.map(state => [state, []]))
+    if (!doc) return { tasks: [], tasksByColumn: byColumn }
+    const matched = []
+    for (const task of Object.values(doc.tasks)) {
+      if (filter && task.assignee !== filter) continue
+      if (stateFilter && task.state !== stateFilter) continue
+      if (activeVeinFilter && !task.veinIds?.includes(activeVeinFilter)) continue
+      if (boardTodoFilter && !openTodos.get(task.id)?.includes(boardTodoFilter)) continue
+      matched.push(task)
+      byColumn[task.state]?.push(task)
+    }
+    for (const column of WORK_STATES) {
+      byColumn[column].sort((a, b) => {
+        const ra = priorityRank(a.priority)
+        const rb = priorityRank(b.priority)
+        return (ra - rb) || (ra === 99 ? String(a.priority).localeCompare(String(b.priority)) : 0) || (a.order - b.order)
+      })
+    }
+    return { tasks: matched, tasksByColumn: byColumn }
+  }, [doc, filter, stateFilter, activeVeinFilter, boardTodoFilter, openTodos])
+  const sortedVeins = useMemo(() => (doc
+    ? Object.values(doc.veins).sort((a, b) => a.title.localeCompare(b.title))
+    : []), [doc])
+  const visibleEvents = useMemo(() => (doc
+    ? sortEvents(activityRows({ activity: feed.entries, attribution: doc.attribution }))
+    : []), [doc, feed.entries])
+  const lookups = useMemo(() => (doc ? {
+    actors, tasks: doc.tasks, veins: doc.veins, goals: doc.goals, comments: doc.comments,
+    attribution: doc.attribution ?? null, deletions: doc.attribution?.deletions ?? null,
+    activityVersion: doc.activityPage?.version,
+    activityRefreshing: doc.activityPage?.refreshing || doc.attribution?.summary?.activityRefreshing,
+  } : null), [actors, doc])
+  const showVein = useCallback(veinId => showBoard({ vein: veinId }), [showBoard])
+  const openActivityTask = useCallback((element, id) => openPanel(element, () => { setCreating(false); setSelected(id) }), [])
+  const openTaskCard = useCallback(taskId => openPanel({ taskId }, () => { setSelected(taskId); setCreating(false) }), [])
+  const openRequestTask = useCallback((element, taskId) => openPanel({ element, requestIds: entryPlace(element) }, () => {
+    setSelected(taskId)
+    setCreating(false)
+  }), [])
+  const openVein = useCallback((_element, veinId) => {
+    focusAfterView.current = () => viewNav.current?.querySelector('[aria-selected="true"]')?.focus()
+    showVein(veinId)
+  }, [showVein])
+  const openGoal = useCallback((_element, goalId) => {
+    focusAfterView.current = () => {
+      const goal = document.querySelector(`.goal[data-goal-id="${CSS.escape(goalId)}"]`)
+      goal?.scrollIntoView({ block: 'start' })
+      goal?.focus({ preventScroll: true })
+    }
+    setView('goals')
+  }, [])
+  const closeCreate = useCallback(() => { setCreating(false); setError(null) }, [])
+  const closeDetails = useCallback(() => { setSelected(null); setError(null) }, [])
+  const clearError = useCallback(() => setError(null), [])
+  const actorNameFor = useCallback(id => (actors ? actorName(actors, id) : id), [actors])
+  const submitRef = useRef(null)
+  submitRef.current = submit
+  const markRequestDone = useCallback((commentId, event) => {
+    const button = event.currentTarget
+    const place = entryPlace(button)
+    markedRequest.current = place
+    if (document.activeElement === button) retryFocus.current = {
+      button,
+      panel: button.closest('.side-panel'),
+      record: button.closest('[data-goal-id], [data-vein-id]'),
+      todo: button.closest('.task-todo-row'),
+      request: place,
+    }
+    void submitRef.current('todo.complete', { commentId })
+  }, [])
   // A board that can't open names its project and keeps the switcher, so other projects stay one step away (#167).
   // Agent setup needs the board, so the switcher here offers only projects.
   if (!doc) return <>
@@ -855,36 +1027,19 @@ export function Workspace({ config, reloadConfiguration, session }) {
       </div>}
     </main>
   </>
-  // The client's Actors carry each person's current profile name (and removal); the document keeps enrollment names.
-  // Each is held without a prototype (boardData), so a lookup by an ID from the board finds only what the board holds.
-  const actors = session.actorsById ? dictionary(doc.actors, session.actorsById) : doc.actors
   const veins = doc.veins
   const goals = doc.goals
-  const activeVeinFilter = veins[veinFilter] ? veinFilter : ''
-  const openTodos = new Map()
-  for (const comment of Object.values(doc.comments)) {
-    if (!comment.todo || comment.todo.completion) continue
-    const list = openTodos.get(comment.taskId) ?? []
-    list.push(comment.todo.assignee)
-    openTodos.set(comment.taskId, list)
-  }
   const activeFilterCount = [filter, stateFilter, activeVeinFilter, todoFilter].filter(Boolean).length
   const taskMatches = task => (!filter || task.assignee === filter) && (!stateFilter || task.state === stateFilter)
     && (!activeVeinFilter || task.veinIds?.includes(activeVeinFilter))
-  const tasks = Object.values(doc.tasks).filter(task => taskMatches(task) && (!todoFilter || openTodos.get(task.id)?.includes(todoFilter)))
   // My to-dos lists one entry per open request instead of the board; the other filters narrow it by task.
-  const showRequests = Boolean(actor) && todoFilter === actor
   const requests = showRequests ? openRequests(doc, actor).filter(request => activeFilterCount === 1
     || (Object.hasOwn(doc.tasks, request.taskId) && taskMatches(doc.tasks[request.taskId]))) : []
   // Beside them, every vein ready for a verdict: veins have no responsible Actor, so these are shared with everyone.
   const judgments = showRequests ? verdictsDue(veins, goals) : []
-  const showVein = (veinId) => showBoard({ vein: veinId })
   const shownActivityActor = actors[activityActor] ? activityActor : ''
-  const visibleEvents = sortEvents(activityRows({ activity: feed.entries, attribution: doc.attribution }))
   const visibleCount = visibleEvents.length
   const showOlder = () => feed.older(id => { activityFocus.current = id })
-  const lookups = { actors, tasks: doc.tasks, veins, goals, comments: doc.comments, attribution: doc.attribution ?? null, deletions: doc.attribution?.deletions ?? null,
-    activityVersion: doc.activityPage?.version, activityRefreshing: doc.activityPage?.refreshing || doc.attribution?.summary?.activityRefreshing }
   // Changes whose signer couldn't be confirmed, or that came from a removed machine, are announced on every view.
   const review = reviewNotice(doc.attribution)
   // Records the board could not read: each is listed instead of stopping the whole board (lib/workspace.js snapshot).
@@ -895,18 +1050,6 @@ export function Workspace({ config, reloadConfiguration, session }) {
     if (item?.kind === 'root' && typeof item.id === 'string' && (!rootParts.has(item.id) || !item.concurrent)) rootParts.set(item.id, item)
   }
   const unreadableRecords = unreadableLines(unreadableItems, { tasks: doc.tasks, goals, veins })
-  const openVein = (_element, veinId) => {
-    focusAfterView.current = () => viewNav.current?.querySelector('[aria-selected="true"]')?.focus()
-    showVein(veinId)
-  }
-  const openGoal = (_element, goalId) => {
-    focusAfterView.current = () => {
-      const goal = document.querySelector(`.goal[data-goal-id="${CSS.escape(goalId)}"]`)
-      goal?.scrollIntoView({ block: 'start' })
-      goal?.focus({ preventScroll: true })
-    }
-    setView('goals')
-  }
   const openVeinOnGoals = veinId => {
     focusAfterView.current = () => {
       const title = document.querySelector(`.goal li[data-vein-id="${CSS.escape(veinId)}"] > .vein-title`)
@@ -981,8 +1124,6 @@ export function Workspace({ config, reloadConfiguration, session }) {
     setError(null)
   }
   // Closing a panel clears its message but never the pending request; the page notice then offers Retry.
-  const closeCreate = () => { setCreating(false); setError(null) }
-  const closeDetails = () => { setSelected(null); setError(null) }
   const emptyBoard = <div className="board-empty actions">
     <p role="status">{todoFilter ? 'No open to-dos match these filters.' : activeFilterCount ? 'No tasks match these filters.' : 'No tasks yet. Use New task to add the first one.'}</p>
     {activeFilterCount > 0 && <button type="button" onClick={() => {
@@ -1071,7 +1212,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
               value={todoFilter} onChange={setTodoFilter} optional />
             <label className="vein-filter">Vein<BoardSelect aria-label="Vein" title={veins[activeVeinFilter]?.title ?? 'All veins'} value={activeVeinFilter} onChange={event => setVeinFilter(event.target.value)}>
               <option value="">All veins</option>
-              {Object.values(veins).sort((a, b) => a.title.localeCompare(b.title)).map(vein =>
+              {sortedVeins.map(vein =>
                 <option key={vein.id} value={vein.id}>{vein.title}</option>)}
             </BoardSelect></label>
           </div>
@@ -1090,26 +1231,18 @@ export function Workspace({ config, reloadConfiguration, session }) {
         </BoardSelect></label>
         </>}
       </nav>
-      {/* Keyed by view so a view switch never inherits a stale scroll position. */}
-      <main key={view}>
+      <main ref={mainRef}>
         <TabsPanel value="board" className="board-panel" keepMounted>
-          {view === 'board' && !showRequests && tasks.length === 0 && emptyBoard}
+          {!showRequests && tasks.length === 0 && emptyBoard}
           {/* The heading stays when the last request closes, so focus has somewhere to land. */}
-          {view === 'board' && showRequests && <div className="inbox">
+          {showRequests && <div className="inbox">
           <section className="requests" aria-label="My to-dos">
             <h2 tabIndex={-1}>My to-dos <span className="count">{requests.length}</span></h2>
             {requests.length === 0 ? emptyBoard : <ol>
-              {requests.map(item => <RequestEntry key={item.id} entry={item} actorName={id => actorName(actors, id)}
+              {requests.map(item => <RequestEntry key={item.id} entry={item} actorName={actorNameFor}
                 disabled={!actor || busy} heads={doc.heads.join(',')} request={request} actor={actor}
-                onOpenTask={element => openPanel({ element, requestIds: entryPlace(element) }, () => {
-                  setSelected(item.taskId)
-                  setCreating(false)
-                })}
-                onMarkDone={event => {
-                  markedRequest.current = entryPlace(event.currentTarget)
-                  refocusAfter(event.currentTarget)
-                  void submit('todo.complete', { commentId: item.id })
-                }} />)}
+                onOpenTask={openRequestTask}
+                onMarkDone={markRequestDone} />)}
             </ol>}
           </section>
           <section className="judgments" aria-label="Shared judgments">
@@ -1126,12 +1259,13 @@ export function Workspace({ config, reloadConfiguration, session }) {
             </ol>}
           </section>
           </div>}
-          {view === 'board' && !showRequests && (
-          <div className="board" ref={boardViewport} data-filtered={Boolean(stateFilter)} style={{ '--columns': WORK_STATES.length }}
+          <div className="board" ref={boardViewport} hidden={showRequests} data-filtered={Boolean(stateFilter)} style={{ '--columns': WORK_STATES.length }}
             onFocusCapture={event => {
               if (event.target.matches('.task-card:focus-visible')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
             }}>
-            {WORK_STATES.filter(column => !stateFilter || column === stateFilter).map((column) => (
+            {WORK_STATES.filter(column => !stateFilter || column === stateFilter).map((column) => {
+              const columnTasks = tasksByColumn[column]
+              return (
               <section
                 className="column"
                 key={column}
@@ -1140,52 +1274,27 @@ export function Workspace({ config, reloadConfiguration, session }) {
                 <h2>
                   {LABELS[column]}{' '}
                   <span className="count">
-                    {tasks.filter((task) => task.state === column).length}
+                    {columnTasks.length}
                   </span>
                 </h2>
-                {tasks
-                  .filter((task) => task.state === column)
-                  .sort(
-                    (a, b) =>
-                      a.priority.localeCompare(b.priority) || a.order - b.order,
-                  )
-                  .map((task) => (
-                    <button
-                      className="task-card"
-                      key={task.id}
-                      data-task-id={task.id}
-                      aria-current={selected === task.id ? 'true' : undefined}
-                      onClick={() => openPanel({ taskId: task.id }, () => {
-                        setSelected(task.id)
-                        setCreating(false)
-                      })}
-                    >
-                      <strong><bdi>{task.title}</bdi></strong>
-                      {(task.assignee || task.priority !== 'p2') && <span className="task-meta">
-                        {task.assignee && <bdi>{labelActor(actors[task.assignee])}</bdi>}
-                        {task.priority !== 'p2' && <span className="priority">{task.priority}</span>}
-                      </span>}
-                      {task.state === 'ended' && <span className="task-meta">{task.conflicts.outcome
-                        ? 'Outcome disputed' : LABELS[task.outcome]}</span>}
-                      {!task.conflicts.outcome && task.outcomeReason && <span className="task-reason" dir="auto">{task.outcomeReason}</span>}
-                      {openTodos.has(task.id) && <span className="task-meta">
-                        {openTodoLabel(openTodos.get(task.id).length)}
-                      </span>}
-                      {task.veinIds?.filter(veinId => veins[veinId]).map(veinId => (
-                        <span className="vein-label" key={veinId}>{veins[veinId].title}</span>
-                      ))}
-                      {Object.keys(task.conflicts).length > 0 && (
-                        <span className="conflict-label">
-                          Conflicting edits
-                        </span>
-                      )}
-                      {session.focus[task.id]?.length > 0 && <FocusMarkers session={session} actorIds={session.focus[task.id]} />}
-                    </button>
-                  ))}
+                {columnTasks.map((task) => (
+                  <TaskCard
+                    key={task.id}
+                    task={task}
+                    isSelected={selected === task.id}
+                    assigneeLabel={task.assignee ? labelActor(actors[task.assignee]) : null}
+                    openTodoCount={openTodos.get(task.id)?.length ?? 0}
+                    veins={veins}
+                    focusActorIds={session.focus[task.id]}
+                    sessionActorsById={session.actorsById}
+                    sessionIndex={session.index}
+                    onSelect={openTaskCard}
+                  />
+                ))}
               </section>
-            ))}
+              )
+            })}
           </div>
-          )}
         </TabsPanel>
         <TabsPanel value="goals" keepMounted>
           {view === 'goals' && (
@@ -1221,26 +1330,31 @@ export function Workspace({ config, reloadConfiguration, session }) {
               {activityShow === 'review' ? emptyReview(doc.attribution)
                 : (doc.activity ?? []).length ? 'No activity matches these filters.' : 'No activity yet.'}
             </p>}
-            {visibleEvents.map((event, index) => {
-              const when = new Date(event.timestamp)
-              const heading = dayHeading(when)
-              const newDay = index === 0 || heading !== dayHeading(new Date(visibleEvents[index - 1].timestamp))
-              return (
-                <Fragment key={event.operationId}>
-                  {newDay && <h3 className="day">{heading}</h3>}
-                  <EventRow
-                    event={event}
-                    lookups={lookups}
-                    data-operation-id={event.operationId}
-                    tabIndex={-1}
-                    formatTime={time => time.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
-                    onTask={(element, id) => openPanel(element, () => { setCreating(false); setSelected(id) })}
-                    onVein={openVein}
-                    onGoal={openGoal}
-                  />
-                </Fragment>
-              )
-            })}
+            {(() => {
+              const now = new Date()
+              let prevDay = null
+              return visibleEvents.map(event => {
+                const when = new Date(event.timestamp)
+                const currentDay = dayKey(when)
+                const newDay = currentDay !== prevDay
+                prevDay = currentDay
+                return (
+                  <Fragment key={event.operationId}>
+                    {newDay && <h3 className="day">{dayHeading(when, now)}</h3>}
+                    <EventRow
+                      event={event}
+                      lookups={lookups}
+                      data-operation-id={event.operationId}
+                      tabIndex={-1}
+                      formatTime={formatTimeShort}
+                      onTask={openActivityTask}
+                      onVein={openVein}
+                      onGoal={openGoal}
+                    />
+                  </Fragment>
+                )
+              })
+            })()}
             {visibleCount > 0 && (feed.cursor
               ? <button type="button" onClick={showOlder} disabled={feed.loadingOlder}>Show older activity</button>
               : <p className="muted">Start of activity</p>)}
@@ -1251,7 +1365,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     </div>
   )
   return (
-    <Tabs className="app" data-client value={view} onValueChange={setView} style={{ '--client-header-height': `${headerHeight}px` }}>
+    <Tabs className="app" data-client data-panel-open={panelOpen ? '' : undefined} value={view} onValueChange={setView} style={{ '--client-header-height': `${headerHeight}px` }}>
       {boardContent}
       {creating && (
         <TaskPanel label="New task" modal={fullWidth} onClose={closeCreate} notice={unkeptNotice}>
@@ -1260,11 +1374,11 @@ export function Workspace({ config, reloadConfiguration, session }) {
             actor={actor}
             busy={busy}
             pending={Boolean(pending)}
-            draft={newTaskDraft}
-            onDraftChange={setNewTaskDraft}
+            draftStore={newTaskDraftStore}
             notice={errorSlot === 'create' && errorNotice}
             onClose={closeCreate}
             onSubmit={async (fields) => {
+              newTaskDraftStore.flush()
               return submit('task.create', fields)
             }}
           />
@@ -1273,13 +1387,12 @@ export function Workspace({ config, reloadConfiguration, session }) {
       {canControl && session.agentSetupOrigin && <AgentSetupDialog request={request} actors={actors} tasks={doc.tasks} actor={actor}
         returnFocus={session.agentSetupOrigin} onClose={session.closeAgentSetup} />}
       {selected && (
-        <TaskPanel key={`${selected}:${actor}`} label="Task details" modal={fullWidth} onClose={closeDetails} notice={unkeptNotice}>
+        <TaskPanel key={`${selected}:${actor}`} label="Task details" layout="body" modal={fullWidth} onClose={closeDetails} notice={unkeptNotice}>
           <TaskDetail
             verdicts={verdicts}
             pickupSession={pickupSession}
             taskId={selected}
-            message={commentDrafts.get(selected) ?? ''}
-            onMessageChange={text => updateCommentDraft(selected, text)}
+            commentDraftStore={commentDraftStore}
             actors={actors}
             lookups={lookups}
             actor={actor}
@@ -1293,11 +1406,12 @@ export function Workspace({ config, reloadConfiguration, session }) {
             session={session}
             readDraft={readDraft}
             saveDraft={saveDraft}
+            flushDraft={flushDraft}
             errorSlot={errorSlot}
             errorNotice={errorNotice}
             todoNotice={todoNotice}
             pendingTodoId={pendingTodoId}
-            clearError={() => setError(null)}
+            clearError={clearError}
             claimHeadingFocus={claimHeadingFocus}
             onClose={closeDetails}
           />
@@ -1305,17 +1419,51 @@ export function Workspace({ config, reloadConfiguration, session }) {
       )}
     </Tabs>
   )
-}
+})
 
-function focusedActors(session, actorIds) {
-  return actorIds.map(id => session.actorsById[id]).filter(Boolean)
+const TaskCard = memo(function TaskCard({
+  task, isSelected, assigneeLabel, openTodoCount, veins, focusActorIds, sessionActorsById, sessionIndex, onSelect,
+}) {
+  return (
+    <button
+      className="task-card"
+      data-task-id={task.id}
+      aria-current={isSelected ? 'true' : undefined}
+      onClick={() => onSelect(task.id)}
+    >
+      <strong><bdi>{task.title}</bdi></strong>
+      {(assigneeLabel || task.priority !== 'p2') && <span className="task-meta">
+        {assigneeLabel && <bdi>{assigneeLabel}</bdi>}
+        {task.priority !== 'p2' && <span className="priority">{task.priority}</span>}
+      </span>}
+      {task.state === 'ended' && <span className="task-meta">{task.conflicts.outcome
+        ? 'Outcome disputed' : LABELS[task.outcome]}</span>}
+      {!task.conflicts.outcome && task.outcomeReason && <span className="task-reason" dir="auto">{task.outcomeReason}</span>}
+      {openTodoCount > 0 && <span className="task-meta">
+        {openTodoLabel(openTodoCount)}
+      </span>}
+      {task.veinIds?.filter(veinId => veins[veinId]).map(veinId => (
+        <span className="vein-label" key={veinId}>{veins[veinId].title}</span>
+      ))}
+      {Object.keys(task.conflicts).length > 0 && (
+        <span className="conflict-label">
+          Conflicting edits
+        </span>
+      )}
+      {focusActorIds?.length > 0 && <FocusMarkers actorsById={sessionActorsById} index={sessionIndex} actorIds={focusActorIds} />}
+    </button>
+  )
+})
+
+function focusedActors(actorsById, actorIds) {
+  return actorIds.map(id => actorsById[id]).filter(Boolean)
 }
 /** Non-interactive markers inside a card button; profiles open from the task panel or header. */
-function FocusMarkers({ session, actorIds }) {
-  const list = focusedActors(session, actorIds)
+function FocusMarkers({ actorsById, index, actorIds }) {
+  const list = focusedActors(actorsById, actorIds)
   if (!list.length) return null
   return <span className="focus-markers">
-    <AvatarStack actors={list} index={session.index} max={3} size="sm" labelSuffix=", on this task" label="Here now" />
+    <AvatarStack actors={list} index={index} max={3} size="sm" labelSuffix=", on this task" label="Here now" />
   </span>
 }
 
@@ -1328,19 +1476,25 @@ function OutcomeReason({ reason }) {
 function OutcomeControl({ kind, record, revisions, submit, disabled, verdicts }) {
   const [choice, setChoice] = useState(null)
   const [select, refocus] = useRefocus()
-  const draft = verdicts.drafts.get(record.id)
+  const [draft, setDraftState] = useState(() => verdicts.get(record.id))
   const restored = useRef(draft)
   const reasonInput = useRef(null)
   const entering = useRef(false)
+  useEffect(() => verdicts.subscribe(record.id, next => setDraftState(next)), [verdicts, record.id])
+  useEffect(() => () => verdicts.flush(), [verdicts])
   useLayoutEffect(() => {
     if (entering.current) reasonInput.current?.focus()
     entering.current = false
   }, [draft])
-  const setDraft = next => verdicts.set(record.id, next)
+  const setDraft = (next, debounceMs = 0) => {
+    setDraftState(next)
+    verdicts.set(record.id, next, { debounceMs })
+  }
   const stale = draft && JSON.stringify(draft.base) !== JSON.stringify(revisions.outcome)
   const task = kind === 'task'
   const Select = task ? BoardSelect : 'select'
   const save = async (outcome, reason) => {
+    verdicts.flush()
     setChoice(outcome)
     await submit(`${kind}.update`, {
       [`${kind}Id`]: record.id, updates: { outcome: outcome || null },
@@ -1372,7 +1526,8 @@ function OutcomeControl({ kind, record, revisions, submit, disabled, verdicts })
       {restored.current === draft && <RestoredDraft />}
       <label>Verdict reason
         <textarea ref={reasonInput} rows={2} disabled={disabled} value={draft.reason}
-          onChange={event => setDraft({ ...draft, reason: event.target.value })} />
+          onChange={event => setDraft({ ...draft, reason: event.target.value }, DRAFT_DEBOUNCE_MS)}
+          onBlur={() => verdicts.flush()} />
       </label>
       {stale && <p role="status">The outcome changed to {LABELS[record.outcome] ?? 'No outcome'}. Review it before replacing it.</p>}
       {!draft.outcome && <p className="muted">Choose an outcome to save a reason.</p>}
@@ -1540,36 +1695,38 @@ function TaskForm({
   onChange,
   editing = false,
   notice,
-  draft,
-  onDraftChange,
+  draftStore,
 }) {
-  // The create form is controlled by Workspace so its draft survives closing; edit keeps local state.
-  const controlled = Boolean(onDraftChange)
-  const [local, setLocal] = useState(() => ({
-    fields: initial || EMPTY_TASK_DRAFT.fields,
-    tags: initialTags ?? (initial || EMPTY_TASK_DRAFT.fields).tags.join(', '),
-  }))
-  const { fields, tags } = controlled ? draft ?? EMPTY_TASK_DRAFT : local
+  // Both create and edit keep local typing state so keystrokes never re-render the board;
+  // create persists through draftStore with debounced writes and flush on unmount/submit/clear.
+  const creatingMode = Boolean(draftStore)
+  const [local, setLocal] = useState(() => {
+    if (creatingMode) return draftStore.read() ?? EMPTY_TASK_DRAFT
+    return {
+      fields: initial || EMPTY_TASK_DRAFT.fields,
+      tags: initialTags ?? (initial || EMPTY_TASK_DRAFT.fields).tags.join(', '),
+    }
+  })
+  useEffect(() => (creatingMode ? () => draftStore.flush() : undefined), [creatingMode, draftStore])
+  const { fields, tags } = local
   const update = (patch) => {
     const next = { fields, tags, ...patch }
-    if (controlled) onDraftChange(next)
-    else {
-      setLocal(next)
-      onChange?.(next.fields, next.tags)
-    }
+    setLocal(next)
+    if (creatingMode) draftStore.write(draftIsDirty(next) ? next : null)
+    else onChange?.(next.fields, next.tags)
   }
   const set = (field, value) => update({ fields: { ...fields, [field]: value } })
   const setTags = (value) => update({ tags: value })
   // A form that opens on changes kept from before says so until they are discarded or undone.
-  const unsaved = controlled ? draftIsDirty({ fields, tags })
+  const unsaved = creatingMode ? draftIsDirty({ fields, tags })
     : Boolean(saved) && (Object.keys(saved).some(field => field !== 'tags' && JSON.stringify(fields[field]) !== JSON.stringify(saved[field]))
       || JSON.stringify(parseTags(tags)) !== JSON.stringify(saved.tags))
   const [restored, setRestored] = useState(unsaved)
   if (restored && !unsaved) setRestored(false)
   // Per control, not <fieldset disabled>: Retry inside the form must stay enabled.
-  // Create (controlled) locks while busy or a request is pending; edit stays editable so
+  // Create locks while busy or a request is pending; edit stays editable so
   // keystrokes typed after submit are kept while its receipt is delayed.
-  const locked = controlled && (busy || pending)
+  const locked = creatingMode && (busy || pending)
   const [titleBlank, setTitleBlank] = useState(false)
   const noActor = !editing && !actors[actor]
   // A failed submit returns focus to its button once it re-enables; the error is announced, not focused.
@@ -1593,7 +1750,8 @@ function TaskForm({
       )}
       {restored && <RestoredDraft />}
       <form
-        aria-busy={(controlled && busy) || undefined}
+        aria-busy={(creatingMode && busy) || undefined}
+        onBlur={() => { if (creatingMode) draftStore.flush() }}
         onSubmit={(event) => {
           event.preventDefault()
           if (!fields.title.trim()) {
@@ -1678,13 +1836,14 @@ function TaskForm({
           <button className="primary" ref={submitButton} disabled={busy || noActor} aria-describedby={noActor ? 'new-task-actor' : undefined}>
             {editing ? 'Save changes' : busy ? 'Creating…' : 'Create task'}
           </button>
-          {controlled && draftIsDirty({ fields, tags }) && (
+          {creatingMode && draftIsDirty({ fields, tags }) && (
             <button
               type="button"
               disabled={busy || pending}
               onClick={(event) => {
                 const form = event.currentTarget.form
-                onDraftChange(null)
+                setLocal(EMPTY_TASK_DRAFT)
+                draftStore.clear()
                 setTitleBlank(false)
                 form?.elements.namedItem('title')?.focus()
               }}
@@ -1747,7 +1906,7 @@ function PickupEntry({ row, lookups, taskId, canWrite, submit, sessionRef }) {
     if (receipt) setNote('')
   }
   return <div className="pickup-entry">
-    <EventRow event={row} lookups={lookups} within={taskId} formatTime={when => when.toLocaleString()} />
+    <EventRow event={row} lookups={lookups} within={taskId} formatTime={formatDateTimeDefault} />
     {payload.action === 'start' && <details>
       <summary>Follow up on this pickup</summary>
       <label>Public note
@@ -1761,12 +1920,75 @@ function PickupEntry({ row, lookups, taskId, canWrite, submit, sessionRef }) {
   </div>
 }
 
+function CommentComposer({ taskId, actors, canWrite, secondary, commentDraftStore, confirmedOperation, submit, notice }) {
+  const [message, setMessage] = useState(() => commentDraftStore.read(taskId))
+  const [commentFocused, setCommentFocused] = useState(false)
+  // A restored form says so until its text is gone; text typed after the panel opened is not marked.
+  const [commentRestored, setCommentRestored] = useState(() => message.trim() !== '')
+  if (commentRestored && !message.trim()) setCommentRestored(false)
+  const commentField = useRef(null)
+  const [commentButton, refocusComment] = useRefocus()
+  const liveMessage = useRef(message)
+  liveMessage.current = message
+  const appliedConfirmation = useRef(confirmedOperation)
+  useEffect(() => () => commentDraftStore.flush(), [commentDraftStore])
+  useEffect(() => {
+    if (confirmedOperation === appliedConfirmation.current) return
+    appliedConfirmation.current = confirmedOperation
+    if (confirmedOperation?.type === 'comment.add' && confirmedOperation.payload.taskId === taskId &&
+      liveMessage.current === confirmedOperation.payload.text) {
+      setMessage('')
+      commentDraftStore.write(taskId, '', { debounceMs: 0 })
+    }
+  }, [confirmedOperation, taskId, commentDraftStore])
+  const updateMessage = (text, opts) => {
+    setMessage(text)
+    commentDraftStore.write(taskId, text, opts)
+  }
+  const hint = mentionHint(unmatchedHandles(message, actors, { focused: commentFocused }))
+  return (
+    <form className="comment-composer"
+      onSubmit={async (event) => {
+        event.preventDefault()
+        commentDraftStore.flush()
+        const receipt = await submit('comment.add', { taskId, text: message })
+        if (!receipt) refocusComment()
+      }}
+    >
+      {commentRestored && <RestoredDraft>
+        <button type="button" className="quiet-button" onClick={() => { updateMessage('', { debounceMs: 0 }); commentField.current?.focus() }}>
+          Discard draft
+        </button>
+      </RestoredDraft>}
+      <label>
+        Comment
+        <textarea
+          ref={commentField}
+          aria-label="Comment"
+          rows={2}
+          required
+          value={message}
+          onChange={(event) => updateMessage(event.target.value)}
+          onFocus={() => setCommentFocused(true)}
+          onBlur={() => { setCommentFocused(false); commentDraftStore.flush() }}
+          aria-describedby={hint ? 'comment-mention-hint' : undefined}
+          placeholder="Share progress or mention an Actor with @handle"
+        />
+      </label>
+      {hint && <p id="comment-mention-hint" className="muted mention-hint">{hint}</p>}
+      {notice}
+      <button className={secondary ? undefined : 'primary'} ref={commentButton} disabled={!canWrite || !message.trim()}>
+        Add comment
+      </button>
+    </form>
+  )
+}
+
 function TaskDetail({
   verdicts,
   pickupSession,
   taskId,
-  message,
-  onMessageChange,
+  commentDraftStore,
   actors,
   lookups,
   actor,
@@ -1780,6 +2002,7 @@ function TaskDetail({
   session,
   readDraft,
   saveDraft,
+  flushDraft,
   errorSlot,
   errorNotice,
   todoNotice,
@@ -1793,7 +2016,6 @@ function TaskDetail({
   const heading = useRef(null)
   const [actionSummary, refocusActions] = useRefocus()
   const [handoffButton, refocusHandoff] = useRefocus()
-  const [commentButton, refocusComment] = useRefocus()
   const commentsHeading = useRef(null)
   const [todoOpener, refocusTodoOpener] = useRefocus()
   const failedTodoId = errorSlot === 'todo.complete' ? todoNotice?.id : null
@@ -1815,13 +2037,12 @@ function TaskDetail({
   }, [saveDraft, taskId])
   const persistDraftEdits = useCallback((edited, tagsText) => {
     const current = readDraft(taskId)
-    if (current) saveDraft(taskId, { ...current, edited, tagsText })
+    if (current) saveDraft(taskId, { ...current, edited, tagsText }, { debounceMs: DRAFT_DEBOUNCE_MS })
   }, [readDraft, saveDraft, taskId])
-  const [commentFocused, setCommentFocused] = useState(false)
-  // A restored form says so until its text is gone; text typed after the panel opened is not marked.
-  const [commentRestored, setCommentRestored] = useState(() => message.trim() !== '')
-  if (commentRestored && !message.trim()) setCommentRestored(false)
-  const commentField = useRef(null)
+  useEffect(() => () => {
+    flushDraft(taskId)
+    flushDraft(handoffDraftName(taskId))
+  }, [flushDraft, taskId])
   // A handoff or to-do draft is kept like an edit draft, with the assignment revision it was written against.
   const [storedHandoff] = useState(() => readDraft(handoffDraftName(taskId)))
   const [to, setTo] = useState(storedHandoff?.to ?? '')
@@ -1830,8 +2051,9 @@ function TaskDetail({
   const [handoffBase, setHandoffBase] = useState(storedHandoff?.base ?? null)
   const [handoffMode, setHandoffMode] = useState(storedHandoff?.mode ?? null)
   useEffect(() => {
-    saveDraft(handoffDraftName(taskId), handoffMode && (to || handoffMessage.trim())
-      ? { mode: handoffMode, to, message: handoffMessage, base: handoffBase } : null)
+    const next = handoffMode && (to || handoffMessage.trim())
+      ? { mode: handoffMode, to, message: handoffMessage, base: handoffBase } : null
+    saveDraft(handoffDraftName(taskId), next, { debounceMs: next ? DRAFT_DEBOUNCE_MS : 0 })
   }, [saveDraft, taskId, handoffMode, to, handoffMessage, handoffBase])
   const [handoffRestored, setHandoffRestored] = useState(Boolean(storedHandoff))
   const handoffOpen = handoffMode !== null
@@ -1898,6 +2120,27 @@ function TaskDetail({
     version: lookups.activityVersion, active: Boolean(context) })
   const pickups = useActivityPages(request, { query: new URLSearchParams({ subject: taskId, type: 'mention.pickup', limit: ACTIVITY_PAGE, order: 'chronological' }).toString(),
     version: lookups.activityVersion, active: Boolean(context) })
+  // Pre-index delivered mentions by comment ID so Markdown blocks receive stable Map references.
+  const deliveredByCommentId = useMemo(() => {
+    const map = new Map()
+    if (!context?.mentions?.length) return map
+    for (const mention of context.mentions) {
+      const target = actors[mention.toActorId]
+      if (!target) continue
+      let delivered = map.get(mention.commentId)
+      if (!delivered) { delivered = new Map(); map.set(mention.commentId, delivered) }
+      delivered.set(String(target.handle).toLowerCase(), labelActor(target))
+    }
+    return map
+  }, [context?.mentions, actors])
+  const historyRows = useMemo(
+    () => sortEvents(activityRows({ activity: taskActivity.entries, attribution: lookups.attribution })),
+    [taskActivity.entries, lookups.attribution],
+  )
+  const pickupRows = useMemo(
+    () => activityRows({ activity: pickups.entries, attribution: lookups.attribution }).filter(row => row.type === 'mention.pickup'),
+    [pickups.entries, lookups.attribution],
+  )
   const panelHeading = (
     <div className="panel-heading task-panel-heading">
       <h2 className={context ? 'task-title' : undefined} tabIndex={0} ref={heading} onKeyDown={event => {
@@ -1939,18 +2182,11 @@ function TaskDetail({
   const confirmedTodo = confirmedOperation === arrivedConfirmation && confirmedOperation?.type === 'todo.complete' && todos.some(comment =>
     comment.id === confirmedOperation.payload.commentId && comment.todo.completion)
   // History is the task's Activity entries, each derived from the change that wrote it, newest first.
-  const historyRows = sortEvents(activityRows({ activity: taskActivity.entries, attribution: lookups.attribution }))
   const canWrite = Boolean(actor) && !busy
-  const pickupRows = activityRows({ activity: pickups.entries, attribution: lookups.attribution }).filter(row => row.type === 'mention.pickup')
   const pickupEntry = row => <PickupEntry key={row.operationId} row={row} lookups={lookups} taskId={taskId}
     canWrite={canWrite} submit={submit} sessionRef={pickupSession} />
   const inactivePickups = pickupRows.filter(row => !context.mentions.some(mention => mention.id === row.entry.shows.payload.mentionId))
   const newCount = actor ? comments.filter(comment => isNewComment(comment, actor)).length : 0
-  // Lowercase handle -> "Name · kind" for Actors a comment actually notified.
-  const deliveredFor = (commentId) => new Map(context.mentions
-    .filter(mention => mention.commentId === commentId && actors[mention.toActorId])
-    .map(mention => [String(actors[mention.toActorId].handle).toLowerCase(), labelActor(actors[mention.toActorId])]))
-  const hint = mentionHint(unmatchedHandles(message, actors, { focused: commentFocused }))
   const handoffRevisions = { assignee: revisions.assignee }
   const openHandoff = mode => {
     actionSummary.current?.parentElement.removeAttribute('open')
@@ -1980,7 +2216,7 @@ function TaskDetail({
   const listFields = fields => fields.length < 2 ? fields.join('') : `${fields.slice(0, -1).join(', ')} and ${fields.at(-1)}`
   const newerNotice = newerGroups.map(({ by, unconfirmed, fields }) =>
     `${by ? `${labelActor(actors[by])}${unconfirmed ? ' (unconfirmed, see Activity)' : ''}` : 'Someone'} saved ${fields.length === 1 && fields[0] === 'tags' ? '' : 'a '}newer ${listFields(fields)}`).join('; ')
-  const here = session.focus[taskId] ? focusedActors(session, session.focus[taskId]) : []
+  const here = session.focus[taskId] ? focusedActors(session.actorsById, session.focus[taskId]) : []
   // An edit error falls back to the panel top once its form has closed.
   // A handoff error does too while its form is closed, so Retry stays visible.
   const formSlot = (errorSlot === 'task.update' && !draft) || (['task.handoff', 'todo.add'].includes(errorSlot) && !handoffOpen)
@@ -1995,6 +2231,7 @@ function TaskDetail({
       }}
       onSubmit={async (event) => {
         event.preventDefault()
+        flushDraft(handoffDraftName(taskId))
         const sent = assigningTodo
           ? { taskId, to, text: handoffMessage }
           : { taskId, to, message: handoffMessage, expectedRevisions: handoffBase }
@@ -2032,6 +2269,7 @@ function TaskDetail({
           required
           value={handoffMessage}
           onChange={(event) => setHandoffMessage(event.target.value)}
+          onBlur={() => flushDraft(handoffDraftName(taskId))}
         />
       </label>
       {noticeFor(assigningTodo ? 'todo.add' : 'task.handoff')}
@@ -2189,6 +2427,7 @@ function TaskDetail({
           notice={noticeFor('task.update')}
           onClose={() => { setDraft(null); clearError(); refocusActions() }}
           onSubmit={async (fields) => {
+            flushDraft(taskId)
             const updates = Object.fromEntries(
               Object.entries(fields).filter(
                 ([key, value]) =>
@@ -2238,7 +2477,7 @@ function TaskDetail({
                 <div>
                   <div id={`todo-text-${id}`}>
                     <MarkdownBody labelFor={`todo-check-${id}`} assigneeHandle={actors[todo.assignee]?.handle || todo.assignee}
-                      extraPlugins={[remarkMentionChips(deliveredFor(id))]}>{content}</MarkdownBody>
+                      deliveredMentions={deliveredByCommentId.get(id) ?? null}>{content}</MarkdownBody>
                   </div>
                   {todo.completions.map(done => <p className="task-todo-done muted" key={done.operationId}>
                     <strong>Done</strong> by <bdi>{actorName(actors, done.actorId)}</bdi>
@@ -2291,13 +2530,13 @@ function TaskDetail({
                   <strong><bdi>{labelActor(actors[comment.actorId])}</bdi></strong>
                   {isNew && <span className="comment-tag">New</span>}
                 </div>
-                <time dateTime={comment.timestamp} dir="auto">{new Date(comment.timestamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>
+                <time dateTime={comment.timestamp} dir="auto">{formatDateTimeMediumShort(new Date(comment.timestamp))}</time>
               </div>
               {/* The comment as it is now names its recorded author, with no signer line; a change by anyone else to it says so. */}
               <AuthorshipNote attribution={lookups.attribution} author="its author" link="See Activity for who made each change."
                 changed={changedBySomeoneElse(lookups.attribution, comment.id)} />
               {!todo && !hasConflict && (
-                <MarkdownBody extraPlugins={[remarkMentionChips(deliveredFor(comment.id))]}>{comment.content}</MarkdownBody>
+                <MarkdownBody deliveredMentions={deliveredByCommentId.get(comment.id) ?? null}>{comment.content}</MarkdownBody>
               )}
               {todo && <div className="comment-todo">
                 {showTodos ? (
@@ -2308,7 +2547,7 @@ function TaskDetail({
                   }}>To-do for <bdi>{actorName(actors, todo.assignee)}</bdi></button>
                 ) : <span>To-do for <bdi>{actorName(actors, todo.assignee)}</bdi></span>}
                 {todo.completions.map(completion => <div key={completion.operationId}><span>Done by <bdi>{actorName(actors, completion.actorId)}</bdi></span> · <time dateTime={completion.timestamp} dir="auto">
-                  {new Date(completion.timestamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+                  {formatDateTimeMediumShort(new Date(completion.timestamp))}
                 </time></div>)}
               </div>}
               {hasConflict && comment.actorId !== actor && (
@@ -2379,7 +2618,7 @@ function TaskDetail({
               event={event}
               lookups={lookups}
               within={taskId}
-              formatTime={when => when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+              formatTime={formatDateTimeMediumShort}
             />
           ))}
           {taskActivity.cursor && <button type="button" disabled={taskActivity.loadingOlder} onClick={() => taskActivity.older()}>Show older history</button>}
@@ -2391,39 +2630,16 @@ function TaskDetail({
     <>
       {panelHeading}
       {details}
-      <form className="comment-composer"
-        onSubmit={async (event) => {
-          event.preventDefault()
-          const receipt = await submit('comment.add', { taskId, text: message })
-          if (!receipt) refocusComment()
-        }}
-      >
-        {commentRestored && <RestoredDraft>
-          <button type="button" className="quiet-button" onClick={() => { onMessageChange(''); commentField.current?.focus() }}>
-            Discard draft
-          </button>
-        </RestoredDraft>}
-        <label>
-          Comment
-          <textarea
-            ref={commentField}
-            aria-label="Comment"
-            rows={2}
-            required
-            value={message}
-            onChange={(event) => onMessageChange(event.target.value)}
-            onFocus={() => setCommentFocused(true)}
-            onBlur={() => setCommentFocused(false)}
-            aria-describedby={hint ? 'comment-mention-hint' : undefined}
-            placeholder="Share progress or mention an Actor with @handle"
-          />
-        </label>
-        {hint && <p id="comment-mention-hint" className="muted mention-hint">{hint}</p>}
-        {noticeFor('comment.add')}
-        <button className={draft || handoffOpen ? undefined : 'primary'} ref={commentButton} disabled={!canWrite || !message.trim()}>
-          Add comment
-        </button>
-      </form>
+      <CommentComposer
+        taskId={taskId}
+        actors={actors}
+        canWrite={canWrite}
+        secondary={Boolean(draft || handoffOpen)}
+        commentDraftStore={commentDraftStore}
+        confirmedOperation={confirmedOperation}
+        submit={submit}
+        notice={noticeFor('comment.add')}
+      />
     </>
   )
 }
