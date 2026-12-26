@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
+import { createServer as createTcpServer } from 'node:net'
 import { once } from 'node:events'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -13,6 +14,7 @@ import { fetchMachineResponse } from '../lib/machine-response.js'
 import { admitMembers, advertiseRoutes, hubRuntime, replicaRuntime } from '../support/machines.js'
 import { NetworkGate } from '../support/acceptance/network-gate.js'
 import { startClient } from '../lib/client-service.js'
+import { runClientCommand } from '../lib/client-cli.js'
 import { HUB_SILENCE_MS } from '../lib/ticket-network-adapter.js'
 import { CLIENT_API } from '../lib/client-identity.js'
 import { joinApproved } from '../support/enrollment.js'
@@ -391,4 +393,157 @@ it('a client whose hub sleeps says so: its status, and the command that lists wa
   const woken = performance.now()
   while (!await connected()) assert.ok(performance.now() - woken < 20000, 'the client never reconnected')
   assert.equal((await command('mentions', 'pending')).code, 0)
+})
+
+it('a blackholed TCP hub does not stall board open, People or local review for 20 s, and recovers when reachable', { timeout: 120000 }, async t => {
+  const blackholeSockets = new Set()
+  const blackhole = createTcpServer(socket => {
+    blackholeSockets.add(socket)
+    socket.once('close', () => blackholeSockets.delete(socket))
+  })
+  blackhole.listen(0, '127.0.0.1')
+  await once(blackhole, 'listening')
+  t.after(async () => {
+    for (const socket of blackholeSockets) socket.destroy()
+    await new Promise(resolve => blackhole.close(resolve))
+  })
+
+  const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
+  t.after(() => gate.close())
+  const alice = await person(t, 'Alice', { publicUrl: gate.httpUrl })
+  gate.retarget({ httpUrl: alice.client.url })
+  const bob = await person(t, 'Bob')
+  const { project } = await alice.call('/projects', { name: 'Blackhole board', operationId: 'create' })
+  const { invitation } = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+  await joinApproved({ join: body => bob.call('/join', body), approver: alice.call, invitation, operationId: 'join' })
+  const untilConnected = async (clientCall, expected, timeoutMs = 15000) => {
+    const deadline = Date.now() + timeoutMs
+    while ((await clientCall(`/projects/${project.id}/api/automerge/status`)).hubConnected !== expected) {
+      assert.ok(Date.now() < deadline, `hubConnected never became ${expected}`)
+      await delay(50)
+    }
+  }
+  await untilConnected(bob.call, true)
+
+  // Healthy baseline: live presence and reachable hub.
+  const healthy = await bob.call(`/projects/${project.id}`)
+  assert.equal(healthy.presence.available, true)
+  assert.equal((await bob.call(`/projects/${project.id}/people`)).hubReachable, true)
+
+  // Sudden first-drop while WS still thinks hubConnected === true and no HTTP session is cached.
+  bob.client.hubSessions.get(bob.client.project(project.id).key)?.reset()
+  gate.retarget({ httpUrl: `http://127.0.0.1:${blackhole.address().port}`, wsUrl: `ws://127.0.0.1:${blackhole.address().port}` })
+  assert.equal((await bob.call(`/projects/${project.id}/api/automerge/status`)).hubConnected, true)
+
+  const suddenShow = await timed(() => bob.call(`/projects/${project.id}`))
+  assert.ifError(suddenShow.error)
+  assert.equal(suddenShow.value.presence.available, false)
+  assert.deepEqual(suddenShow.value.actors, healthy.actors)
+  assert.ok(suddenShow.ms < 6000, `Sudden first-drop GET /projects/:id waited ${Math.round(suddenShow.ms)} ms`)
+
+  const suddenPeople = await timed(() => bob.call(`/projects/${project.id}/people`))
+  assert.ifError(suddenPeople.error)
+  assert.equal(suddenPeople.value.hubReachable, false)
+  assert.ok(suddenPeople.ms < 1000, `Follow-up GET /projects/:id/people waited ${Math.round(suddenPeople.ms)} ms`)
+
+  const suddenReview = await timed(() => runClientCommand('review', { data: bob.client.registry.directory, project: project.id }))
+  assert.ifError(suddenReview.error)
+  assert.match(suddenReview.value.listing, /^Blackhole board: /)
+  assert.ok(suddenReview.ms < 1000, `Local client review waited ${Math.round(suddenReview.ms)} ms during blackhole`)
+
+  // Restart Bob against the blackhole: replica starts lazily and knows hubConnected === false.
+  const bobDir = bob.client.registry.directory
+  await bob.client.stop()
+  const reopened = await startClient({ directory: bobDir, port: 0, deviceName: 'Bob laptop' })
+  t.after(() => reopened.stop())
+  assert.equal(reopened.runtimes.size, 0, 'replica client does not eagerly fork idle replicas at startup')
+  const reopenedCall = async path => {
+    const response = await fetch(`${reopened.url}${CLIENT_API}${path}`, {
+      headers: { Authorization: `Bearer ${reopened.registry.read().operatorToken}` },
+    })
+    const result = await response.json()
+    assert.equal(response.status, 200, `${path}: ${JSON.stringify(result)}`)
+    return result
+  }
+  const initialSession = await reopenedCall('/session')
+  assert.equal(initialSession.projects[0].id, project.id)
+  assert.equal(reopened.runtimes.size, 0, 'GET /session does not eagerly fork idle replicas')
+
+  // Opening the board wakes the replica runtime on demand, then local-first views answer immediately while !hubConnected.
+  assert.equal((await reopenedCall(`/projects/${project.id}/api/automerge/status`)).hubConnected, false)
+  const offlineShow = await timed(() => reopenedCall(`/projects/${project.id}`))
+  assert.ifError(offlineShow.error)
+  assert.equal(offlineShow.value.presence.available, false)
+  assert.ok(offlineShow.ms < 500, `Offline GET /projects/:id waited ${Math.round(offlineShow.ms)} ms`)
+
+  const offlinePeople = await timed(() => reopenedCall(`/projects/${project.id}/people`))
+  assert.ifError(offlinePeople.error)
+  assert.equal(offlinePeople.value.hubReachable, false)
+  assert.ok(offlinePeople.ms < 500, `Offline GET /projects/:id/people waited ${Math.round(offlinePeople.ms)} ms`)
+
+  const offlineReview = await timed(() => runClientCommand('review', { data: bobDir, project: project.id }))
+  assert.ifError(offlineReview.error)
+  assert.match(offlineReview.value.listing, /^Blackhole board: /)
+  assert.ok(offlineReview.ms < 500, `Offline client review waited ${Math.round(offlineReview.ms)} ms`)
+
+  // Recovery: once the hub is reachable again, live presence and People reachability return.
+  gate.retarget({ httpUrl: alice.client.url, wsUrl: alice.client.url.replace(/^http/, 'ws') })
+  await untilConnected(reopenedCall, true, 20000)
+  assert.equal((await reopenedCall(`/projects/${project.id}`)).presence.available, true)
+  assert.equal((await reopenedCall(`/projects/${project.id}/people`)).hubReachable, true)
+})
+
+it('a busy or cold-starting neighbor project does not block session, bootstrap or opening a healthy project', { timeout: 60000 }, async t => {
+  const alice = await person(t, 'Alice')
+  const { project: healthy } = await alice.call('/projects', { name: 'Healthy A', operationId: 'create-a' })
+  const { project: neighbor } = await alice.call('/projects', { name: 'Busy B', operationId: 'create-b' })
+  // Warm cache once.
+  const baseline = await alice.call('/session')
+  assert.equal(baseline.projects.length, 2)
+
+  // Simulate Busy B being stuck in an in-flight IPC call (e.g. a heavy /doc serialization).
+  const neighborEntry = alice.client.project(neighbor.id)
+  const neighborRuntime = await alice.client.runtime(neighborEntry)
+  const originalRequest = neighborRuntime.request.bind(neighborRuntime)
+  const releaseBusy = Promise.withResolvers()
+  neighborRuntime.pending.set('simulated-heavy-doc', { resolve() {}, reject() {}, timer: null })
+  neighborRuntime.request = (...args) => releaseBusy.promise.then(() => originalRequest(...args))
+  t.after(() => {
+    neighborRuntime.pending.delete('simulated-heavy-doc')
+    releaseBusy.resolve()
+  })
+
+  const sessionWhileBusy = await timed(() => alice.call('/session'))
+  assert.ifError(sessionWhileBusy.error)
+  assert.equal(sessionWhileBusy.value.projects.length, 2)
+  assert.equal(sessionWhileBusy.value.projects.find(p => p.id === healthy.id).status.savedLocally, true)
+  assert.ok(sessionWhileBusy.ms < 250, `GET /session waited ${Math.round(sessionWhileBusy.ms)} ms behind busy neighbor`)
+
+  const { url: openUrl } = await alice.call('/open', {})
+  const grant = new URLSearchParams(new URL(openUrl).hash.slice(1)).get('grant')
+  const bootstrapWhileBusy = await timed(async () => {
+    const response = await fetch(`${alice.client.url}${CLIENT_API}/bootstrap`, {
+      method: 'POST',
+      headers: { Origin: alice.client.url, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ grant }),
+    })
+    assert.equal(response.status, 200)
+    return response.json()
+  })
+  assert.ifError(bootstrapWhileBusy.error)
+  assert.equal(bootstrapWhileBusy.value.projects.length, 2)
+  assert.ok(bootstrapWhileBusy.ms < 250, `POST /bootstrap waited ${Math.round(bootstrapWhileBusy.ms)} ms behind busy neighbor`)
+
+  const openHealthyWhileBusy = await timed(() => alice.call(`/projects/${healthy.id}`))
+  assert.ifError(openHealthyWhileBusy.error)
+  assert.equal(openHealthyWhileBusy.value.project.id, healthy.id)
+  assert.ok(openHealthyWhileBusy.ms < 250, `Opening Healthy A waited ${Math.round(openHealthyWhileBusy.ms)} ms behind busy neighbor`)
+
+  // Also test uncached busy neighbor (cold cache): still bounded well below the neighbor stall.
+  alice.client.projectCache.delete(neighborEntry.key)
+  alice.client.statusRefresh.delete(neighborEntry.key)
+  const coldCacheSession = await timed(() => alice.call('/session'))
+  assert.ifError(coldCacheSession.error)
+  assert.equal(coldCacheSession.value.projects.find(p => p.id === neighbor.id).status.starting, true)
+  assert.ok(coldCacheSession.ms < 250, `Uncached busy neighbor stalled GET /session for ${Math.round(coldCacheSession.ms)} ms`)
 })

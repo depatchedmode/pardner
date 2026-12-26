@@ -642,3 +642,38 @@ test('a sealed frame whose dispatch throws closes the receiver, including the qu
     } finally { await pair.close() }
   }
 })
+
+test('SessionClient forwards stallMs to the handshake, shares an in-flight open, and bounds view re-dials with cooldownMs', { timeout: 10000 }, async () => {
+  const project = testProject()
+  const { client, route } = sessions(project)
+  const originalSend = client.send
+  const seen = []
+  const gate = Promise.withResolvers()
+  client.send = async (url, request) => {
+    seen.push({ suffix: url.slice(route.length), stallMs: request.stallMs })
+    if (url.endsWith('/session')) await gate.promise
+    return originalSend(url, request)
+  }
+  const first = client.request('/people', { stallMs: 400 })
+  const second = client.request('/presence', { stallMs: 400 })
+  gate.resolve()
+  const [a, b] = await Promise.all([first, second])
+  assert.equal(a.caller, project.keys[0].machineId)
+  assert.equal(b.caller, project.keys[0].machineId)
+  assert.deepEqual(seen.filter(entry => entry.suffix === '/session'), [{ suffix: '/session', stallMs: 400 }])
+  assert.deepEqual(seen.filter(entry => entry.suffix === '/session/confirm'), [{ suffix: '/session/confirm', stallMs: 400 }])
+
+  // A transport timeout during open records a brief cooldown for read-only views, while writes (cooldownMs: 0) still dial.
+  client.reset()
+  let dials = 0
+  client.send = async () => {
+    dials++
+    throw new HandshakeError('HUB_UNAVAILABLE', 'Project authority unavailable; retry this attempt', { cause: 'Nothing arrived for 400 ms' })
+  }
+  await assert.rejects(client.request('/people', { stallMs: 400, cooldownMs: 5000 }), { code: 'HUB_UNAVAILABLE' })
+  assert.equal(dials, 1)
+  await assert.rejects(client.request('/presence', { stallMs: 400, cooldownMs: 5000 }), { code: 'HUB_UNAVAILABLE' })
+  assert.equal(dials, 1, 'read-only view skipped re-dialing within cooldownMs')
+  await assert.rejects(client.request('/records', { method: 'POST', body: { records: [] } }), { code: 'HUB_UNAVAILABLE' })
+  assert.equal(dials, 2, 'mutations bypass the view cooldown and dial immediately')
+})
