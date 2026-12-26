@@ -13,6 +13,7 @@ import { encodeBoardVersion } from '../lib/board-version.js'
 import { WORK_PAGE_SIZE, isOpenWork, readWork } from '../lib/work-read.js'
 import { testGenesis } from '../support/genesis.js'
 import { board, run } from '../support/activity-fixture.js'
+import { prepareOperation } from '../lib/workspace-commands.js'
 import { plain, taskState } from '../lib/workspace-schema.js'
 import { boardTasks, boardTodos } from '../support/work-oracle.js'
 import { openRequests, verdictReason, verdictsDue } from '../shared/requests.js'
@@ -700,6 +701,262 @@ describe('waiting for tasks someone else assigns', () => {
         const resumed = await watch({ actorId: 'reviewer' }, seen, 20)
         assert.equal(resumed.reason, 'timeout')
         assert.notEqual(resumed.boardVersion, seen)
+      } finally { close() }
+    })
+  })
+})
+
+describe('WorkspaceWaits burst, stale catch-up, concurrent fan-out, and conflict/unreadable edge cases', () => {
+  const applyUnflushed = (workspace, type, payload, actorId = 'alice') => {
+    const prepared = prepareOperation(workspace.handle.doc(), { operationId: randomUUID(), type, actorId, payload }, {
+      replicaId: workspace.replicaId,
+      timestamp: new Date().toISOString(),
+    })
+    workspace.handle.change(prepared.change)
+    return prepared.event.result
+  }
+
+  it('reads exact persisted state at after !== getHeads(doc) during write bursts for open-work, assignments, mentions and comments', { timeout: 30000 }, async () => {
+    await withWorkspaces(async workspace => {
+      const { result: { veinId, goalId } } = await command(workspace, 'vein.create', { title: 'Burst vein', goal: { title: 'Burst goal' } })
+      const { result: { taskId: openTask } } = await command(workspace, 'task.create', { title: 'Released then reclaimed', assignee: 'alice', veinIds: [veinId] })
+      const { result: { taskId: assignTask } } = await command(workspace, 'task.create', { title: 'Assigned then moved', assignee: 'alice', veinIds: [veinId] })
+      const { result: { taskId: commentTask } } = await command(workspace, 'task.create', { title: 'Comment target' })
+      const workspaceId = workspace.readable().view.workspaceId
+      const { watch, close } = watchWork(workspace)
+      try {
+        // Register 5 concurrent goal+actor waiters + 1 vein waiter + 1 comment waiter.
+        const goalWaiters = Array.from({ length: 5 }, () => watch({ goalId, actorId: 'builder' }))
+        const veinWaiter = watch({ veinId })
+        const commentWaiter = watch({ taskId: commentTask })
+
+        // Write #1: release openTask, assign assignTask to builder, and add a comment mentioning builder.
+        applyUnflushed(workspace, 'task.update', updates(workspace, openTask, { assignee: null }))
+        applyUnflushed(workspace, 'task.update', updates(workspace, assignTask, { assignee: 'builder' }))
+        const commentRes = applyUnflushed(workspace, 'comment.add', { taskId: commentTask, text: '@builder burst note' })
+        await workspace.repo.flush([workspace.handle.documentId])
+        const persistedH1 = [...workspace.repo.persistedHeads.get(workspace.handle.documentId)]
+        const persistedVersionH1 = encodeBoardVersion({ workspaceId, heads: persistedH1 })
+
+        // Write #2 (unflushed in-memory before setImmediate runs): reclaim openTask and reassign assignTask away from builder.
+        applyUnflushed(workspace, 'task.update', updates(workspace, openTask, { assignee: 'alice' }))
+        applyUnflushed(workspace, 'task.update', updates(workspace, assignTask, { assignee: 'reviewer' }))
+        assert.notDeepEqual(getHeads(workspace.handle.doc()), persistedH1, 'in-memory HEAD advanced ahead of persistedHeads')
+
+        const goalResults = await Promise.all(goalWaiters)
+        for (const result of goalResults) {
+          assert.equal(result.reason, 'matched')
+          assert.equal(result.boardVersion, persistedVersionH1)
+          assert.deepEqual(result.events.map(e => e.type).sort(), ['assigned', 'mention', 'open-work'])
+          assert.deepEqual(result.events.find(e => e.type === 'open-work').task, { id: openTask, title: 'Released then reclaimed', veinIds: [veinId], state: 'open' })
+          assert.deepEqual(result.events.find(e => e.type === 'assigned'), {
+            type: 'assigned',
+            actorId: 'alice',
+            task: { id: assignTask, title: 'Assigned then moved', veinIds: [veinId], state: 'open' },
+          })
+          assert.equal(result.events.find(e => e.type === 'mention').mention.commentId, commentRes.commentId)
+        }
+        // Returned event payloads must not alias mutable veinIds arrays across waiters.
+        goalResults[0].events.find(e => e.type === 'open-work').task.veinIds.push('mutated')
+        assert.deepEqual(goalResults[1].events.find(e => e.type === 'open-work').task.veinIds, [veinId])
+
+        const veinRes = await veinWaiter
+        assert.equal(veinRes.boardVersion, persistedVersionH1)
+        assert.deepEqual(veinRes.events, [{ type: 'open-work', task: { id: openTask, title: 'Released then reclaimed', veinIds: [veinId], state: 'open' } }])
+
+        const commentWaitRes = await commentWaiter
+        assert.equal(commentWaitRes.boardVersion, persistedVersionH1)
+        assert.equal(commentWaitRes.events.length, 1)
+        assert.equal(commentWaitRes.events[0].comment.id, commentRes.commentId)
+
+        await workspace.repo.flush([workspace.handle.documentId])
+      } finally { close() }
+    })
+  })
+
+  it('excludes assignee conflicts at persisted heads even when resolved in-memory during a burst', { timeout: 30000 }, async () => {
+    const dirLeft = await mkdtemp(join(tmpdir(), 'pardner-burst-conflict-left-'))
+    const dirRight = await mkdtemp(join(tmpdir(), 'pardner-burst-conflict-right-'))
+    const rawLeftStorage = new NodeFSStorageAdapter(dirLeft)
+    let holdSaves = false
+    let releaseSaves = () => {}
+    let saveGate = Promise.resolve()
+    const gatedStorage = {
+      load: key => rawLeftStorage.load(key),
+      loadRange: prefix => rawLeftStorage.loadRange(prefix),
+      remove: key => rawLeftStorage.remove(key),
+      removeRange: prefix => rawLeftStorage.removeRange(prefix),
+      save: async (key, data) => {
+        if (holdSaves) await saveGate
+        return rawLeftStorage.save(key, data)
+      },
+    }
+    const leftRepo = new DurableRepo({ storage: gatedStorage })
+    const rightRepo = new DurableRepo({ storage: new NodeFSStorageAdapter(dirRight) })
+    let close = () => {}
+    try {
+      const leftHandle = leftRepo.create(createWorkspaceData({ actors, genesis: testGenesis() }))
+      const left = new Workspace({ repo: leftRepo, handle: leftHandle, replicaId: 'replica-1' })
+      const { result: { veinId, goalId } } = await command(left, 'vein.create', { title: 'Conflict vein', goal: { title: 'Conflict goal' } })
+      const { result: { taskId } } = await command(left, 'task.create', { title: 'Conflicted task', assignee: 'alice', veinIds: [veinId] })
+      const rightHandle = rightRepo.import(save(left.handle.doc()))
+      const right = new Workspace({ repo: rightRepo, handle: rightHandle, replicaId: 'replica-2' })
+      const watcher = watchWork(left)
+      close = watcher.close
+      const { watch } = watcher
+
+      // Create [null, null] conflict so Automerge winner is null, yet task is conflicted (ineligible at H1).
+      await command(left, 'task.update', updates(left, taskId, { assignee: null }))
+      await command(right, 'task.update', updates(right, taskId, { assignee: null }))
+      const beforeMerge = work(left, { kind: 'open', goal: goalId }).boardVersion
+      const waiting = watch({ goalId })
+
+      // Merge creates conflict at H1 and flushes.
+      left.handle.merge(right.handle)
+      await left.repo.flush([left.handle.documentId])
+      const persistedH1 = [...left.repo.persistedHeads.get(left.handle.documentId)]
+
+      // Hold subsequent disk saves so H2 stays strictly in-memory while H1 is scanned.
+      holdSaves = true
+      saveGate = new Promise(resolve => { releaseSaves = resolve })
+      const expectedRevisions = left.taskContext(taskId).revisions.assignee
+      assert.equal(expectedRevisions.length, 2)
+      applyUnflushed(left, 'task.resolve', { taskId, field: 'assignee', value: null, expectedRevisions })
+      assert.notDeepEqual(getHeads(left.handle.doc()), persistedH1)
+
+      // Let the H1 onPersist tick run while H2 is unsaved: waiter must NOT wake on H1.
+      let settledEarly = false
+      waiting.then(() => { settledEarly = true })
+      await new Promise(resolve => setImmediate(resolve))
+      await new Promise(resolve => setImmediate(resolve))
+      await new Promise(resolve => setTimeout(resolve, 20))
+      assert.equal(settledEarly, false, 'must not wake from unsaved in-memory conflict resolution')
+      assert.deepEqual(left.repo.persistedHeads.get(left.handle.documentId), persistedH1)
+
+      // Stale catch-up from beforeMerge during burst (after=H1 != H2=HEAD) also sees H1 as conflicted (timeout).
+      const staleAtH1 = await watch({ goalId }, beforeMerge, 20)
+      assert.equal(staleAtH1.reason, 'timeout')
+
+      // Release disk saves so H2 persists: waiter wakes cleanly now.
+      holdSaves = false
+      releaseSaves()
+      await left.repo.flush([left.handle.documentId])
+      const result = await waiting
+      assert.equal(result.reason, 'matched')
+      assert.deepEqual(result.events.map(e => e.task.id), [taskId])
+    } finally {
+      holdSaves = false
+      releaseSaves()
+      close()
+      await leftRepo.shutdown()
+      await rightRepo.shutdown()
+      await rm(dirLeft, { recursive: true, force: true })
+      await rm(dirRight, { recursive: true, force: true })
+    }
+  })
+
+  it('fans out cleanly across 20 concurrent mixed-scope waiters on task, vein, and goal edits and stale catch-ups', { timeout: 30000 }, async () => {
+    await withWorkspaces(async workspace => {
+      const { result: { veinId: veinA, goalId: goalA } } = await command(workspace, 'vein.create', { title: 'Vein A', goal: { title: 'Goal A' } })
+      const { result: { veinId: veinB, goalId: goalB } } = await command(workspace, 'vein.create', { title: 'Vein B', goal: { title: 'Goal B' } })
+      const { result: { taskId: taskA } } = await command(workspace, 'task.create', { title: 'Task A', assignee: 'alice', veinIds: [veinA] })
+      const { result: { taskId: taskB } } = await command(workspace, 'task.create', { title: 'Task B', veinIds: [veinA] })
+      await command(workspace, 'task.create', { title: 'Task in B', veinIds: [veinB] })
+      const { watch, close } = watchWork(workspace)
+      try {
+        // 1. 20 concurrent goal+actor waiters on 1 task.update (releasing taskA)
+        const beforeRelease = work(workspace, { kind: 'open', goal: goalA }).boardVersion
+        const goalWaiters = Array.from({ length: 15 }, () => watch({ goalId: goalA, actorId: 'builder' }))
+        const veinWaiters = Array.from({ length: 5 }, () => watch({ veinId: veinA, actorId: 'reviewer' }))
+        const unrelatedWaiter = watch({ goalId: goalB }, undefined, 40)
+        await command(workspace, 'task.update', updates(workspace, taskA, { assignee: null }))
+        for (const res of await Promise.all([...goalWaiters, ...veinWaiters])) {
+          assert.equal(res.reason, 'matched')
+          assert.deepEqual(res.events.map(e => e.task.id), [taskA])
+        }
+        assert.equal((await unrelatedWaiter).reason, 'timeout')
+
+        // Stale catch-up after task-only edit
+        const staleTask = await watch({ goalId: goalA, actorId: 'builder' }, beforeRelease)
+        assert.deepEqual(staleTask.events.map(e => e.task.id), [taskA])
+
+        // 2. End veinA, then reopen veinA with 20 concurrent waiters + stale catch-up across vein edit
+        await command(workspace, 'vein.update', { veinId: veinA, updates: { outcome: 'completed' }, expectedRevisions: { outcome: workspace.veinContext(veinA).revisions.outcome } })
+        const beforeVeinReopen = work(workspace, { kind: 'open', goal: goalA }).boardVersion
+        const veinReopenWaiters = Array.from({ length: 20 }, () => watch({ goalId: goalA, actorId: 'builder' }))
+        await command(workspace, 'vein.update', { veinId: veinA, updates: { outcome: null }, expectedRevisions: { outcome: workspace.veinContext(veinA).revisions.outcome } })
+        for (const res of await Promise.all(veinReopenWaiters)) {
+          assert.equal(res.reason, 'matched')
+          assert.deepEqual(new Set(res.events.map(e => e.task.id)), new Set([taskA, taskB]))
+        }
+        const staleVein = await watch({ goalId: goalA }, beforeVeinReopen)
+        assert.deepEqual(new Set(staleVein.events.map(e => e.task.id)), new Set([taskA, taskB]))
+
+        // 3. End goalA, then reopen goalA with concurrent waiters + stale catch-up across goal edit
+        await command(workspace, 'goal.update', { goalId: goalA, updates: { outcome: 'completed' }, expectedRevisions: { outcome: workspace.goalContext(goalA).revisions.outcome } })
+        const beforeGoalReopen = work(workspace, { kind: 'open', goal: goalA }).boardVersion
+        const goalReopenWaiters = Array.from({ length: 10 }, () => watch({ goalId: goalA }))
+        await command(workspace, 'goal.update', { goalId: goalA, updates: { outcome: null }, expectedRevisions: { outcome: workspace.goalContext(goalA).revisions.outcome } })
+        for (const res of await Promise.all(goalReopenWaiters)) {
+          assert.equal(res.reason, 'matched')
+          assert.deepEqual(new Set(res.events.map(e => e.task.id)), new Set([taskA, taskB]))
+        }
+        const staleGoal = await watch({ goalId: goalA }, beforeGoalReopen)
+        assert.deepEqual(new Set(staleGoal.events.map(e => e.task.id)), new Set([taskA, taskB]))
+      } finally { close() }
+    })
+  })
+
+  it('handles unreadable records, missing titles, and in-place nested mutations at past heads without crashing', { timeout: 30000 }, async () => {
+    await withWorkspaces(async workspace => {
+      const { result: { veinId, goalId } } = await command(workspace, 'vein.create', { title: 'Vein', goal: { title: 'Goal' } })
+      const { result: { taskId: corruptThread } } = await command(workspace, 'task.create', { title: 'Soon null', veinIds: [veinId] })
+      const { result: { taskId: corruptAssignee } } = await command(workspace, 'task.create', { title: 'Soon bad assignee', veinIds: [veinId] })
+      const { result: { taskId: corruptTitle } } = await command(workspace, 'task.create', { title: 'Soon bad title', assignee: 'alice', veinIds: [veinId] })
+      const { result: { taskId: goodTask } } = await command(workspace, 'task.create', { title: 'Good task', assignee: 'alice', veinIds: [veinId] })
+      const { watch, close } = watchWork(workspace)
+      try {
+        // Corrupt thread, assignee, title, and a veinLink at H0, then release corruptTitle + goodTask at H1,
+        // and perform an unflushed in-memory write at H2 so HeadBoard reads H1 (past heads).
+        workspace.handle.change(doc => {
+          doc.threads[corruptThread] = null
+          doc.threadFields[`${corruptAssignee}:assignee`] = 'not-a-map'
+          doc.threadFields[`${corruptTitle}:title`] = 42
+          doc.veinLinks[`${goodTask}:corrupt-vein`] = 'not-a-map'
+        })
+        await workspace.repo.flush([workspace.handle.documentId])
+        const before = work(workspace, { kind: 'open', goal: goalId }).boardVersion
+
+        const waiter = watch({ goalId, actorId: 'builder' })
+        applyUnflushed(workspace, 'task.update', updates(workspace, corruptTitle, { assignee: null }))
+        applyUnflushed(workspace, 'task.update', updates(workspace, goodTask, { assignee: null }))
+        await workspace.repo.flush([workspace.handle.documentId])
+        // Advance HEAD in memory so waiter reads H1 through HeadBoard.
+        applyUnflushed(workspace, 'task.update', updates(workspace, goodTask, { assignee: 'alice' }))
+
+        const res = await waiter
+        assert.equal(res.reason, 'matched')
+        assert.deepEqual(new Set(res.events.map(e => e.task.id)), new Set([corruptTitle, goodTask]))
+        assert.equal(res.events.find(e => e.task.id === corruptTitle).task.title, '')
+        assert.equal(res.events.find(e => e.task.id === goodTask).task.title, 'Good task')
+
+        // Stale catch-up from before across the corrupt records also succeeds cleanly.
+        await workspace.repo.flush([workspace.handle.documentId])
+        const stale = await watch({ goalId }, before)
+        assert.equal(stale.reason, 'matched')
+        assert.deepEqual(stale.events.map(e => e.task.id), [corruptTitle])
+
+        // Foreign in-place mutation of an existing nested field register falls back to Automerge diff cleanly.
+        const beforeForeign = work(workspace, { kind: 'open', goal: goalId }).boardVersion
+        const foreignWaiter = watch({ goalId })
+        workspace.handle.change(doc => {
+          doc.threadFields[`${goodTask}:assignee`].value = null
+        })
+        await workspace.repo.flush([workspace.handle.documentId])
+        const foreignRes = await foreignWaiter
+        assert.equal(foreignRes.reason, 'matched')
+        assert.deepEqual(foreignRes.events.map(e => e.task.id), [goodTask])
+        assert.deepEqual((await watch({ goalId }, beforeForeign)).events.map(e => e.task.id), [goodTask])
       } finally { close() }
     })
   })
