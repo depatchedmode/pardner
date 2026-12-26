@@ -500,3 +500,84 @@ it('allows only the author to delete a comment over the API and replays their de
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+it('memoizes prepareDelivery on unchanged persistedHeads while preserving the flush barrier and reconciling edits and deletes', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-delivery-memo-'))
+  const server = service(directory)
+  try {
+    await server.start()
+    const operate = (actorId, type, payload, operationId = randomUUID()) =>
+      api(server, '/automerge/operations', { actorId, type, payload, operationId })
+    const { result: { taskId } } = await operate('alice', 'task.create', { title: 'Delivery memoization' })
+    const firstComment = await operate('alice', 'comment.add', { taskId, text: '@builder first task' })
+
+    let reconcileCalls = 0
+    let flushCalls = 0
+    const reconcile = server.store.deliveryLedger.reconcile.bind(server.store.deliveryLedger)
+    server.store.deliveryLedger.reconcile = (...args) => { reconcileCalls++; return reconcile(...args) }
+    const flush = server.store.repo.flush.bind(server.store.repo)
+    server.store.repo.flush = (...args) => { flushCalls++; return flush(...args) }
+
+    // First call reconciles once; repeated calls at unchanged heads skip reconcile while still awaiting flush.
+    assert.equal((await server.store.pendingDeliveries('builder')).mentions.length, 1)
+    assert.equal(reconcileCalls, 1)
+    assert.equal(flushCalls, 1)
+
+    assert.equal((await server.store.pendingDeliveries('builder')).mentions.length, 1)
+    const claimed = await server.store.claimDelivery({ actorId: 'builder', requestId: 'memo-claim-1' })
+    assert.equal(claimed.claimed, true)
+    const released = await server.store.releaseDelivery({ actorId: 'builder', mentionId: claimed.mention.id, claimToken: claimed.claimToken })
+    assert.equal(released.released, true)
+    const reclaimed = await server.store.claimDelivery({ actorId: 'builder', requestId: 'memo-claim-2' })
+    const acked = await server.store.acknowledgeDelivery({ actorId: 'builder', mentionId: reclaimed.mention.id, claimToken: reclaimed.claimToken })
+    assert.equal(acked.acknowledged, true)
+    assert.equal(reconcileCalls, 1, 'unchanged persistedHeads must skip re-reconciliation')
+    assert.equal(flushCalls, 6, 'every prepareDelivery call must still cross the persistence flush barrier')
+
+    // Adding a new mention advances persistedHeads and triggers immediate reconciliation.
+    const secondComment = await operate('alice', 'comment.add', { taskId, text: '@builder second task' })
+    const afterAdd = await server.store.pendingDeliveries('builder')
+    assert.equal(afterAdd.mentions.length, 1)
+    assert.equal(afterAdd.mentions[0].commentId, secondComment.result.commentId)
+    assert.equal(reconcileCalls, 2)
+    assert.equal((await server.store.pendingDeliveries('builder')).mentions.length, 1)
+    assert.equal(reconcileCalls, 2)
+
+    // Editing a comment to remove the mention tombstones it on the next prepareDelivery.
+    await operate('alice', 'comment.edit', {
+      commentId: secondComment.result.commentId, text: 'no mention anymore', expectedRevisions: [secondComment.operationId],
+    })
+    assert.equal((await server.store.pendingDeliveries('builder')).mentions.length, 0)
+    assert.equal(reconcileCalls, 3)
+
+    // Deleting a comment with an active mention tombstones it immediately on the next prepareDelivery.
+    const thirdComment = await operate('alice', 'comment.add', { taskId, text: '@builder third task' })
+    assert.equal((await server.store.pendingDeliveries('builder')).mentions.length, 1)
+    assert.equal(reconcileCalls, 4)
+    await operate('alice', 'comment.delete', {
+      commentId: thirdComment.result.commentId, expectedRevisions: [thirdComment.operationId],
+    })
+    assert.equal((await server.store.pendingDeliveries('builder')).mentions.length, 0)
+    assert.equal(reconcileCalls, 5)
+    assert.ok(firstComment.operationId)
+
+    // GET /automerge/actors follows the same auth and workspace-mismatch admission rules as /automerge/doc.
+    const actorsResponse = await fetch(`http://127.0.0.1:${server.httpPort}/automerge/actors`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    assert.equal(actorsResponse.status, 200)
+    const actorsPayload = await actorsResponse.json()
+    assert.equal(actorsPayload.success, true)
+    assert.deepEqual(actorsPayload.actors, server.store.workspace.actors())
+
+    const unauth = await fetch(`http://127.0.0.1:${server.httpPort}/automerge/actors`)
+    assert.equal(unauth.status, 401)
+    const wrongWorkspace = await fetch(`http://127.0.0.1:${server.httpPort}/automerge/actors`, {
+      headers: { Authorization: `Bearer ${token}`, 'X-Pardner-Workspace': 'other-workspace' },
+    })
+    assert.equal(wrongWorkspace.status, 409)
+  } finally {
+    await server.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})

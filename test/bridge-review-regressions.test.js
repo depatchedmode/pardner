@@ -51,7 +51,7 @@ for (const relation of ['child', 'parent', 'sibling', 'descendant']) {
     const ids = { parent, child, sibling, descendant }
     for (const [name, id] of Object.entries(ids)) if (name !== relation) await f.complete(id)
     f.map(relation === 'child' || relation === 'descendant' ? parent : child)
-    assert.equal((await f.source.actors()).tasks[child].branch_of, parent)
+    assert.equal((await f.source.doc()).tasks[child].branch_of, parent)
     await f.tick()
     assert.deepEqual(f.state.archived, [])
     assert.deepEqual(f.state.moved, [])

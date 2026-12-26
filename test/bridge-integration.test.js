@@ -231,7 +231,7 @@ it('a task missing from the local replica does not starve later context and disp
     bridge = new AgentBridge({ config, inbox, source, adapterFactory: () => harness })
     // The hub can deliver a receipt before its task reaches the local replica.
     inbox.receive('builder', { mention: firstMention }, mapping)
-    assert.equal((await source.actors()).tasks[first], undefined)
+    assert.equal((await source.doc()).tasks[first], undefined)
     await assert.rejects(source.context(firstMention), { status: 404, code: 'NOT_FOUND' })
     inbox.receive('builder', { mention: secondMention }, mapping)
     assert.deepEqual(inbox.rows().map(row => row.id), [firstMention.id, secondMention.id])
@@ -244,12 +244,47 @@ it('a task missing from the local replica does not starve later context and disp
     assert.deepEqual(calls, [secondMention.id])
     const adapter = replica.store.adapter
     adapter.connect(adapter.peerId, adapter.peerMetadata)
-    await eventually(async () => (await source.actors()).tasks[first])
+    await eventually(async () => (await source.doc()).tasks[first])
     await bridge.dispatch(mapping); await bridge.dispatch(mapping)
     assert.deepEqual(calls, [secondMention.id, firstMention.id])
     assert.ok(inbox.rows().every(row => row.state === 'accepted'))
   } finally {
     await bridge?.stop(); inbox?.close(); await replica?.stop()
     await rm(root, { recursive: true, force: true })
+  }
+}))
+
+it('BridgeSource.actors uses GET /automerge/actors and falls back to /automerge/doc only on 404', () => withWorkspaceServer(async ({ server, directory }) => {
+  await writeFile(join(directory, 'connection.json'), JSON.stringify({ httpUrl: `http://127.0.0.1:${server.httpPort}`, token: 'test-token' }), { mode: 0o600 })
+  const source = new BridgeSource({
+    workspaceId: server.store.manifest.workspaceId,
+    replicaId: server.store.manifest.replicaId,
+    dataDirectory: directory,
+    inboxDirectory: join(directory, 'unused-inbox'),
+    mappings: [],
+  })
+  try {
+    const requestedPaths = []
+    const originalApi = source.api.bind(source)
+    source.api = (path, ...rest) => { requestedPaths.push(path); return originalApi(path, ...rest) }
+
+    const fast = await source.actors()
+    const full = await source.doc()
+    assert.deepEqual(requestedPaths, ['/automerge/actors', '/automerge/doc'])
+    assert.deepEqual(fast.actors, full.actors)
+    assert.equal(fast.tasks, undefined, 'fast /automerge/actors response must not fetch board tasks')
+
+    // Simulate a legacy server without /automerge/actors returning 404.
+    requestedPaths.length = 0
+    source.api = (path, ...rest) => {
+      requestedPaths.push(path)
+      if (path === '/automerge/actors') return Promise.reject(Object.assign(new Error('Not Found'), { status: 404 }))
+      return originalApi(path, ...rest)
+    }
+    const fallback = await source.actors()
+    assert.deepEqual(requestedPaths, ['/automerge/actors', '/automerge/doc'])
+    assert.deepEqual(fallback.actors, full.actors)
+  } finally {
+    source.close()
   }
 }))

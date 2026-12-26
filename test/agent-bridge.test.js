@@ -443,3 +443,37 @@ it('keeps integrity-conflicted task deliveries queued across restart without sub
   assert.match(state.inbox.rows()[0].reason, /unresolved operation integrity conflict/)
   assert.deepEqual((await state.source.context(mention)).integrityConflicts, conflicts)
 }))
+
+it('BridgeInbox.resolve uses a primary-key lookup without scanning inbox rows and indexes actor queries', () => fixture(async state => {
+  const planOf = name => state.inbox.database.prepare(`EXPLAIN QUERY PLAN ${state.inbox.statements[name].sourceSQL}`).all().map(row => row.detail).join(' | ')
+  assert.match(planOf('selectState'), /SEARCH inbox USING INDEX sqlite_autoindex_inbox_1/)
+  assert.match(planOf('rowsByActor'), /SEARCH inbox USING INDEX inbox_actor_received/)
+  assert.doesNotMatch(planOf('rowsByActor'), /TEMP B-TREE/)
+
+  state.inbox.claim('builder')
+  state.inbox.receive('builder', { mention }, mapping)
+  state.inbox.clearClaim('builder')
+  state.inbox.begin(mention.id, 'prompt')
+  state.inbox.uncertain(mention.id)
+
+  const originalRows = state.inbox.rows.bind(state.inbox)
+  let rowsCalls = 0
+  state.inbox.rows = (...args) => { rowsCalls++; return originalRows(...args) }
+
+  assert.throws(() => state.inbox.resolve('missing-id', 'retry', 'evidence'), { code: 'INVALID_BRIDGE_STATE' })
+  assert.throws(() => state.inbox.resolve(undefined, 'retry', 'evidence'), { code: 'INVALID_BRIDGE_STATE' })
+  state.inbox.resolve(mention.id, 'retry', 'verified no turn accepted')
+  assert.equal(rowsCalls, 0, 'resolve() must not scan via inbox.rows()')
+  assert.equal(originalRows('builder')[0].state, 'queued')
+  assert.equal(originalRows('builder')[0].reason, 'verified no turn accepted')
+
+  state.inbox.begin(mention.id, 'prompt-2')
+  state.inbox.uncertain(mention.id)
+  state.inbox.resolve(mention.id, 'accepted', 'verified existing turn', 'turn-42')
+  assert.equal(rowsCalls, 0)
+  const accepted = originalRows('builder')[0]
+  assert.equal(accepted.state, 'accepted')
+  assert.equal(accepted.turn_id, 'turn-42')
+  assert.equal(accepted.reason, 'verified existing turn')
+  assert.throws(() => state.inbox.resolve(mention.id, 'retry', 'already accepted'), { code: 'INVALID_BRIDGE_STATE' })
+}))
