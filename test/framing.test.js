@@ -16,11 +16,21 @@ it('denies framing on UI documents, assets, redirects, cached responses and erro
     }
     const index = await get('/pardner/')
     check(index, 200)
+    assert.equal(index.headers.get('cache-control'), 'no-cache')
     const html = await index.text()
     const assets = [...html.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)].map(match => match[1])
     assert.ok(assets.length > 0, 'build the UI before running this test')
-    for (const asset of assets) check(await get(new URL(asset, httpUrl(server, '/pardner/')).pathname), 200)
-    check(await get('/pardner/index.html'), 200)
+    for (const asset of assets) {
+      const response = await get(new URL(asset, httpUrl(server, '/pardner/')).pathname)
+      check(response, 200)
+      if (asset.includes('/assets/')) assert.equal(response.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+    }
+    const indexHtml = await get('/pardner/index.html')
+    check(indexHtml, 200)
+    assert.equal(indexHtml.headers.get('cache-control'), 'no-cache')
+    const config = await get('/pardner/config')
+    check(config, 200)
+    assert.equal(config.headers.get('cache-control'), 'no-store')
     check(await get('/pardner/', { method: 'HEAD' }), 200)
     check(await get('/pardner/', { headers: { 'If-None-Match': index.headers.get('etag'), 'Cache-Control': 'max-age=0' } }), 304)
     check(await get('/pardner'), 301)
