@@ -69,12 +69,14 @@ the candidate fingerprint separately includes built UI.
   that case as `dependency-link` (origin `environment`, no scripts) and leaves
   every other unknown path unclassified. Record the linked install's lockfile
   identity in the report; the candidate fingerprint still covers the lockfiles.
-- `scripts`: ordered, unique package script names for focused routine regression.
-  Run each with `npm run NAME`. No acceptance repetition is automatically selected.
+- `scripts`: ordered, unique package script names whose tests cover the changed
+  paths. `npm run verify` runs all of them, so they say where coverage lies rather
+  than what else to run. No acceptance repetition is automatically selected.
 - `focusedCommands`: `{ command, note }` entries for classified files whose
   coverage is not a package script (for example `node --test
   test/t3-execution.test.js`, or the T3 qualification harness that needs the
-  pinned T3 app). Run or record them alongside `scripts`.
+  pinned T3 app). `npm run verify` includes the `node --test` ones. Run or record
+  the others.
 - `tiers`: a command-to-tier table. `routine` lists `scripts`,
   `focusedCommands`, and `npm run verify`; `deliberate` names the only
   qualification command, `npm run test:acceptance -- --repeat 20 --seed 1`, with

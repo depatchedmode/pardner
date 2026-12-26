@@ -234,10 +234,15 @@ was collected elsewhere. Inspect them independently before sharing a copy.
 
 ## Run, repair, and collect evidence
 
-For implementation changes, run the focused scripts in `plan.scripts`, any
-additional behavior-specific checks, then `npm run verify`. The latter builds
-the UI, runs all discovered Node tests, and runs one acceptance seed. Focused
-scripts give earlier feedback; they do not replace that final check.
+For implementation changes, run `npm run verify` on the finished change, plus any
+behavior-specific check it does not include, such as `npm run verify:model`. It
+builds the UI, runs all discovered Node tests, and runs one acceptance seed.
+
+Every test in `plan.scripts`, and every `node --test` entry in
+`plan.focusedCommands`, is part of `npm run verify`. Do not also run them on the
+same code: the four regression scripts hold about nine tenths of the suite's
+work, so running both nearly doubles it. For earlier feedback while you work, run
+the test files nearest the change. They do not replace the final check.
 
 Run each long command under the watchdog so a hang becomes a recorded outcome
 rather than a stalled session:

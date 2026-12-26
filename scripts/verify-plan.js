@@ -312,7 +312,7 @@ export function planForFiles(files, { base = null, head = null, repository = nul
     verify: changed.some(path => classifyPath(path)?.name !== 'guidance'),
     qualification: { required: triggers.length > 0, triggers, reviewRequired },
     tiers: {
-      routine: { scripts, focusedCommands: [...focused.keys()], verify: 'npm run verify', note: '`test:qualification` is a focused regression suite that belongs to routine verification; it is not the deliberate qualification tier.' },
+      routine: { scripts, focusedCommands: [...focused.keys()], verify: 'npm run verify', note: '`test:qualification` is a focused regression suite that belongs to routine verification; it is not the deliberate qualification tier. `npm run verify` runs every test in `scripts` and every `node --test` command here, so do not run both on the same code.' },
       deliberate: { command: qualificationCommand, required: triggers.length > 0, note: 'Run only when qualification is explicitly requested; a trigger records the obligation, it does not run the gate.' },
     },
     semanticReview: changed,
