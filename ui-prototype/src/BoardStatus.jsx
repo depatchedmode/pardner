@@ -5,7 +5,6 @@ import { Failure, withCode } from './Failure.jsx'
 import { isReplicationPending, pendingReplicationText, replicationStatus } from './sync-status.js'
 
 const SHARE_POLL_MS = 5000
-const DATETIME_DEFAULT = new Intl.DateTimeFormat()
 const warningGlyph = 'M7.1 2.8a1 1 0 0 1 1.8 0l5.4 9.6a1 1 0 0 1-.9 1.5H2.6a1 1 0 0 1-.9-1.5ZM8 6.35v3m0 2.3h.01'
 const pendingGlyph = 'M5 7.5 3.5 10v3h9v-3L11 7.5M3.5 10h2.8l.8 1.3h1.8l.8-1.3h2.8M8 8.1V2.4m-2 2 2-2 2 2'
 
@@ -146,7 +145,7 @@ export function BoardStatus({ api, project, status, connected, heads }) {
           {replication && <div className="status-fact">
             <dt>Sync</dt>
             <dd><p>{replication.text}</p>
-              {lastSynced && <p className="muted small">Last synced {DATETIME_DEFAULT.format(new Date(lastSynced))}.</p>}
+              {lastSynced && <p className="muted small">Last synced {new Date(lastSynced).toLocaleString()}.</p>}
             </dd>
           </div>}
           {hosted && project.configuredRoute && <div className="status-fact">

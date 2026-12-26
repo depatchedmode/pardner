@@ -165,6 +165,11 @@ succeeds. A comment or handoff refused for good shows its text beside **Discard 
 request** after a reload; after discarding and another reload the draft, as typed or
 edited, is still editable and sends exactly one write.
 Inspect the resulting UI for presentation changes.
+The draft tests also check that typing and unchanged polls leave the board
+and discussion intact and that switching to Activity and back preserves cards.
+In `test/pardner-ui.test.js`, an Activity response containing a change with
+no timestamp must still show **Time unknown** alongside dated entries.
+Hover text on a dated operation must include its full local date and time.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to
 move between Tasks, Goals and Activity. It verifies selection, focus and which
 content and filters are available.

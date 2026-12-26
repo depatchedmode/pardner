@@ -38,6 +38,9 @@ browser API, the board, projects that are not shared, escaped paths, a wrong
 host), joining and syncing through the route, sharing off and on, restart on
 both sides, and replacement of a forward nothing answers through.
 `test/people-panel-ui.test.js` covers the switch in the People panel.
+The joined-computer recovery test in `test/client-onboarding-ui.test.js` checks
+that Project status shows the full local date and time of the last confirmed
+sync while an offline edit waits to replicate.
 
 None of this starts tailcat. A change to `lib/tailcat.js` or to how its
 processes are started, stopped or replaced needs a real exercise: two client

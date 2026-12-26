@@ -587,6 +587,8 @@ for (const engine of [chromium, webkit]) it(`explains recovery on a joined compu
     assert.deepEqual(await trigger.locator('svg title').allTextContents(), ['1 connected computer'])
     await trigger.click()
     await route.getByText(/Connected through Tailcat/).waitFor({ timeout: 30000 })
+    const readLastSync = async () => (await guest.call(`/projects/${project.id}/api/automerge/status`)).lastSyncedAt
+    await eventually(readLastSync, 'the joined computer never confirmed its first sync')
     const hostPage = await browser.newPage()
     await hostPage.goto(await host.open())
     await hostPage.getByRole('button', { name: /^Project status, 2 connected computers$/ }).waitFor()
@@ -602,6 +604,8 @@ for (const engine of [chromium, webkit]) it(`explains recovery on a joined compu
     const waiting = page.getByRole('button', { name: /^Project status, No peers connected, Waiting to replicate$/ })
     await waiting.waitFor()
     assert.deepEqual(await waiting.locator('svg title').allTextContents(), ['No peers connected', 'Waiting to replicate'])
+    const lastSync = await page.evaluate(value => new Date(value).toLocaleString(), await readLastSync())
+    await details.getByText(`Last synced ${lastSync}.`, { exact: true }).waitFor()
     assert.equal(await route.getByRole('button').count(), 0)
     await page.keyboard.press('Escape')
     await details.waitFor({ state: 'hidden' })

@@ -39,12 +39,15 @@ const DAY_HEADING_SAME_YEAR = new Intl.DateTimeFormat(undefined, { weekday: 'lon
 const DAY_HEADING_OTHER_YEAR = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
 const TIME_SHORT = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
 const DATETIME_MEDIUM_SHORT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-const DATETIME_DEFAULT = new Intl.DateTimeFormat()
+// Match Date.toLocaleString() including seconds. Intl.DateTimeFormat() alone only shows the date.
+const DATETIME_DEFAULT = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+})
 const formatTimeShort = date => TIME_SHORT.format(date)
-const formatDateTimeMediumShort = date => DATETIME_MEDIUM_SHORT.format(date)
+const formatDateTimeMediumShort = date => Number.isFinite(date.getTime()) ? DATETIME_MEDIUM_SHORT.format(date) : 'Time unknown'
 const formatDateTimeDefault = date => DATETIME_DEFAULT.format(date)
 const dayStart = date => new Date(date.getFullYear(), date.getMonth(), date.getDate())
-const dayKey = date => date.getFullYear() * 10000 + date.getMonth() * 100 + date.getDate()
+const dayKey = date => Number.isFinite(date.getTime()) ? date.getFullYear() * 10000 + date.getMonth() * 100 + date.getDate() : 'unknown'
 function dayHeading(date, now = new Date()) {
   const days = Math.round((dayStart(now) - dayStart(date)) / 86400000)
   if (days === 0) return 'Today'
@@ -1340,7 +1343,7 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
                 prevDay = currentDay
                 return (
                   <Fragment key={event.operationId}>
-                    {newDay && <h3 className="day">{dayHeading(when, now)}</h3>}
+                    {newDay && <h3 className="day">{currentDay === 'unknown' ? 'Date unknown' : dayHeading(when, now)}</h3>}
                     <EventRow
                       event={event}
                       lookups={lookups}

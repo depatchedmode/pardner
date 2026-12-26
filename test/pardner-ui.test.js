@@ -1624,6 +1624,26 @@ it('filters, groups and pages the Activity feed', { timeout: 120000 }, async () 
   })
 })
 
+for (const engine of [chromium, webkit]) it(`keeps Activity readable with an unknown time and shows full local timestamps in ${engine.name()}`, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, open, operate }) => {
+    await operate('task.create', { title: 'Dated task' })
+    await page.route(url => url.pathname.endsWith('/automerge/activity'), async route => {
+      const response = await route.fetch()
+      const feed = await response.json()
+      // A change whose time cannot be represented as a date has a null timestamp.
+      feed.entries.push({ id: 'undated', kind: 'unrecognised', timestamp: null, flags: { badTime: true }, changes: [] })
+      await route.fulfill({ response, json: { ...feed, total: feed.total + 1 } })
+    })
+    await open()
+    await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+    const activity = page.locator('.activity')
+    await activity.getByText('Time unknown', { exact: true }).waitFor({ timeout: 10000 })
+    const time = activity.locator('article').filter({ hasText: 'Dated task' }).locator('time')
+    const expected = await time.evaluate(element => new Date(element.dateTime).toLocaleString())
+    assert.equal(await time.getAttribute('title'), expected)
+  })
+})
+
 it('refreshes expanded Activity after more than a page of comments arrives', async () => {
   await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
     const { result: { taskId } } = await operate('task.create', { title: 'Activity catch-up' })
