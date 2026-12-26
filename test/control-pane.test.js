@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { request as httpRequest } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import AutomergeSyncServer from '../automerge-sync-server.js'
+import { ControlPane } from '../lib/control-pane.js'
 import { ACTORS } from '../support/workspace-test.js'
 import { FakeCursorCloud } from '../support/fake-cursor-cloud.js'
 import { FakeT3 } from '../support/fake-t3-server.js'
@@ -449,4 +450,109 @@ it('Cloud service freezes exact cancelled evidence before the next run, with sep
     assert.deepEqual(snapshot.cloud.executions[0].verdicts.map(v => v.kind), ['checker', 'human'])
     assert.equal(transport.submissions.length, 2)
   }, { cloud: { transport, dispatchEnabled: true } })
+})
+
+it('snapshot() returns identical batched views and creates execution indexes', () => withControl(async ({ directory, t3, ok, poll, setup, dispatch, server }) => {
+  const taskId = await setup()
+  await dispatch(taskId, 'first', 'Run one')
+  await dispatch(taskId, 'second', 'Run two')
+  await poll()
+  const firstRun = server().control.execution.row('first').run_id
+  t3.say(firstRun, 'Completed run one')
+  t3.finish(firstRun)
+  await poll()
+  const secondRun = server().control.execution.row('second').run_id
+  t3.block(secondRun)
+  await poll()
+  await dispatch(taskId, 'third', 'Queued follow-up')
+  await ok('/pardner/control/executions/artifacts', { id: 'first', kind: 'commit', reference: 'deadbeef', actorId: 'builder' })
+  await ok('/pardner/control/executions/artifacts', { id: 'first', kind: 'note', reference: 'Second note', actorId: 'alice' })
+  await ok('/pardner/control/executions/verdicts', { id: 'first', kind: 'checker', verdict: 'accepted', actorId: 'reviewer', evidence: 'Green' })
+  await ok('/pardner/control/executions/verdicts', { id: 'first', kind: 'human', verdict: 'rejected', actorId: 'alice', evidence: 'Revise' })
+  await ok('/pardner/control/executions/verdicts', { id: 'first', kind: 'human', verdict: 'accepted', actorId: 'alice', evidence: 'Approved' })
+
+  const control = server().control
+  const fixedClock = 1_700_000_000_000
+  control.clock = () => fixedClock
+  const snap = control.snapshot()
+  const expectedExecutions = control.execution.rows().reverse().map(row => control.executionView(row))
+  const expectedSessions = control.database.prepare('SELECT * FROM sessions ORDER BY created_at, thread').all().map(row => control.sessionView(row))
+  assert.deepEqual(snap.executions, expectedExecutions)
+  assert.deepEqual(snap.sessions, expectedSessions)
+
+  const db = new DatabaseSync(join(directory, 'control.sqlite'))
+  try {
+    const indexes = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map(row => row.name))
+    for (const name of ['artifacts_execution', 'verdicts_execution', 'transitions_execution', 'executions_thread_state']) {
+      assert.equal(indexes.has(name), true, `Expected index ${name} on control.sqlite`)
+    }
+  } finally { db.close() }
+}))
+
+it('poll() runs mapped threads concurrently without duplicate t3_thread_read calls', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-control-concurrent-'))
+  const t3 = await new FakeT3().start()
+  const threads = [THREAD, 'thread-two', 'thread-three']
+  for (const id of threads) t3.thread(id)
+  const actors = {
+    alice: { id: 'alice', handle: 'alice', kind: 'human' },
+    builder: { id: 'builder', handle: 'builder', kind: 'agent' },
+    reviewer: { id: 'reviewer', handle: 'reviewer', kind: 'agent' },
+    tester: { id: 'tester', handle: 'tester', kind: 'agent' },
+  }
+  const tasks = { 'task-1': { id: 'task-1', title: 'Concurrent poll task' } }
+  const pane = await new ControlPane({
+    directory,
+    identity: { workspaceId: 'ws-concurrent', replicaId: 'rep-concurrent' },
+    doc: () => ({ actors, tasks }),
+    pollMs: 600_000,
+  }).open()
+  try {
+    await pane.pair({ origin: t3.origin, pairingCode: t3.issueCode() })
+    pane.registerProject({ id: 'pardner', name: 'Pardner' })
+    const pairs = [[THREAD, 'builder'], ['thread-two', 'reviewer'], ['thread-three', 'tester']]
+    for (const [threadId, actorId] of pairs) {
+      await pane.mapSession({ projectId: 'pardner', threadId, actorId, allowedTaskIds: ['task-1'], allowedFromActorIds: ['alice'] })
+      pane.dispatch({ id: `exec-${threadId}`, threadId, actorId, taskId: 'task-1', fromActorId: 'alice', text: `Work for ${threadId}` })
+    }
+
+    const readCounts = new Map()
+    const entered = new Set()
+    const allEntered = Promise.withResolvers()
+    const origHandle = t3.handle.bind(t3)
+    t3.handle = async (req, res) => {
+      if (req.url === '/mcp') {
+        const chunks = []
+        for await (const chunk of req) chunks.push(chunk)
+        const raw = Buffer.concat(chunks).toString('utf8')
+        const message = JSON.parse(raw)
+        if (message.method === 'tools/call' && message.params?.name === 't3_thread_read') {
+          const id = message.params.arguments.threadId
+          readCounts.set(id, (readCounts.get(id) ?? 0) + 1)
+          entered.add(id)
+          if (entered.size === threads.length) allEntered.resolve()
+          // Wait for all 3 threads to enter t3_thread_read concurrently (would deadlock if poll() were sequential).
+          await Promise.race([allEntered.promise, new Promise((_, reject) => setTimeout(() => reject(new Error('poll() did not invoke threads concurrently')), 2000))])
+        }
+        const replay = Object.assign(Object.create(req), {
+          [Symbol.asyncIterator]: async function* () { yield Buffer.from(raw) },
+        })
+        return origHandle(replay, res)
+      }
+      return origHandle(req, res)
+    }
+
+    await pane.poll()
+    const snap = pane.snapshot()
+    for (const id of threads) {
+      assert.equal(readCounts.get(id), 1, `Expected exactly 1 t3_thread_read for ${id}, got ${readCounts.get(id)}`)
+      const exec = snap.executions.find(row => row.threadId === id)
+      assert.equal(exec.state, 'running')
+    }
+    assert.equal(pane.execution.rows().filter(row => row.state === 'running').length, 3)
+  } finally {
+    await pane.close()
+    await t3.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
 })
