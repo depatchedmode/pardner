@@ -111,3 +111,83 @@ test('control binds the requesting Actor to the signed-in person and maps contro
   assert.equal((await call(`${control}/executions/verdicts`, { id, kind: 'human', verdict: 'accepted', actorId: 'builder', evidence: 'x' },
     { token: human, status: 403 })).code, 'ACTOR_MISMATCH')
 })
+
+test('a stalled control poll does not block concurrent board reads, writes, or status, and stop drains in-flight calls', { timeout: 30000 }, async t => {
+  const t3 = await new FakeT3().start()
+  t.after(() => t3.stop().catch(() => {}))
+  t3.thread('thread-stalled', { title: 'Stalled thread' })
+
+  let stallGate = null
+  const origHandle = t3.handle.bind(t3)
+  t3.handle = async (req, res) => {
+    if (req.url === '/mcp' && stallGate) {
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      const raw = Buffer.concat(chunks).toString('utf8')
+      const message = JSON.parse(raw)
+      if (message.method === 'tools/call' && message.params?.name === 't3_thread_read') {
+        stallGate.entered.resolve()
+        await stallGate.release.promise
+      }
+      // Replay the already-read body for FakeT3's normal handler.
+      const replay = Object.assign(Object.create(req), {
+        [Symbol.asyncIterator]: async function* () { yield Buffer.from(raw) },
+      })
+      return origHandle(replay, res)
+    }
+    return origHandle(req, res)
+  }
+
+  const { client, project, call, human, control, runtime } = await controlClient(t, { control: { pollMs: 600_000 } })
+  const me = project.actorId
+  const api = `/projects/${project.id}/api`
+  const { result: task } = await runtime.request('/automerge/operations', {
+    operationId: randomUUID(), actorId: me, type: 'task.create', payload: { title: 'Initial task' },
+  })
+  await call(`${control}/credential`, { origin: t3.origin, pairingCode: t3.issueCode() }, { token: human })
+  await call(`${control}/projects`, { id: 'p', name: 'P' }, { token: human })
+  await call(`${control}/sessions`, {
+    projectId: 'p', threadId: 'thread-stalled', actorId: 'builder',
+    allowedTaskIds: [task.taskId], allowedFromActorIds: [me],
+  }, { token: human })
+  // Let any post-pair startup poll settle before gating the manual poll below.
+  await call(`${control}/poll`, {}, { token: human })
+
+  // Hold the control poll open in T3 until after every concurrent board request finishes.
+  stallGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
+  const pollRequest = call(`${control}/poll`, {}, { token: human })
+  await stallGate.entered.promise
+
+  const startedAt = performance.now()
+  const [status, doc, written, view] = await Promise.all([
+    call(`${api}/automerge/status`, undefined, { token: human }),
+    call(`${api}/automerge/doc`, undefined, { token: human }),
+    call(`${api}/automerge/operations`, {
+      operationId: randomUUID(), actorId: me, type: 'task.create', payload: { title: 'Concurrent write during stall' },
+    }, { token: human }),
+    call(control, undefined, { token: human }),
+  ])
+  const elapsedMs = performance.now() - startedAt
+  assert.equal(status.savedLocally, true)
+  assert.equal(doc.doc.workspaceId, project.id)
+  assert.equal(written.success, true)
+  assert.equal(view.enabled, true)
+  assert.ok(elapsedMs < 500, `Expected concurrent board operations to finish immediately during stall, took ${elapsedMs.toFixed(1)}ms`)
+
+  stallGate.release.resolve()
+  const polled = await pollRequest
+  assert.equal(polled.success, true)
+
+  // Verify stop() drains an admitted in-flight child request and refuses new requests immediately.
+  stallGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
+  const inFlightPoll = runtime.request('/pardner/control/poll', {})
+  await stallGate.entered.promise
+  const stopping = runtime.stop()
+  await assert.rejects(runtime.request('/automerge/status'), { code: 'SERVICE_STOPPING' })
+  stallGate.release.resolve()
+  const drained = await inFlightPoll
+  assert.equal(drained.success, true)
+  await stopping
+  assert.equal(runtime.dead, true)
+  await client.stop()
+})

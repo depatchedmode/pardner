@@ -917,3 +917,32 @@ it('classifies T3 replies without guessing about ambiguous outcomes', async () =
   await assert.rejects(lost.tool('t', {}), T3Unknown)
   assert.ok(lostCalls < 6, 'a server that keeps answering 404 is reopened only once')
 })
+
+it('pump() reuses a fresh pre-fetched observation without a duplicate read and rejects superseded ones', () => fixture(async ({ t3, open }) => {
+  const execution = open()
+  let reads = 0
+  const read = t3.read.bind(t3)
+  t3.read = async (...args) => { reads += 1; return read(...args) }
+
+  execution.enqueue(intent('first'))
+  const obs = await execution.observe(threadId)
+  assert.equal(reads, 1)
+  const pumped = await execution.pump(threadId, obs)
+  assert.equal(pumped.submitted, 'first')
+  assert.equal(reads, 1, 'pump() reused the fresh observation without calling read() again')
+
+  // If a newer read is applied before pump() runs, the older observation is treated as superseded.
+  t3.finish(1)
+  execution.enqueue(intent('second'))
+  const staleObs = await execution.observe(threadId)
+  await execution.observe(threadId)
+  const rejected = await execution.pump(threadId, staleObs)
+  assert.match(rejected.reason, /superseded/)
+  assert.equal(execution.row('second').state, 'queued')
+
+  // An unverified / forged object falls back to a fresh read instead of trusting it.
+  const beforeFallback = reads
+  const fresh = await execution.pump(threadId, { thread: { status: 'idle', activeRunId: null }, runs: [] })
+  assert.equal(fresh.submitted, 'second')
+  assert.equal(reads, beforeFallback + 1)
+}))
