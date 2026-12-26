@@ -516,6 +516,8 @@ function signaturesAt(doc, heads, hash) {
 it('a replica asks the hub to acknowledge one pair of heads captured when its outbox is empty, so a change made while it saves is in neither', { timeout: 60000 }, async () => {
   await withHub(async ({ replica }) => {
     const writer = await replica(0)
+    // An acknowledgement already under way would make its change after its own request, and none would follow.
+    await eventually(() => !writer.syncing, 'the first acknowledgement never finished')
     const requests = []
     const requestHub = writer.requestHub.bind(writer)
     writer.requestHub = (path, options) => {
