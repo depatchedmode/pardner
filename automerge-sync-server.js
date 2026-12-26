@@ -584,8 +584,6 @@ class AutomergeSyncServer {
    * up. Every other machine is refused.
    */
   async acceptMachine(ws) {
-    ws.isAlive = true
-    ws.on('pong', () => { ws.isAlive = true })
     try {
       const { initiator, frames, phase } = await respondHandshake(ws, { key: this.store.machineKey, projectId: this.store.manifest.workspaceId, role: 'hub',
         acceptRoute: route => this.routes().ws.includes(route), phases: this.store.pins ? ['sync', 'download'] : ['sync'],
