@@ -335,6 +335,26 @@ describe('decoding stored files in one batch', () => {
     assert.deepEqual(oneBatch(chunks), { refused: true })
   })
 
+  it('refuses a snapshot naming an ancestor even when a second snapshot includes both changes', () => {
+    let doc = A.change(A.init({ actor }), { time: 0 }, draft => { draft.x = text('a'.repeat(100)) })
+    const [ancestor] = A.getHeads(doc)
+    doc = A.change(doc, { time: 0 }, draft => { draft.x = text('b'.repeat(100)) })
+    const [head] = A.getHeads(doc)
+    const content = contentOf(A.save(doc))
+    const offset = content.indexOf(Buffer.from(head, 'hex'))
+    assert.ok(offset >= 0)
+    Buffer.from(ancestor, 'hex').copy(content, offset)
+    const stale = file('snapshot', frame(0, content), sha256(ancestor))
+    assert.ok(isIntact(stale.data))
+    assert.deepEqual(readSnapshot(stale.data).heads, [ancestor])
+
+    doc = A.change(doc, { time: 0 }, draft => { draft.y = text('c'.repeat(100)) })
+    const newer = snapshotOf(A.getAllChanges(doc))
+    const chunks = [stale, newer].sort(chunkOrder)
+    assert.deepEqual(usualOrder([stale]), { refused: true })
+    assert.throws(() => decodeSavedChunks(chunks), /mismatching heads|does not match its heads/)
+  })
+
   it('refuses a snapshot with a needlessly long number at once, as the usual order does', () => {
     const { doc, changes } = history(8)
     const [first, ...loose] = stored({ changes, pick: random(8) }, 10)
