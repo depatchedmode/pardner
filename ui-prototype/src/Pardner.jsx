@@ -528,7 +528,12 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
   }), [getVerdictMap, saveDraft, flushDraft])
   const [pending, setPending] = useState(() => client.pending())
   const [initialConfirmation] = useState(pending?.confirmed)
-  const pendingComment = pending?.type === 'comment.add' ? pending : null
+  // A request can settle between a native edit and React's input handler. Keep the
+  // store stable and consult the last committed request only when writing a draft.
+  const pendingCommentRef = useRef(null)
+  useLayoutEffect(() => {
+    pendingCommentRef.current = pending?.type === 'comment.add' ? pending : null
+  }, [pending])
   const commentDraftsRef = useRef(null)
   const getCommentMap = useCallback(() => {
     if (!commentDraftsRef.current) commentDraftsRef.current = new Map(Object.entries(readDraft(COMMENT_DRAFTS) ?? {}))
@@ -541,6 +546,7 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     },
     write: (taskId, text, { debounceMs = DRAFT_DEBOUNCE_MS } = {}) => {
       const map = getCommentMap()
+      const pendingComment = pendingCommentRef.current
       // Edits after submission belong to a new draft even if the author retypes
       // the same words. Keep that boundary across project switches and reloads.
       if (!text) map.delete(taskId)
@@ -550,7 +556,7 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
       saveDraft(COMMENT_DRAFTS, map.size ? Object.fromEntries(map) : null, { debounceMs: text ? debounceMs : 0 })
     },
     flush: () => flushDraft(COMMENT_DRAFTS),
-  }), [getCommentMap, saveDraft, flushDraft, pendingComment])
+  }), [getCommentMap, saveDraft, flushDraft])
   const newTaskDraftStore = useMemo(() => ({
     read: () => readDraft(NEW_TASK_DRAFT),
     write: (draft, { debounceMs = DRAFT_DEBOUNCE_MS } = {}) => saveDraft(NEW_TASK_DRAFT, draft, { debounceMs }),
@@ -1835,7 +1841,7 @@ function TaskForm({
   const update = (patch) => {
     const next = { fields, tags, ...patch }
     setLocal(next)
-    if (creatingMode) draftStore.write(draftIsDirty(next) ? next : null)
+    if (creatingMode) draftStore.write(next)
     else onChange?.(next.fields, next.tags)
   }
   const set = (field, value) => update({ fields: { ...fields, [field]: value } })

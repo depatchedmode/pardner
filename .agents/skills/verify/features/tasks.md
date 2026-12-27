@@ -167,6 +167,10 @@ edited, is still editable and sends exactly one write.
 The comment input tests release the task’s History response during the first input
 event in both browsers. Typing one character at a time and filling the field at once
 must leave the full text visible, enable **Add comment** and save exactly that text once.
+When the previous comment’s document refresh finishes during that same input event,
+the next draft must also survive reload and only the first comment should be on the board.
+New task keeps whitespace-only text through close and reload without showing a
+restored-draft notice for a form that is blank after trimming.
 Inspect the resulting UI for presentation changes.
 The draft tests also check that typing and unchanged polls leave the board
 and discussion intact and that switching to Activity and back preserves cards.

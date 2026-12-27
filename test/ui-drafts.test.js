@@ -191,31 +191,38 @@ for (const engine of [chromium, webkit]) {
   it(`keeps a handoff draft wherever the person goes in ${engine.name()}`, { timeout: 300000 }, t => walkDrafts(t, engine, handoff))
 }
 
+// Release a real response after the browser edits the field but before React reads the input.
+// With no task ID, hold the document refresh following a successful comment instead of History.
+function holdUntilInput(page, taskId = null) {
+  return page.evaluate(id => {
+    const json = Response.prototype.json
+    Response.prototype.json = async function () {
+      const body = await json.call(this)
+      const url = new URL(this.url)
+      const match = id === null ? url.pathname.endsWith('/automerge/doc')
+        : url.pathname.endsWith('/automerge/activity') && url.searchParams.get('subject') === id && url.searchParams.has('omit')
+      if (match) {
+        Response.prototype.json = json
+        await new Promise(resolve => {
+          document.addEventListener('input', () => resolve(), { capture: true, once: true })
+          window.responseHeld = true
+        })
+      }
+      return body
+    }
+  }, taskId)
+}
+
 for (const engine of [chromium, webkit]) for (const input of ['typing', 'fill']) {
   it(`keeps the full comment from ${input} as task history arrives in ${engine.name()}`, { timeout: 120000 }, async () => {
     await withClientWorkspace(engine, {}, async ({ page, operate, task, open }) => {
       const { result: { taskId } } = await operate('task.create', { title: 'Draft home' })
       await open()
-      // Hold the real history result until the browser has edited the field but before React reads the input.
-      await page.evaluate(id => {
-        const json = Response.prototype.json
-        Response.prototype.json = async function () {
-          const body = await json.call(this)
-          const url = new URL(this.url)
-          if (url.pathname.endsWith('/automerge/activity') && url.searchParams.get('subject') === id && url.searchParams.has('omit')) {
-            Response.prototype.json = json
-            await new Promise(resolve => {
-              document.addEventListener('input', () => resolve(), { capture: true, once: true })
-              window.historyReady = true
-            })
-          }
-          return body
-        }
-      }, taskId)
+      await holdUntilInput(page, taskId)
       await page.locator('.task-card').click()
       const details = page.getByRole('dialog', { name: 'Task details' })
       const field = details.getByLabel('Comment', { exact: true })
-      await page.waitForFunction(() => window.historyReady)
+      await page.waitForFunction(() => window.responseHeld)
       const text = 'Keep this draft'
       if (input === 'typing') await field.pressSequentially(text)
       else await field.fill(text)
@@ -228,7 +235,53 @@ for (const engine of [chromium, webkit]) for (const input of ['typing', 'fill'])
       assert.deepEqual((await task(taskId)).comments.map(comment => comment.content), [text])
     })
   })
+  it(`keeps the next draft from ${input} as the previous comment refreshes in ${engine.name()}`, { timeout: 120000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, operate, task, open }) => {
+      const { result: { taskId } } = await operate('task.create', { title: 'Draft home' })
+      await open()
+      await page.locator('.task-card').click()
+      const details = page.getByRole('dialog', { name: 'Task details' })
+      const field = details.getByLabel('Comment', { exact: true })
+      const send = details.getByRole('button', { name: 'Add comment', exact: true })
+      await details.locator('article.event').first().waitFor()
+      await field.fill('First comment')
+      await holdUntilInput(page)
+      await send.click()
+      await page.waitForFunction(() => window.responseHeld && document.querySelector('.comment-composer textarea').value === '')
+      const text = 'Keep this draft'
+      if (input === 'typing') await field.pressSequentially(text)
+      else await field.fill(text)
+      await page.waitForFunction(() => !document.querySelector('.new-task-fab').disabled)
+      assert.equal(await field.inputValue(), text)
+      assert.ok(await send.isEnabled())
+      await field.blur()
+      await page.reload()
+      await field.waitFor()
+      assert.equal(await field.inputValue(), text, 'the next comment was also kept as a draft')
+      assert.deepEqual((await task(taskId)).comments.map(comment => comment.content), ['First comment'])
+    })
+  })
 }
+
+for (const engine of [chromium, webkit]) it(`keeps whitespace-only New task fields in ${engine.name()}`, { timeout: 60000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, open }) => {
+    await open()
+    const create = page.getByRole('button', { name: 'New task', exact: true })
+    const panel = page.getByRole('dialog', { name: 'New task' })
+    const description = panel.getByLabel('Description', { exact: true })
+    const text = '  \n   '
+    await create.click()
+    await description.fill(text)
+    await panel.getByRole('button', { name: 'Close', exact: true }).click()
+    await create.click()
+    assert.equal(await description.inputValue(), text)
+    assert.equal(await panel.getByText(RESTORED, { exact: true }).count(), 0)
+    await panel.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.reload()
+    await create.click()
+    assert.equal(await description.inputValue(), text)
+  })
+})
 
 for (const engine of [chromium, webkit]) it(`discards a restored comment draft in one action in ${engine.name()}`, { timeout: 120000 }, async () => {
   await withClientWorkspace(engine, {}, async ({ page, operate, task, open }) => {
