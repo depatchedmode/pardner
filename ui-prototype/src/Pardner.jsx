@@ -1,4 +1,4 @@
-import { Fragment, cloneElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { OUTCOMES, STATE_LABELS as LABELS, WORK_STATES } from '@pardner/domain-vocab'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { Dialog, DialogContent } from '@ui-sdk/react/dialog'
@@ -447,12 +447,12 @@ export function Workspace({ config, reloadConfiguration, session }) {
   }
   const [commentDrafts, setCommentDrafts] = useState(() => new Map(Object.entries(readDraft(COMMENT_DRAFTS) ?? {})))
   useEffect(() => { saveDraft(COMMENT_DRAFTS, commentDrafts.size ? Object.fromEntries(commentDrafts) : null) }, [saveDraft, commentDrafts])
-  const updateCommentDraft = (taskId, text) => setCommentDrafts(current => {
+  const updateCommentDraft = useCallback(text => setCommentDrafts(current => {
     const next = new Map(current)
-    if (text) next.set(taskId, text)
-    else next.delete(taskId)
+    if (text) next.set(selected, text)
+    else next.delete(selected)
     return next
-  })
+  }), [selected])
   const fullWidth = useFullWidthPanel()
   const panelOpen = Boolean(selected || creating)
   const modalPanel = fullWidth && panelOpen
@@ -1279,7 +1279,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
             pickupSession={pickupSession}
             taskId={selected}
             message={commentDrafts.get(selected) ?? ''}
-            onMessageChange={text => updateCommentDraft(selected, text)}
+            onMessageChange={updateCommentDraft}
             actors={actors}
             lookups={lookups}
             actor={actor}
@@ -1760,6 +1760,25 @@ function PickupEntry({ row, lookups, taskId, canWrite, submit, sessionRef }) {
     </details>}
   </div>
 }
+
+// History can arrive between a native edit and React reading it. Reuse the field on
+// unrelated renders so React doesn't write the previous message over that edit.
+const CommentInput = memo(function CommentInput({ fieldRef, message, onMessageChange, setFocused, hasHint }) {
+  return (
+    <textarea
+      ref={fieldRef}
+      aria-label="Comment"
+      rows={2}
+      required
+      value={message}
+      onChange={(event) => onMessageChange(event.target.value)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      aria-describedby={hasHint ? 'comment-mention-hint' : undefined}
+      placeholder="Share progress or mention an Actor with @handle"
+    />
+  )
+})
 
 function TaskDetail({
   verdicts,
@@ -2405,18 +2424,8 @@ function TaskDetail({
         </RestoredDraft>}
         <label>
           Comment
-          <textarea
-            ref={commentField}
-            aria-label="Comment"
-            rows={2}
-            required
-            value={message}
-            onChange={(event) => onMessageChange(event.target.value)}
-            onFocus={() => setCommentFocused(true)}
-            onBlur={() => setCommentFocused(false)}
-            aria-describedby={hint ? 'comment-mention-hint' : undefined}
-            placeholder="Share progress or mention an Actor with @handle"
-          />
+          <CommentInput fieldRef={commentField} message={message} onMessageChange={onMessageChange}
+            setFocused={setCommentFocused} hasHint={Boolean(hint)} />
         </label>
         {hint && <p id="comment-mention-hint" className="muted mention-hint">{hint}</p>}
         {noticeFor('comment.add')}
