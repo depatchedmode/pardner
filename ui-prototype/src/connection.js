@@ -36,7 +36,7 @@ export async function loadConfiguration(fetcher = fetch) {
 }
 
 // Only wakes a workspace in this tab. The saved request also covers a later mount or reload.
-const confirmations = new EventTarget()
+const outcomes = new EventTarget()
 
 // One project board inside the local client. The browser's HttpOnly session
 // cookie authenticates; drafts and retries are bound to the project and the
@@ -55,29 +55,33 @@ export function createConnection(config, { storage = localStorage, drafts = sess
       throw new Error('Browser storage is unavailable. Allow site storage to keep drafts and safely retry changes.')
     }
   }
+  const unresolved = operation => {
+    const current = read(drafts, 'pending')
+    return current && operation.actorId === config.actorId && current.actorId === operation.actorId &&
+      current.operationId === operation.operationId && current.type === operation.type &&
+      !current.refusal && !current.confirmed
+  }
   return {
     preferences: () => read(storage, 'preferences') || {},
     savePreferences: value => write(storage, 'preferences', value),
     pending: () => read(drafts, 'pending'),
     savePending: value => write(drafts, 'pending', value),
-    recordConfirmation(operation, stored) {
-      const current = read(drafts, 'pending')
-      if (!current || operation.actorId !== config.actorId || current.actorId !== operation.actorId ||
-          current.operationId !== operation.operationId ||
-          current.type !== operation.type || current.refusal || current.confirmed) return
-      // Replace the saved record atomically. A failed write leaves the original
-      // request available for an idempotent retry on the next visit.
-      write(drafts, 'pending', { ...current, confirmed: stored })
-      confirmations.dispatchEvent(new Event(key))
+    unresolved,
+    // A reply can outlive its workspace. Only settle its own still-pending request.
+    // A validation failure removes it, a permanent refusal keeps the reason for Discard.
+    recordOutcome(operation, outcome) {
+      if (!unresolved(operation)) return
+      write(drafts, 'pending', outcome === null ? null : { ...operation, ...outcome })
+      outcomes.dispatchEvent(new Event(key))
     },
-    onConfirmation(listener) {
+    onOutcome(listener) {
       const check = () => {
         const value = read(drafts, 'pending')
-        if (value?.confirmed) listener(value)
+        if (!value || value.confirmed || value.refusal) listener(value)
       }
-      confirmations.addEventListener(key, check)
-      check()
-      return () => confirmations.removeEventListener(key, check)
+      outcomes.addEventListener(key, check)
+      check() // Cover a reply between rendering and subscribing, including removal.
+      return () => outcomes.removeEventListener(key, check)
     },
     draft: name => read(drafts, `draft:${name}`),
     saveDraft: (name, value) => write(drafts, `draft:${name}`, value),

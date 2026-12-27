@@ -637,6 +637,99 @@ for (const engine of [chromium, webkit]) it(`keeps a newer comment across a late
     })
   })
 
+for (const engine of [chromium, webkit]) for (const reopened of [false, true]) {
+  it(`handles late rejections ${reopened ? 'after returning' : 'while away'} in ${engine.name()}`, { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open, operate, call, project, actorId }) => {
+      const { result: { taskId } } = await operate('task.create', { title: 'Review' })
+      const { result: { commentId } } = await operate('todo.add', { taskId, to: actorId, text: 'Check schedule' })
+      await call('/projects', { name: 'Other board', operationId: 'other-board' })
+      await page.addInitScript(([key, id]) => localStorage.setItem(key, id), [LAST_PROJECT, project.id])
+      await open()
+      const button = name => page.getByRole('button', { name, exact: true })
+      await button('Not now').click()
+      const reject = async (control, permanent) => {
+        const held = Promise.withResolvers()
+        const release = Promise.withResolvers()
+        await page.route('**/automerge/operations', async route => {
+          held.resolve()
+          await release.promise
+          if (permanent) return route.fulfill({ status: 409, json: {
+            code: 'OPERATION_INTEGRITY_CONFLICT', error: 'This retry key has multiple acknowledged requests.',
+          } })
+          await route.continue()
+        }, { times: 1 })
+        let response
+        try {
+          await control.press('Enter')
+          await held.promise
+          await switchTo(page, 'Other board')
+          if (!permanent) await operate('todo.complete', { commentId })
+          if (reopened) await switchTo(page, 'Test board')
+          response = page.waitForResponse('**/automerge/operations')
+        } finally { release.resolve() }
+        assert.equal((await (await response).json()).code, permanent ? 'OPERATION_INTEGRITY_CONFLICT' : 'ALREADY_COMPLETED')
+        if (!reopened) await switchTo(page, 'Test board')
+        await eventually(async () => await button('Retry saved request').count() === 0,
+          'a definitive reply must not offer Retry', 3000)
+      }
+      await button('My to-dos').click()
+      await reject(page.getByRole('button', { name: /^Mark to-do/ }), false)
+      assert.ok(await button('New task').isEnabled())
+      await page.reload()
+      await page.locator('.task-card').click()
+      const field = page.getByLabel('Comment', { exact: true })
+      await field.fill('Keep this draft')
+      await reject(button('Add comment'), true)
+      await button('Discard saved request').waitFor()
+      await page.reload()
+      await button('Discard saved request').click()
+      assert.equal(await field.inputValue(), 'Keep this draft')
+      assert.ok(await button('New task').isEnabled())
+    })
+  })
+}
+
+for (const engine of [chromium, webkit]) it(`settles a stale edit when switching during refresh in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open, operate, call, project, task }) => {
+      const { result: { taskId } } = await operate('task.create', { title: 'Original' })
+      await call('/projects', { name: 'Other board', operationId: 'other-board' })
+      await page.addInitScript(([key, id]) => localStorage.setItem(key, id), [LAST_PROJECT, project.id])
+      await open()
+      const button = name => page.getByRole('button', { name, exact: true })
+      await button('Not now').click()
+      await page.locator('.task-card').click()
+      await showTaskActions(page.getByRole('dialog', { name: 'Task details' }))
+      await button('Edit task').click()
+      const title = page.locator('.editor').getByLabel('Title', { exact: true })
+      await title.fill('My proposal')
+      const release = Promise.withResolvers()
+      await page.route('**/automerge/operations', async route => {
+        await operate('task.update', { taskId, updates: { title: 'Concurrent edit' },
+          expectedRevisions: { title: (await task(taskId)).revisions.title } })
+        await route.continue()
+      }, { times: 1 })
+      await page.route('**/automerge/doc', async route => {
+        await release.promise
+        await route.continue()
+      }, { times: 1 })
+      const reply = page.waitForResponse('**/automerge/operations')
+      const refresh = page.waitForRequest('**/automerge/doc')
+      try {
+        await button('Save changes').press('Enter')
+        assert.equal((await (await reply).json()).code, 'STALE_UPDATE')
+        await refresh
+        await switchTo(page, 'Other board')
+      } finally { release.resolve() }
+      await eventually(() => page.evaluate(() => !Object.keys(sessionStorage).some(key => key.endsWith(':pending'))),
+        'the rejected edit must stop blocking the original project', 4000)
+      await switchTo(page, 'Test board')
+      assert.equal(await title.inputValue(), 'My proposal')
+      assert.ok(await button('New task').isEnabled())
+      assert.equal((await task(taskId)).task.title, 'Concurrent edit')
+    })
+  })
+
 for (const engine of [chromium, webkit]) it(`resolves saved comments and completed to-dos confirmed in another project in ${engine.name()}`,
   { timeout: 60000 }, async () => {
     await withClientWorkspace(engine, {}, async ({ page, open, operate, call, project, actorId, task }) => {
@@ -649,7 +742,7 @@ for (const engine of [chromium, webkit]) it(`resolves saved comments and complet
       await button('Not now').click()
       let posts = 0
       page.on('request', request => { if (request.url().endsWith('/automerge/operations')) posts++ })
-      const confirmAway = async (control, failCleanup = false) => {
+      const confirmAway = async (control, cleanup) => {
         const held = Promise.withResolvers()
         const release = Promise.withResolvers()
         await page.route('**/automerge/operations', async route => {
@@ -666,7 +759,7 @@ for (const engine of [chromium, webkit]) it(`resolves saved comments and complet
           reply = page.waitForResponse('**/automerge/operations')
         } finally { release.resolve() }
         await (await reply).finished()
-        if (failCleanup) await page.evaluate(() => {
+        if (cleanup) await page.evaluate(() => {
           const remove = Storage.prototype.removeItem
           Storage.prototype.removeItem = function (key) {
             if (this === sessionStorage && key.endsWith(':pending')) {
@@ -677,10 +770,17 @@ for (const engine of [chromium, webkit]) it(`resolves saved comments and complet
           }
         })
         await switchTo(page, 'Test board')
-        if (failCleanup) {
+        if (cleanup) {
           await page.getByText(/Browser storage is unavailable/).first().waitFor()
-          await button('Retry saved request').click()
+          await eventually(async () => await field.inputValue() === '')
+          // Identical text, independently typed after the confirmed draft was cleared.
+          await field.fill('Cleanup only')
+          await field.blur()
+          if (cleanup === 'retry') await button('Retry saved request').click()
+          else await page.reload()
+          await field.waitFor()
           await button('Retry saved request').waitFor({ state: 'detached' })
+          assert.equal(await field.inputValue(), 'Cleanup only')
         }
         assert.equal(await button('Retry saved request').count(), 0)
         assert.ok(await button('New task').isEnabled())
@@ -696,9 +796,12 @@ for (const engine of [chromium, webkit]) it(`resolves saved comments and complet
       assert.equal((await task(taskId)).comments.filter(c => c.content === 'Submitted').length, 1)
       assert.equal(posts, 2)
       await field.fill('Cleanup only')
-      await confirmAway(button('Add comment'), true)
-      assert.equal(posts, 3, 'retrying local cleanup must not resend a confirmed operation')
-      assert.equal((await task(taskId)).comments.filter(c => c.content === 'Cleanup only').length, 1)
+      for (const cleanup of ['reload', 'retry']) {
+        const before = posts
+        await confirmAway(button('Add comment'), cleanup)
+        assert.equal(posts, before + 1, 'retrying local cleanup must not resend a confirmed operation')
+        assert.equal((await task(taskId)).comments.filter(c => c.content === 'Cleanup only').length, posts - 2)
+      }
     })
   })
 

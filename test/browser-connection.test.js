@@ -52,30 +52,59 @@ it('delivers a late confirmation only to the matching pending project, Actor and
   const operation = { operationId: 'first', actorId: 'alice', type: 'comment.add', payload: { text: 'Sent' } }
   const receipt = { operationId: 'stored-id' }
   const received = []
-  const stop = active.onConfirmation(value => received.push(value))
+  active.savePending(operation)
+  const stop = active.onOutcome(value => received.push(value))
   try {
+    active.savePending(null)
     for (const other of [{ ...config, workspaceId: 'workspace-b' }, { ...config, actorId: 'bob' }]) {
       const client = createConnection(other, options)
       client.savePending({ ...operation, actorId: other.actorId })
-      old.recordConfirmation(operation, receipt)
+      old.recordOutcome(operation, { confirmed: receipt })
       assert.equal(client.pending().confirmed, undefined)
     }
     for (const change of [{ operationId: 'next' }, { type: 'todo.add' }, { actorId: 'bob' }, { refusal: {} }]) {
       active.savePending({ ...operation, ...change })
-      old.recordConfirmation(operation, receipt)
+      old.recordOutcome(operation, { confirmed: receipt })
       assert.deepEqual(active.pending(), { ...operation, ...change })
     }
     active.savePending(operation)
     const write = options.drafts.setItem
     options.drafts.setItem = () => { throw new Error('quota') }
-    assert.throws(() => old.recordConfirmation(operation, receipt), /storage is unavailable/)
+    assert.throws(() => old.recordOutcome(operation, { confirmed: receipt }), /storage is unavailable/)
     assert.deepEqual(active.pending(), operation)
     options.drafts.setItem = write
     assert.deepEqual(received, [])
-    old.recordConfirmation(operation, receipt)
-    old.recordConfirmation(operation, receipt)
+    old.recordOutcome(operation, { confirmed: receipt })
+    old.recordOutcome(operation, { confirmed: receipt })
     assert.deepEqual(received, [{ ...operation, confirmed: receipt }])
     assert.deepEqual(createConnection(config, options).pending(), received[0])
+  } finally { stop() }
+})
+
+it('delivers late outcomes including removal without replacing another operation or a final reply', () => {
+  const options = { storage: storage(), drafts: storage() }
+  const old = createConnection(config, options)
+  const active = createConnection(config, options)
+  const operation = { operationId: 'one', actorId: 'alice', type: 'todo.complete' }
+  const refusal = { code: 'OPERATION_INTEGRITY_CONFLICT', message: 'Refused' }
+  const changes = []
+  active.savePending(operation)
+  const stop = active.onOutcome(value => changes.push(value))
+  try {
+    old.recordOutcome(operation, null)
+    assert.deepEqual(changes, [null])
+    for (const change of [{ operationId: 'two' }, { actorId: 'bob' }, { type: 'task.update' },
+      { confirmed: { operationId: 'stored' } }, { refusal }]) {
+      active.savePending({ ...operation, ...change })
+      old.recordOutcome(operation, null)
+      old.recordOutcome(operation, { refusal })
+      assert.deepEqual(active.pending(), { ...operation, ...change })
+    }
+    active.savePending(operation)
+    old.recordOutcome(operation, { refusal })
+    old.recordOutcome(operation, null)
+    assert.deepEqual(changes, [null, { ...operation, refusal }])
+    assert.deepEqual(active.pending(), { ...operation, refusal })
   } finally { stop() }
 })
 

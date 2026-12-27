@@ -170,9 +170,13 @@ and discussion intact and that switching to Activity and back preserves cards.
 A delayed comment receipt from a previous project visit must leave a newer
 draft intact after reload. In both browsers, a successful comment or Mark done
 reply received while another project is open should free New task without
-requiring Retry. If local cleanup fails, Retry should finish cleanup without
-posting again. `test/browser-connection.test.js` checks project, Actor and
-operation matching, refusal, duplicate replies and failed storage writes.
+requiring Retry. A definite rejection should free New task even if the user
+switches during the stale edit refresh. Permanent refusals must offer Discard
+and keep the draft, whether they arrive while away or after returning.
+If removing a confirmed request fails, both Retry and reload should finish
+cleanup without posting again or clearing an independently retyped identical
+comment. `test/browser-connection.test.js` checks project, Actor and operation
+matching, removal notifications, final replies and failed storage writes.
 Confirming a comment should write the remaining
 drafts to session storage once and preserve the other task's draft on reload.
 In the Goals conflict tests, both copies of a vein

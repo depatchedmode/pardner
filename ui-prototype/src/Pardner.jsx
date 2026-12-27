@@ -145,6 +145,10 @@ const FORM_SLOTS = ['task.update', 'task.handoff', 'todo.add', 'comment.add', 't
 const labelActor = (actor) =>
   actor ? `${actor.displayName || actor.handle} · ${actor.kind}` : 'Unassigned'
 
+const REJECTED_WITHOUT_WRITE = [
+  'STALE_UPDATE', 'CONFLICT_REQUIRES_RESOLUTION', 'INVALID_ARGUMENT', 'AMBIGUOUS_ACTOR',
+  'NOT_FOUND', 'FORBIDDEN', 'ALREADY_COMPLETED', 'REVISION_REQUIRED', 'OPERATION_ID_REUSED',
+]
 // Refusals the service gives every retry of the same request. The saved request is kept, with the refusal, until the
 // person discards it: an integrity conflict means its retry key already names more than one acknowledged request.
 const REFUSED_FOR_GOOD = ['OPERATION_INTEGRITY_CONFLICT', 'REVOKED']
@@ -583,6 +587,7 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
   const [busy, setBusy] = useState(false)
   const [confirmedOperation, setConfirmedOperation] = useState(null)
   const [pending, setPending] = useState(() => client.pending())
+  const failedCleanup = useRef(null)
   const retryFocus = useRef(null)
   // Where the last Mark done in My to-dos was pressed, so a Retry from the page notice lands back in the list.
   const markedRequest = useRef(null)
@@ -593,8 +598,11 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  useLayoutEffect(() => client.onConfirmation(confirmed => {
-    setPending(current => current?.operationId === confirmed.operationId && !current.refusal ? confirmed : current)
+  useLayoutEffect(() => client.onOutcome(outcome => {
+    setPending(current => {
+      if (!current || current.refusal || current.confirmed) return current
+      return !outcome || outcome.operationId === current.operationId ? outcome : current
+    })
   }), [client])
   const inflight = useRef(false)
   const docUpdates = useRef(0)
@@ -842,7 +850,10 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
       if (fromEditor) {
         saveDraft(payload.taskId, { ...readDraft(payload.taskId), pendingEdit: operation.operationId })
       }
-      client.savePending(operation)
+      // An earlier reply can settle this request just as Retry is pressed.
+      if (replay) {
+        if (!client.unresolved(operation)) return null
+      } else client.savePending(operation)
     } catch (failure) { setError(failure); return null }
     setPending(operation)
     inflight.current = true
@@ -852,40 +863,30 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
       const receipt = await request('/automerge/operations', operation)
       const stored = { operationId: receipt.operationId, taskId: receipt.result?.taskId }
       if (!mounted.current) {
-        client.recordConfirmation(operation, stored)
+        client.recordOutcome(operation, { confirmed: stored })
         return null
       }
+      if (replay && !client.unresolved(operation)) return null
       applyConfirmed(operation, stored, Boolean(replay))
       // Keep the retry disabled until the view can reflect the confirmed write.
       try { await refresh() } finally { setPending(null) }
       setError(null)
       return receipt
     } catch (failure) {
-      if (!mounted.current) return null
-      // A write rejection can arrive before the live update that made it stale.
-      if (failure.code === 'STALE_UPDATE' || failure.code === 'CONFLICT_REQUIRES_RESOLUTION') {
+      // The owner may change before the rejection or during the stale-view refresh.
+      if (mounted.current && (failure.code === 'STALE_UPDATE' || failure.code === 'CONFLICT_REQUIRES_RESOLUTION')) {
         try { await refresh() } catch { /* Keep the original rejection if the board cannot be read. */ }
       }
-      if (!mounted.current) return null
-      setError(failure)
-      // Definitive validation errors did not mutate; a new decision may follow.
-      if (
-        [
-          'STALE_UPDATE',
-          'CONFLICT_REQUIRES_RESOLUTION',
-          'INVALID_ARGUMENT',
-          'AMBIGUOUS_ACTOR',
-          'NOT_FOUND',
-          'FORBIDDEN',
-          'ALREADY_COMPLETED',
-          'REVISION_REQUIRED',
-          'OPERATION_ID_REUSED',
-        ].includes(failure.code)
-      ) {
-        try { client.savePending(null); setPending(null) } catch (storageFailure) { setError(storageFailure) }
-      } else if (REFUSED_FOR_GOOD.includes(failure.code)) {
-        const refused = { ...operation, refusal: { code: failure.code, message: failure.message } }
-        try { client.savePending(refused); setPending(refused) } catch (storageFailure) { setError(storageFailure) }
+      if (mounted.current) setError(failure)
+      try {
+        if (REJECTED_WITHOUT_WRITE.includes(failure.code)) {
+          client.recordOutcome(operation, null)
+        } else if (REFUSED_FOR_GOOD.includes(failure.code)) {
+          client.recordOutcome(operation, { refusal: { code: failure.code, message: failure.message } })
+        }
+        // No definite answer leaves the original request available for Retry.
+      } catch (storageFailure) {
+        if (mounted.current) setError(storageFailure)
       }
       return null
     } finally {
@@ -896,6 +897,16 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
   // What a confirmed request does to the view. `stored` holds the IDs the board gives it: the stored operation ID and
   // a created task's ID. `restored` also recognises an edit draft saved before drafts named their pending request.
   function applyConfirmed(operation, stored, restored) {
+    // Consume the receipt before changing any draft. If removal fails, persist
+    // that only cleanup remains so a later Retry or reload cannot clear new text.
+    let cleanupFailure
+    try { client.savePending(null) } catch (failure) {
+      const cleanup = { ...operation, confirmed: stored, cleanupOnly: true }
+      failedCleanup.current = operation.operationId
+      client.savePending(cleanup)
+      setPending(cleanup)
+      cleanupFailure = failure
+    }
     // A confirmed retry may arrive after the editor closed. Clear only the submitted draft.
     const target = outcomeSelectTarget(operation)
     if (target) {
@@ -936,17 +947,22 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
       setCreating(false)
       setSelected(stored.taskId)
     })
-    client.savePending(null)
+    if (cleanupFailure) throw cleanupFailure
   }
   // A late receipt can predate this mount or arrive after switching back. If browser
   // storage fails during cleanup, Retry repeats only cleanup, never the confirmed POST.
-  function finishConfirmation({ confirmed, ...operation }) {
-    try { applyConfirmed(operation, confirmed, true) } catch (failure) { setError(failure); return }
+  function finishConfirmation({ confirmed, cleanupOnly, ...operation }) {
+    try {
+      if (cleanupOnly) client.savePending(null)
+      else applyConfirmed(operation, confirmed, true)
+    } catch (failure) { setError(failure); return }
     setPending(null)
     setError(null)
   }
   useLayoutEffect(() => {
-    if (hasDoc && pending?.confirmed && !busy && !inflight.current) finishConfirmation(pending)
+    // A failed removal must wait for explicit Retry or a fresh mount.
+    if (!hasDoc || !pending?.confirmed || busy || inflight.current || failedCleanup.current === pending.operationId) return
+    finishConfirmation(pending)
   }, [hasDoc, pending, busy])
   // A create or task edit whose reply was lost can already show on the live board. Its own stored operation ID there
   // confirms it as the reply would have; that ID covers the payload, so a matching value from anyone else does not.
