@@ -1273,3 +1273,46 @@ for (const engine of [chromium, webkit]) it(`refreshes session expiry while a pr
       await profile.getByText('in 37 s without a report').waitFor({ timeout: 12000 })
     })
   })
+
+for (const engine of [chromium, webkit]) it(`keeps the newer People count and Tailcat status across overlapping resumes in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open, project }) => {
+      await open()
+      const release = Promise.withResolvers()
+      const first = []
+      for (const endpoint of ['join-requests', 'share']) {
+        const held = Promise.withResolvers()
+        first.push(held.promise)
+        let delay = true
+        await page.route('**/projects/' + project.id + '/' + endpoint, async route => {
+          const older = delay
+          delay = false
+          if (older) {
+            held.resolve(route.request())
+            await release.promise
+          }
+          const json = endpoint === 'join-requests' ? { requests: older ? [] : [{}] }
+            : { share: { on: !older, via: 'tailcat', role: 'hub', state: older ? 'off' : 'on' } }
+          await route.fulfill({ json })
+        })
+      }
+      const resume = () => page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+        document.dispatchEvent(new Event('visibilitychange'))
+        delete document.visibilityState
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      const people = page.getByRole('button', { name: 'People, 1 waiting to join' })
+      const sharing = page.locator('.tailcat-status')
+      await resume()
+      const delayed = await Promise.all(first)
+      try {
+        await resume()
+        await people.waitFor()
+        await sharing.waitFor()
+      } finally { release.resolve() }
+      for (const request of delayed) await (await request.response()).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      assert.deepEqual([await people.count(), await sharing.count()], [1, 1])
+    })
+  })

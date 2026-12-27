@@ -54,15 +54,21 @@ export function BoardStatus({ api, project, status, connected, heads }) {
     if (changing) return
     let live = true
     let timer = null
-    const load = () => api.share(projectId).then(result => {
-      if (!live) return
+    let requested = 0
+    let applied = 0
+    const load = async () => {
+      const order = ++requested
+      let result
+      try { result = await api.share(projectId) } catch { return }
+      if (!live || order < applied) return
+      applied = order
       const next = result.share ?? null
       const json = JSON.stringify(next)
       if (json !== lastShareJson.current) {
         lastShareJson.current = json
         setShare(next)
       }
-    }).catch(() => {})
+    }
     const start = () => {
       clearInterval(timer)
       timer = null

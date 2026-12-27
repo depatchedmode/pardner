@@ -172,6 +172,10 @@ draft intact after reload. In the Goals conflict tests, both copies of a vein
 share one verdict reason across edits, navigation and cancellation.
 After a failed **Mark done**, retrying by keyboard from Activity should
 return focus to the Activity tab when the request list is hidden.
+In both browsers, expanded to-do evidence should make no context requests
+during an unrelated change on Activity and refresh each open disclosure on
+return to Tasks. After scrolling down a long column, following a vein link
+from Goals should show the highest-priority task at the top.
 In `test/pardner-ui.test.js`, an Activity response containing a change with
 no timestamp must still show **Time unknown** alongside dated entries.
 Hover text on a dated operation must include its full local date and time.

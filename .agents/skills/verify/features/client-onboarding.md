@@ -111,6 +111,8 @@ draft onto a collaborator's newer save without reverting their field, focus,
 reported agent models and project switching. Delayed reconnect responses must
 preserve newer project details and presence. With a profile open, a change
 only to session expiry must still update the displayed time.
+When the tab resumes twice, delayed replies from the first refresh must
+leave the newer People count and Tailcat status intact.
 A second journey links a device
 from the identity step with a My device invitation and shows that Human
 invitations pasted there are refused before reaching the hub. A third journey

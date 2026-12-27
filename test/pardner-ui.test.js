@@ -2856,3 +2856,52 @@ it('refreshes Activity dates and tooltip times after a time zone change', async 
     assert.match(await page.locator('.activity .day').first().innerText(), /June 15/)
   })
 })
+
+for (const engine of [chromium, webkit]) it(`starts a vein board at its highest priority task when following a Goals link in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, { contextOptions: { viewport: { width: 1050, height: 690 } } }, async ({ page, operate, open }) => {
+      const { result: { veinId } } = await operate('vein.create', { title: 'Release checklist', goal: { title: 'Ship' } })
+      for (let i = 1; i <= 15; i++) {
+        await operate('task.create', { title: 'Review task ' + i, veinIds: [veinId], priority: i === 1 ? 'p0' : 'p2' })
+      }
+      await operate('task.create', { title: 'Unrelated task' })
+      await open()
+      const column = page.getByRole('region', { name: 'Open' })
+      assert.ok(await column.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop }) > 0)
+      await page.getByRole('tab', { name: 'Goals', exact: true }).click()
+      await page.getByRole('button', { name: 'Release checklist', exact: true }).click()
+      const first = column.locator('.task-card').first()
+      await first.waitFor()
+      assert.equal(await column.locator('.task-card').count(), 15)
+      assert.match(await first.innerText(), /Review task 1\b/)
+      assert.equal(await column.evaluate(el => el.scrollTop), 0)
+      assert.equal(await first.evaluate(card => card.getBoundingClientRect().top >= card.closest('.column').getBoundingClientRect().top), true)
+    })
+  })
+
+for (const engine of [chromium, webkit]) it(`suspends expanded to-do evidence while hidden and refreshes on return in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, operate, open, actorId }) => {
+      const { result: { taskId } } = await operate('task.create', { title: 'Watch this task' })
+      for (let i = 1; i <= 3; i++) await operate('todo.add', { taskId, to: actorId, text: 'Review ' + i })
+      await open()
+      await page.getByRole('button', { name: 'My to-dos' }).click()
+      const summaries = page.locator('.request-evidence summary')
+      await summaries.nth(2).waitFor()
+      for (const summary of await summaries.all()) await summary.click()
+      const evidence = page.getByText('No conflicts, linked commits or GitHub issues.')
+      await eventually(async () => await evidence.count() === 3)
+      await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+      await page.locator('.activity article').first().waitFor()
+      let reads = 0
+      page.on('request', request => {
+        if (new URL(request.url()).pathname.endsWith('/task/' + taskId + '/context')) reads++
+      })
+      await operate('task.create', { title: 'Unrelated task' })
+      await page.locator('.activity article').filter({ hasText: 'Unrelated task' }).first().waitFor()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      assert.equal(reads, 0)
+      await page.getByRole('tab', { name: 'Tasks', exact: true }).click()
+      await eventually(async () => reads === 3 && await evidence.count() === 3, 'Each open to-do should reload its evidence')
+    })
+  })

@@ -488,6 +488,18 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     setFailure(null)
     return next
   }, [api, project.id, applyPresence])
+  // The People panel and the poller refresh the same badge. A late response
+  // must not undo a newer count, even if that count was unchanged.
+  const latestRequests = useRef(0)
+  const refreshRequests = useCallback(async () => {
+    const order = ++requestOrder.current
+    try {
+      const result = await api.joinRequests(project.id)
+      if (order < latestRequests.current) return
+      latestRequests.current = order
+      setWaitingRequests(result.requests.length)
+    } catch { /* Keep the last known count during an outage. */ }
+  }, [api, project.id])
   useEffect(() => {
     let stopped = false
     let presenceTimer = null
@@ -502,10 +514,6 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
       }).catch(lost)
     }
     const pollProject = () => load().catch(lost)
-    // Requests this machine may approve; an outage or an agent-only client simply shows none.
-    const pollRequests = () => api.joinRequests(project.id).then(result => {
-      if (!stopped) setWaitingRequests(result.requests.length)
-    }, () => {})
     const clearTimers = () => {
       clearInterval(presenceTimer); presenceTimer = null
       clearInterval(projectTimer); projectTimer = null
@@ -516,7 +524,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
       if (stopped || document.visibilityState === 'hidden') return
       presenceTimer = setInterval(pollPresence, PRESENCE_POLL_MS)
       projectTimer = setInterval(pollProject, PROJECT_POLL_MS)
-      requestsTimer = setInterval(pollRequests, REQUESTS_POLL_MS)
+      requestsTimer = setInterval(refreshRequests, REQUESTS_POLL_MS)
     }
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
@@ -525,12 +533,12 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
         void pollPresence()
         // An open workspace already reloads the project as it reconnects.
         if (!latestDetails.current) void pollProject()
-        void pollRequests()
+        void refreshRequests()
         startTimers()
       }
     }
     load().catch(error => { if (!stopped) handle(error) })
-    void pollRequests()
+    void refreshRequests()
     startTimers()
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
@@ -538,7 +546,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
       clearTimers()
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [api, project.id, load, applyPresence, handle, onAuthLost, removed])
+  }, [api, project.id, load, applyPresence, refreshRequests, handle, onAuthLost, removed])
   useEffect(() => {
     const instance = createPresenceReporter({ api, projectId: project.id, onError: () => {} })
     reporter.current = instance
@@ -608,7 +616,6 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
       {remotePresenceUnavailable && <span className="muted small">Remote presence unavailable</span>}
     </div>
   ), [participants, index, current.actorId, openPeople, waitingRequests, remotePresenceUnavailable])
-  const refreshRequests = () => api.joinRequests(project.id).then(result => setWaitingRequests(result.requests.length), () => {})
   // If the owner loses every machine, nobody can remove or demote admins: suggest pairing a second one early.
   const ownMachines = details?.membership?.machines?.filter(machine => machine.personId === session.identity.id).length
   const suggestPairing = current.memberRole === 'owner' && ownMachines === 1 && !pairingDismissed

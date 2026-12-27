@@ -30,7 +30,7 @@ export function requestFocusTarget(requestIds) {
  * record holds yet, then the task's conflicts, commits and issue links, read from the task's context when opened and
  * labelled as the task's: none of them belongs to this request.
  */
-const RequestEntry = memo(function RequestEntry({ entry: item, actorName, disabled, heads, request, actor, onOpenTask, onMarkDone }) {
+const RequestEntry = memo(function RequestEntry({ entry: item, actorName, active, disabled, heads, request, actor, onOpenTask, onMarkDone }) {
   const [open, setOpen] = useState(false)
   const [context, setContext] = useState(null)
   const [failure, setFailure] = useState(null)
@@ -38,6 +38,12 @@ const RequestEntry = memo(function RequestEntry({ entry: item, actorName, disabl
   const { taskId } = item
   useEffect(() => {
     if (!open) return undefined
+    if (!active) {
+      // Keep the disclosure expanded, but read fresh evidence when the list returns.
+      setContext(null)
+      setFailure(null)
+      return
+    }
     let stale = false
     request(`/automerge/task/${taskId}/context${actor ? `?actor=${encodeURIComponent(actor)}` : ''}`).then(value => {
       if (stale) return
@@ -45,7 +51,7 @@ const RequestEntry = memo(function RequestEntry({ entry: item, actorName, disabl
       setFailure(null)
     }, error => { if (!stale) setFailure(error) })
     return () => { stale = true }
-  }, [open, taskId, actor, heads, request, attempt])
+  }, [active, open, taskId, actor, heads, request, attempt])
   const short = requestShortId(item.id)
   const title = item.title ?? taskId
   const valueText = (field, value) => field === 'assignee' ? (value ? actorName(value) : 'Unassigned')

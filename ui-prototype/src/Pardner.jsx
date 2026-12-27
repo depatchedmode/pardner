@@ -411,6 +411,7 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
   // Desktop task panels open below the client header so project controls stay reachable.
   const headerRef = useRef(null)
   const mainRef = useRef(null)
+  const boardViewport = useRef(null)
   const [headerHeight, setHeaderHeight] = useState(0)
   const [connectionError, setConnectionError] = useState(null)
   const connectionAlert = useRef(null)
@@ -548,8 +549,14 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     const saved = client.preferences().view
     return saved === 'goals' || saved === 'activity' ? saved : 'board'
   })
+  const resetColumns = useRef(false)
   useLayoutEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0
+    // A vein link opens a new list. Ordinary tab switches keep the board's place.
+    if (view === 'board' && resetColumns.current) {
+      resetColumns.current = false
+      for (const column of boardViewport.current?.querySelectorAll('.column') ?? []) column.scrollTop = 0
+    }
   }, [view])
   const [filter, setFilter] = useState(() => client.preferences().filter || '')
   const [stateFilter, setStateFilter] = useState(() => WORK_STATES.includes(client.preferences().stateFilter) ? client.preferences().stateFilter : '')
@@ -587,7 +594,6 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
   const headingFocusedFor = useRef(0)
   const newTaskButton = useRef(null)
   const viewNav = useRef(null)
-  const boardViewport = useRef(null)
   const panelWasOpen = useRef(false)
   const openPanel = (from, open) => {
     opener.current = from
@@ -991,7 +997,10 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     activityVersion: doc.activityPage?.version,
     activityRefreshing: doc.activityPage?.refreshing || doc.attribution?.summary?.activityRefreshing,
   } : null), [actors, doc, dates])
-  const showVein = useCallback(veinId => showBoard({ vein: veinId }), [showBoard])
+  const showVein = useCallback(veinId => {
+    resetColumns.current = true
+    showBoard({ vein: veinId })
+  }, [showBoard])
   const openActivityTask = useCallback((element, id) => openPanel(element, () => { setCreating(false); setSelected(id) }), [])
   const openTaskCard = useCallback(taskId => openPanel({ taskId }, () => { setSelected(taskId); setCreating(false) }), [])
   const openRequestTask = useCallback((element, taskId) => openPanel({ element, requestIds: entryPlace(element) }, () => {
@@ -1256,7 +1265,7 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
             <h2 tabIndex={-1}>My to-dos <span className="count">{requests.length}</span></h2>
             {requests.length === 0 ? emptyBoard : <ol>
               {requests.map(item => <RequestEntry key={item.id} entry={item} actorName={actorNameFor}
-                disabled={!actor || busy} heads={doc.heads.join(',')} request={request} actor={actor}
+                active={view === 'board'} disabled={!actor || busy} heads={doc.heads.join(',')} request={request} actor={actor}
                 onOpenTask={openRequestTask}
                 onMarkDone={markRequestDone} />)}
             </ol>}
