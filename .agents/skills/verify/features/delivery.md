@@ -77,6 +77,17 @@ assigns on the hub's machine and wakes an agent on another.
 `test/lifecycle-conformance.test.js` checks the local save barrier, an in-memory version and cancellation.
 When changing the scan, measure a 500-task goal after a comment, a task edit
 and a parent change. Check catch-up from an older version separately.
+Waits read the saved board without copying it and share one reading of each save
+(`lib/saved-board.js`). `test/workspace-wait-parity.test.js` checks that agents are
+told the same as by the earlier waits that each copied the board
+(`support/copying-waits.js`), over generated overlapping writes from three machines
+with memory ahead of the disk. `PARDNER_WAIT_SEEDS`, `PARDNER_WAIT_FIRST_SEED` and
+`PARDNER_WAIT_STEPS` widen it. Measure a save with writes overlapping it and 0, 1, 4
+and 32 agents waiting, and a comment edit and a vein rename with agents waiting on veins
+and goals: the cost must not grow with the number waiting. Writes overlap a save when
+they arrive from a linked machine or at a standalone `pardner serve`. A local client
+sends its own one at a time. Any member can also send thousands of changes made side by
+side: measure a save of 1,000 and 5,000 of them, which must not take longer than on `main`.
 
 For provider-bridge changes, inspect the relevant `test/bridge-*.test.js` and
 `test/codex-bridge-adapter.test.js` assertions; use synthetic fixtures first.
