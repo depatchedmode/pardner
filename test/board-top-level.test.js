@@ -188,3 +188,29 @@ it('a top-level map written concurrently with another is read as the one Automer
   assert.ok(snapshot.unreadable.some(item => item.kind === 'root' && item.id === 'threads' && item.concurrent === true && /2 values written concurrently/.test(item.reason)),
     'the concurrent values are not listed as such')
 })
+
+it('refuses an operation atomically if a map it writes is a scalar object, while unrelated damage permits saving', async () => {
+  for (const key of ['threads', 'threadFields', 'operations', 'operationRequests', 'mentions']) {
+    for (const scalar of [new A.ImmutableString('broken'), new Date(0), new Uint8Array([1]), new A.Counter(1)]) {
+      let doc = A.change(board().doc, draft => { draft[key] = scalar })
+      const initial = A.getHeads(doc)
+      let flushed = false
+      const repo = { persistedHeads: new Map(), async flush() { flushed = true; this.persistedHeads.set('board', A.getHeads(doc)) } }
+      const handle = { documentId: 'board', doc: () => doc, change: fn => { doc = A.change(doc, fn) } }
+      const workspace = new Workspace({ repo, handle, replicaId: 'replica-test' })
+      const request = { actorId: 'alice', operationId: 'task-operation', type: 'task.create', payload: { title: 'Keep me' } }
+      if (key === 'mentions') {
+        const result = await workspace.execute(request)
+        assert.equal(result.savedLocally, true)
+        const loaded = A.load(A.save(doc))
+        assert.ok(loaded.threads[result.result.taskId])
+        assert.ok(loaded.operations[result.operationId])
+        assert.equal(plain(loaded.operationRequests[request.operationId]), result.operationId)
+      } else {
+        await assert.rejects(workspace.execute(request), { code: 'UNREADABLE' }, key)
+        assert.equal(flushed, false)
+        assert.deepEqual(A.getHeads(doc), initial)
+      }
+    }
+  }
+})
