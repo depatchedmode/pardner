@@ -77,8 +77,12 @@ Run `node --test test/client-autostart.test.js` (also in `test:cli`) and
 launchctl. The tests start real scratch clients from the generated arguments,
 check that a running client keeps its settings across both handoffs, and
 check that stop unloads until up, a changed checkout is visible, and a failed
-bootstrap restores ordinary service. Setup needs a terminal and an answer
-before it can enable the item. An empty line accepts, while EOF declines.
+bootstrap restores ordinary service. After turning off the login item,
+the connection file must identify the replacement process. The restart test
+also returns the previous connection file for one probe of the reused port.
+The CLI must read the new settings before comparing startup flags.
+Setup needs a terminal and an answer before it can enable the item. An empty
+line accepts, while EOF declines.
 
 These tests cannot establish login, signal restart or logout behavior under
 real launchd. Check those separately on a Mac with a disposable data directory.

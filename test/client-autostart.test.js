@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import fs, { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -115,10 +116,12 @@ test('login item keeps the same client settings, pauses on stop, resumes on up a
   const stopped = await manage('status')
   assert.ok(stopped.installed && !stopped.loaded && !stopped.running && !stopped.clientRunning)
   await up()
-  assert.equal((await manage('status')).pid, (await connection()).pid)
+  const resumed = await connection()
+  assert.equal((await manage('status')).pid, resumed.pid)
   assert.equal(calls.filter(c => c === 'bootstrap').length, 2)
   await manage('off')
   const ordinary = await connection()
+  assert.notEqual(ordinary.pid, resumed.pid)
   assert.equal(ordinary.url, first.url)
   assert.equal(ordinary.settings.worktree, home)
   const off = await manage('status')
@@ -133,6 +136,38 @@ test('login item keeps the same client settings, pauses on stop, resumes on up a
     assert.deepEqual(state.setupAgent, { name: 'Build', harnessId: 'cursor', model: 'model-a', managedBy: 'T3' })
     assert.equal(state.publicUrl, 'https://hub.example.test')
   } finally { db.close() }
+})
+
+test('up waits for the replacement client’s settings when the old port answers before publication', { timeout: 60000 }, async t => {
+  const { data, run, up, connection } = await fixture(t)
+  await up({ 'http-port': '0', 'public-url': 'https://first.example.test' })
+  const first = await connection()
+  await run('stop')
+
+  // Let the first probe of the replacement see the previous file, as it can just before the atomic rename.
+  const read = fs.readFile
+  let stale = true
+  t.mock.method(fs, 'readFile', async (path, options) => {
+    const bytes = await read(path, options)
+    if (stale && path === join(data, 'client-connection.json') && JSON.parse(bytes).pid !== first.pid) {
+      stale = false
+      return JSON.stringify(first)
+    }
+    return bytes
+  })
+  syncBuiltinESMExports()
+  try {
+    const opened = await up({ 'public-url': 'https://replacement.example.test' })
+    assert.equal(opened.warnings, undefined, 'up must compare its flags with the replacement settings')
+    assert.equal(stale, false)
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+  const replacement = await connection()
+  assert.equal(replacement.url, first.url)
+  assert.equal(replacement.settings['public-url'], 'https://replacement.example.test')
+  assert.notEqual(replacement.pid, first.pid)
 })
 
 test('up warns about a different checkout, on replaces it, and off after stop stays stopped', { timeout: 60000 }, async t => {

@@ -1363,3 +1363,43 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
 and `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
+
+## Memory on open mapping review
+
+Only `lib/durable-repo.js` changed among the mapped files, and only where it
+decodes a stored document. `decodeSavedChunks` can now hand Automerge the same
+stored files as one batch of changes, which needs far less memory when a large
+snapshot has many loose changes behind it. When Automerge still runs out of
+memory, the open fails with `OUT_OF_MEMORY` instead of `DAMAGED_STORAGE`.
+
+- Decoding stays one synchronous call before the document's handle has any
+  content. It yields the same heads and the same document, so `mem`, `disk` and
+  `persistedHeads` start where they did.
+- It writes nothing, queues no job and arms no timer. Saves, compaction, the
+  persistence queue and shutdown are the same code.
+- A failed open still rejects, whichever code it carries, so no request is
+  admitted. For `OUT_OF_MEMORY` the handle is left loading, because Automerge
+  usually refuses every later call; the process that asked ends.
+
+Re-reviewed `SyncUp`, `PersistRun`, `BackgroundEnqueue`, `StoreCloseBegin` and
+`StoreCloseComplete`: no guard, effect, atomicity note, anchor, invariant,
+witness or mutation text changed.
+
+## Split values mapping review
+
+Only `lib/durable-repo.js` changed among the mapped files. Before a document
+receives a large sync message, its values are split into smaller blocks of memory
+(`lib/split-values.js`), because Automerge 3.3 to 3.6 can otherwise use gigabytes
+for the message. The mapping does not cover `lib/split-values.js`.
+
+- The split is one synchronous step before Repo's own receive. It puts some keys
+  in one transaction and rolls that back, so the document has the same heads,
+  contents and saved bytes after it. No change is made, announced or saved.
+- The receive itself is Repo's and Automerge's, unchanged: the access check, the
+  heads that move, the save and the acknowledgement (`SyncUp`, `SyncDown`).
+- Saving, the persistence queue, compaction and shutdown are untouched
+  (`PersistRun`, `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`).
+
+Re-reviewed `SyncUp`, `SyncDown`, `PersistRun`, `BackgroundEnqueue`,
+`StoreCloseBegin` and `StoreCloseComplete`: no guard, effect, atomicity note,
+anchor, invariant, witness or mutation text changed.

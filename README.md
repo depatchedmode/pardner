@@ -596,7 +596,8 @@ Sync is not backup. The [recovery guide](docs/PARDNER-CLIENT-RECOVERY.md) covers
 export, cold backups, removing a device and restoring a host at its existing
 address. A stored chunk that fails validation stops the open with
 `DAMAGED_STORAGE` and leaves every file as it is, to be restored from a cold
-backup.
+backup. `OUT_OF_MEMORY` is different: the files are intact, and the board needs
+more memory than this version can use, so there is nothing to restore.
 
 ## Development
 

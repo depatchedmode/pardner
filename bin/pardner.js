@@ -27,4 +27,6 @@ try {
   process.stdout.write(`${JSON.stringify(result)}\n`)
   process.stderr.write(`${result.error.code}: ${result.error.message}\n`)
   process.exitCode = 1
+  // Automerge has stopped, so nothing left in this process can finish. Repo's timers would hold it open for a minute.
+  if (error.code === 'OUT_OF_MEMORY') process.stdout.write('', () => process.exit())
 }
