@@ -41,8 +41,8 @@ const groups = [
   },
   {
     name: 'persistence', scripts: ['test:qualification', 'test:runtime'], qualification: 'Disk persistence and directory ownership',
-    files: names(`lib/atomic-file.js lib/durable-repo.js lib/heads.js lib/nodefs-storage-adapter.js lib/storage-key.js lib/storage-lease.js lib/private-state.js lib/sync-guard.js
-      support/persistence-process.js support/open-process.js support/soft-due-board.js support/storage-fixtures.js`),
+    files: names(`lib/atomic-file.js lib/durable-repo.js lib/heads.js lib/nodefs-storage-adapter.js lib/storage-key.js lib/storage-lease.js lib/private-state.js lib/stored-chunks.js lib/split-values.js lib/sync-guard.js
+      support/persistence-process.js support/open-process.js support/open-memory-process.js support/received-batch-process.js support/soft-due-board.js support/storage-fixtures.js`),
   },
   {
     name: 'transport', scripts: ['test:qualification', 'test:runtime', 'test:cli', 'test:ui'], qualification: 'Offline reopen, authenticated transport, or acknowledgement ordering',
@@ -312,7 +312,7 @@ export function planForFiles(files, { base = null, head = null, repository = nul
     verify: changed.some(path => classifyPath(path)?.name !== 'guidance'),
     qualification: { required: triggers.length > 0, triggers, reviewRequired },
     tiers: {
-      routine: { scripts, focusedCommands: [...focused.keys()], verify: 'npm run verify', note: '`test:qualification` is a focused regression suite that belongs to routine verification; it is not the deliberate qualification tier.' },
+      routine: { scripts, focusedCommands: [...focused.keys()], verify: 'npm run verify', note: '`test:qualification` is a focused regression suite that belongs to routine verification; it is not the deliberate qualification tier. `npm run verify` runs every test in `scripts` and every `node --test` command here, so do not run both on the same code.' },
       deliberate: { command: qualificationCommand, required: triggers.length > 0, note: 'Run only when qualification is explicitly requested; a trigger records the obligation, it does not run the gate.' },
     },
     semanticReview: changed,

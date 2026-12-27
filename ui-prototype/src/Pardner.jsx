@@ -1,4 +1,4 @@
-import { Fragment, cloneElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { OUTCOMES, STATE_LABELS as LABELS, WORK_STATES } from '@pardner/domain-vocab'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { Dialog, DialogContent } from '@ui-sdk/react/dialog'
@@ -1739,6 +1739,25 @@ function PickupEntry({ row, lookups, taskId, canWrite, submit, sessionRef }) {
   </div>
 }
 
+// History can arrive between a native edit and React reading it. Reuse the field on
+// unrelated renders so React doesn't write the previous message over that edit.
+const CommentInput = memo(function CommentInput({ fieldRef, message, onMessageChange, setFocused, hasHint }) {
+  return (
+    <textarea
+      ref={fieldRef}
+      aria-label="Comment"
+      rows={2}
+      required
+      value={message}
+      onChange={(event) => onMessageChange(event.target.value)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      aria-describedby={hasHint ? 'comment-mention-hint' : undefined}
+      placeholder="Share progress or mention an Actor with @handle"
+    />
+  )
+})
+
 function TaskDetail({
   verdictDrafts,
   pickupSession,
@@ -2374,7 +2393,7 @@ function TaskDetail({
 
 function CommentComposer({ drafts, taskId, actors, submit, canWrite, primary, notice, button, refocus }) {
   const message = useStored(drafts, current => current.get(taskId) ?? '')
-  const setMessage = text => drafts.set(current => putDraft(current, taskId, text))
+  const setMessage = useCallback(text => drafts.set(current => putDraft(current, taskId, text)), [drafts, taskId])
   const [focused, setFocused] = useState(false)
   // A restored form says so until its text is gone; text typed after the panel opened is not marked.
   const [restored, setRestored] = useState(() => message.trim() !== '')
@@ -2396,18 +2415,8 @@ function CommentComposer({ drafts, taskId, actors, submit, canWrite, primary, no
       </RestoredDraft>}
       <label>
         Comment
-        <textarea
-          ref={field}
-          aria-label="Comment"
-          rows={2}
-          required
-          value={message}
-          onChange={(event) => setMessage(event.target.value)}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          aria-describedby={hint ? 'comment-mention-hint' : undefined}
-          placeholder="Share progress or mention an Actor with @handle"
-        />
+        <CommentInput fieldRef={field} message={message} onMessageChange={setMessage}
+          setFocused={setFocused} hasHint={Boolean(hint)} />
       </label>
       {hint && <p id="comment-mention-hint" className="muted mention-hint">{hint}</p>}
       {notice}

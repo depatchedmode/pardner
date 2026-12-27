@@ -169,6 +169,9 @@ edit in both browsers and counts the components React ran: a key may draw only i
 form, and in Chromium may restyle only a few elements. Comment drafts must reach
 sessionStorage with each key and stay separate per task and per tab, and a comment or
 New task draft must go only once Retry confirms it.
+The comment input tests release the task’s History response during the first input
+event in both browsers. Typing one character at a time and filling the field at once
+must leave the full text visible, enable **Add comment** and save exactly that text once.
 Inspect the resulting UI for presentation changes.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to
 move between Tasks, Goals and Activity. It verifies selection, focus and which

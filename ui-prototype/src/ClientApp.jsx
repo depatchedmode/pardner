@@ -208,6 +208,10 @@ function IdentityStep({ api, session, onDone }) {
 /** An approved join downloads the project before it opens; the client answers each poll with the latest progress. */
 const downloadingJoin = (error, join) => ({ ...(error.details?.join ?? join), progress: error.details?.progress ?? null })
 
+/** The downloaded project cannot be opened, and trying again would not change that. While the client waits to retry, it names this as the cause. */
+const CANNOT_OPEN = new Set(['DAMAGED_STORAGE', 'OUT_OF_MEMORY'])
+const cannotOpen = error => CANNOT_OPEN.has(error.code) || CANNOT_OPEN.has(error.details?.cause)
+
 /** Join with a pasted invitation. Only a digest and the attempt ID are stored, never the invitation,
  *  so a reload and re-paste resumes the same recipient-bound attempt. A new machine then waits for
  *  approval: the form polls the same attempt and shows its confirmation code once the approver opens it. */
@@ -242,7 +246,7 @@ function JoinForm({ api, identityId, label, invitationLabel = 'Invitation', acti
       } catch (error) {
         if (stopped) return
         if (error.code === 'FIRST_DOWNLOAD_PENDING') setWaiting(current => current && { ...current, join: downloadingJoin(error, current.join), outage: null })
-        else if (!error.status || error.status >= 500) setWaiting(current => current && { ...current, outage: error })
+        else if (!cannotOpen(error) && (!error.status || error.status >= 500)) setWaiting(current => current && { ...current, outage: error })
         else failed(error)
       }
     }, JOIN_POLL_MS)
