@@ -58,7 +58,7 @@ const groups = [
   },
   {
     name: 'workspace-wait', scripts: ['test:runtime', 'test:cli'],
-    files: names('lib/board-version.js lib/workspace-wait.js lib/wait-client.js'),
+    files: names('lib/board-version.js lib/workspace-wait.js lib/saved-board.js lib/wait-client.js support/copying-waits.js'),
   },
   {
     name: 'domain', scripts: ['test:runtime', 'test:qualification', 'test:cli'],
