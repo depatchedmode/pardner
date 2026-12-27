@@ -2832,6 +2832,30 @@ for (const engine of [chromium, webkit]) it(`returns keyboard focus to Activity 
     })
   })
 
+for (const engine of [chromium, webkit]) it(`refreshes idle Activity after a same-zone clock correction in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open, operate, project }) => {
+      await operate('task.create', { title: 'Check the day' })
+      const noon = await page.evaluate(() => new Date().setHours(12, 0, 0, 0))
+      await page.clock.setFixedTime(noon)
+      await open()
+      await page.getByRole('button', { name: 'Not now', exact: true }).click()
+      await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+      const heading = page.locator('.activity .day').first()
+      assert.equal(await heading.innerText(), 'Today')
+      const tomorrow = await page.evaluate(() => new Date().setHours(36, 0, 0, 0))
+      // Let presence settle, then change only wall time, leaving the midnight timer and focus alone.
+      const poll = () => page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/' + project.id + '/presence'))
+      await poll()
+      await page.clock.setFixedTime(tomorrow)
+      await poll()
+      await eventually(async () => await heading.innerText() === 'Yesterday', 'a forward correction should update Today', 3000)
+      await page.clock.setFixedTime(noon)
+      await poll()
+      await eventually(async () => await heading.innerText() === 'Today', 'a backward correction should restore Today', 3000)
+    })
+  })
+
 it('refreshes Activity dates and tooltip times after a time zone change', { timeout: 60000 }, async () => {
   await withClientWorkspace(chromium, {}, async ({ page, open, operate, project }) => {
     const cdp = await page.context().newCDPSession(page)

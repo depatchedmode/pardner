@@ -210,6 +210,8 @@ no timestamp must still show **Time unknown** alongside dated entries.
 Hover text on a dated operation must include its full local date and time.
 On an idle Activity page, **Today** should become **Yesterday** when the
 browser clock crosses local midnight, without a board edit or tab change.
+In both browsers, moving the clock forward or backward a day in the same time zone
+should update the heading on the next presence poll without switching tabs.
 Chromium also changes time zones with the page open and checks day headings
 and hover text when opening Activity, when the window regains focus and
 while the visible tab stays idle through unchanged presence polls.

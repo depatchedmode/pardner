@@ -495,7 +495,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   // The People panel and the poller refresh the same badge. A late response
   // must not undo a newer count, even if that count was unchanged.
   const latestRequests = useRef(0)
-  // Workspace rechecks its local zone when we already wake for presence, even on a network failure.
+  // Workspace rechecks its local date and time zone when we already wake for presence, even on a network failure.
   const clockListener = useRef(null)
   const subscribeClock = useCallback(listener => {
     clockListener.current = listener

@@ -35,10 +35,9 @@ const ACTIVITY_PAGE = 100
 const DRAFT_DEBOUNCE_MS = 150
 const PRIORITY_RANK = Object.assign(Object.create(null), { p0: 0, p1: 1, p2: 2, p3: 3 })
 const priorityRank = priority => PRIORITY_RANK[priority] ?? 99
-// Share formatters across rows, but never across a change of the browser's local time zone.
-const localTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
-function dateFormats(timeZone) {
-  const format = options => new Intl.DateTimeFormat(undefined, { timeZone, ...options }).format
+// Share the browser's local formatters across rows until the day or time zone changes.
+function dateFormats() {
+  const format = options => new Intl.DateTimeFormat(undefined, options).format
   const day = { weekday: 'long', month: 'long', day: 'numeric' }
   const medium = format({ dateStyle: 'medium', timeStyle: 'short' })
   return {
@@ -52,6 +51,7 @@ function dateFormats(timeZone) {
 }
 const dayStart = date => new Date(date.getFullYear(), date.getMonth(), date.getDate())
 const dayKey = date => Number.isFinite(date.getTime()) ? date.getFullYear() * 10000 + date.getMonth() * 100 + date.getDate() : 'unknown'
+const localCalendar = () => `${dayKey(new Date())} ${Intl.DateTimeFormat().resolvedOptions().timeZone}`
 function dayHeading(date, now, dates) {
   const days = Math.round((dayStart(now) - dayStart(date)) / 86400000)
   if (days === 0) return 'Today'
@@ -1045,8 +1045,9 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
   const visibleEvents = useMemo(() => (doc
     ? sortEvents(activityRows({ activity: feed.entries, attribution: doc.attribution }))
     : []), [doc, feed.entries])
-  const timeZone = useSyncExternalStore(session.subscribeClock, localTimeZone)
-  const dates = useMemo(() => dateFormats(timeZone), [timeZone])
+  // A wall-clock correction can cross a date boundary without firing the midnight timer.
+  const calendar = useSyncExternalStore(session.subscribeClock, localCalendar)
+  const dates = useMemo(dateFormats, [calendar])
   // Unchanged polls leave Activity idle. Recompute relative headings at the next
   // local midnight (including short and long days) and reschedule on resume.
   const [dayGeneration, setDayGeneration] = useState(0)
@@ -1056,7 +1057,7 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
     const timer = setTimeout(() => setDayGeneration(value => value + 1), midnight - now)
     return () => clearTimeout(timer)
-  }, [view, timeZone, retryGeneration, dayGeneration])
+  }, [view, calendar, retryGeneration, dayGeneration])
   const lookups = useMemo(() => (doc ? {
     dates,
     actors, tasks: doc.tasks, veins: doc.veins, goals: doc.goals, comments: doc.comments,
