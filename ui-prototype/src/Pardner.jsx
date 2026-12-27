@@ -1762,12 +1762,13 @@ function PickupEntry({ row, lookups, taskId, canWrite, submit, sessionRef }) {
 }
 
 const CommentInput = memo(function CommentInput({ fieldRef, message, onMessageChange, setFocused, hasHint }) {
-  // A receipt can clear the draft between a native edit and React reading it.
-  // Let the browser own the live value. Only clear text we last saw in React.
-  const previousMessage = useRef(message)
+  // Restore or clear the field only if it still matches the last draft React saw.
+  // A receipt can arrive between a native edit and its input handler. Keeping
+  // the textarea uncontrolled also avoids rewriting its default text on every key.
+  const previousMessage = useRef('')
   useLayoutEffect(() => {
     const field = fieldRef.current
-    if (!message && field.value === previousMessage.current) field.value = ''
+    if (field.value === previousMessage.current && field.value !== message) field.value = message
     previousMessage.current = message
   }, [fieldRef, message])
   return (
@@ -1776,7 +1777,6 @@ const CommentInput = memo(function CommentInput({ fieldRef, message, onMessageCh
       aria-label="Comment"
       rows={2}
       required
-      defaultValue={message}
       onChange={(event) => onMessageChange(event.target.value)}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
