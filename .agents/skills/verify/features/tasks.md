@@ -164,6 +164,9 @@ the warning that the draft couldn't be kept on this device, and it goes once a w
 succeeds. A comment or handoff refused for good shows its text beside **Discard saved
 request** after a reload; after discarding and another reload the draft, as typed or
 edited, is still editable and sends exactly one write.
+The comment input tests release the task’s History response during the first input
+event in both browsers. Typing one character at a time and filling the field at once
+must leave the full text visible, enable **Add comment** and save exactly that text once.
 Inspect the resulting UI for presentation changes.
 The draft tests also check that typing and unchanged polls leave the board
 and discussion intact and that switching to Activity and back preserves cards.

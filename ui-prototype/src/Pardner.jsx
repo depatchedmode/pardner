@@ -2043,6 +2043,25 @@ function PickupEntry({ row, lookups, taskId, canWrite, submit, sessionRef }) {
   </div>
 }
 
+// History can arrive between a native edit and React reading it. Reuse the field on
+// unrelated renders so React doesn't write the previous message over that edit.
+const CommentInput = memo(function CommentInput({ fieldRef, message, onMessageChange, setFocused, hasHint, flush }) {
+  return (
+    <textarea
+      ref={fieldRef}
+      aria-label="Comment"
+      rows={2}
+      required
+      value={message}
+      onChange={(event) => onMessageChange(event.target.value)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => { setFocused(false); flush() }}
+      aria-describedby={hasHint ? 'comment-mention-hint' : undefined}
+      placeholder="Share progress or mention an Actor with @handle"
+    />
+  )
+})
+
 function CommentComposer({ taskId, actors, canWrite, secondary, commentDraftStore, confirmedOperation, submit, notice }) {
   const [message, setMessage] = useState(() => commentDraftStore.read(taskId))
   const [commentFocused, setCommentFocused] = useState(false)
@@ -2061,10 +2080,10 @@ function CommentComposer({ taskId, actors, canWrite, secondary, commentDraftStor
       setMessage(commentDraftStore.read(taskId))
     }
   }, [confirmedOperation, taskId, commentDraftStore])
-  const updateMessage = (text, opts) => {
+  const updateMessage = useCallback((text, opts) => {
     setMessage(text)
     commentDraftStore.write(taskId, text, opts)
-  }
+  }, [taskId, commentDraftStore])
   const hint = mentionHint(unmatchedHandles(message, actors, { focused: commentFocused }))
   return (
     <form className="comment-composer"
@@ -2082,18 +2101,8 @@ function CommentComposer({ taskId, actors, canWrite, secondary, commentDraftStor
       </RestoredDraft>}
       <label>
         Comment
-        <textarea
-          ref={commentField}
-          aria-label="Comment"
-          rows={2}
-          required
-          value={message}
-          onChange={(event) => updateMessage(event.target.value)}
-          onFocus={() => setCommentFocused(true)}
-          onBlur={() => { setCommentFocused(false); commentDraftStore.flush() }}
-          aria-describedby={hint ? 'comment-mention-hint' : undefined}
-          placeholder="Share progress or mention an Actor with @handle"
-        />
+        <CommentInput fieldRef={commentField} message={message} onMessageChange={updateMessage}
+          setFocused={setCommentFocused} hasHint={Boolean(hint)} flush={commentDraftStore.flush} />
       </label>
       {hint && <p id="comment-mention-hint" className="muted mention-hint">{hint}</p>}
       {notice}
