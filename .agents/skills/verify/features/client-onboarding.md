@@ -108,7 +108,10 @@ malformed harness IDs are refused at join and agent grant.
 WebKit journeys use two real local client services for private opening, identity,
 start/join, hidden invitations, remote saved edits, draft isolation, rebasing a
 draft onto a collaborator's newer save without reverting their field, focus,
-reported agent models and project switching. A second journey links a device
+reported agent models and project switching. Delayed reconnect responses must
+preserve newer project details and presence. With a profile open, a change
+only to session expiry must still update the displayed time.
+A second journey links a device
 from the identity step with a My device invitation and shows that Human
 invitations pasted there are refused before reaching the hub. A third journey
 shows the loopback-only refusal and an unreachable-invitation join under human

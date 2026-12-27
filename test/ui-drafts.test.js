@@ -10,6 +10,13 @@ const RESTORED = 'Restored your unsaved draft. It isn’t on the board yet.'
 const ESCAPE_NOTE = 'Escape doesn’t close the panel while this field has text.'
 const LAST_PROJECT = 'pardner:client:last-project'
 
+async function switchTo(page, name) {
+  await page.getByRole('button', { name: /^Project: .+\. Switch project$/ }).click()
+  await page.getByRole('menuitemradio', { name: new RegExp(`^${name}`) }).click()
+  await page.getByRole('button', { name: `Project: ${name}. Switch project` }).waitFor({ timeout: 30000 })
+  await page.getByRole('button', { name: /^Project status, / }).waitFor({ timeout: 30000 })
+}
+
 /**
  * Runs `kind(board)` through each event and checks that every draft came back, marked as restored. A diagnostic line
  * records the cells in EVENTS order: K kept, L lost, E the step failed; Y or N whether the restored draft was marked.
@@ -31,12 +38,6 @@ async function walkDrafts(t, engine, kind) {
         tab: name => page.getByRole('navigation', { name: 'Workspace views' }).getByRole('tab', { name, exact: true }),
       }
       const { start, typed, field, elsewhere, reopen, read, discard } = kind(board)
-      const switchTo = async name => {
-        await page.getByRole('button', { name: /^Project: .+\. Switch project$/ }).click()
-        await page.getByRole('menuitemradio', { name: new RegExp(`^${name}`) }).click()
-        await page.getByRole('button', { name: `Project: ${name}. Switch project` }).waitFor({ timeout: 30000 })
-        await page.getByRole('button', { name: /^Project status, / }).waitFor({ timeout: 30000 })
-      }
       const leave = {
         'escape in text': () => field().press('Escape'),
         'escape elsewhere': async () => { await elsewhere().focus(); await page.keyboard.press('Escape') },
@@ -48,7 +49,7 @@ async function walkDrafts(t, engine, kind) {
           await details.getByRole('heading', { name: 'Another card', exact: true }).waitFor()
           await board.tab('Tasks').click()
         },
-        'project switch': async () => { await switchTo('Other board'); await switchTo('Test board') },
+        'project switch': async () => { await switchTo(page, 'Other board'); await switchTo(page, 'Test board') },
         reload: async () => {
           await page.reload()
           await page.getByRole('button', { name: /^Project status, / }).waitFor({ timeout: 30000 })
@@ -597,5 +598,39 @@ for (const engine of [chromium, webkit]) it(`bails out of identical idle polls a
       await card.waitFor()
       assert.equal(await page.evaluate(id => document.querySelector(`.task-card[data-task-id="${id}"]`) === window.__cardEl, taskId), true,
         'switching Activity -> Tasks keeps the existing board card mounted')
+    })
+  })
+
+for (const engine of [chromium, webkit]) it(`keeps a newer comment across a late receipt from a previous project visit in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open, operate, call, project }) => {
+      await operate('task.create', { title: 'Draft home' })
+      await call('/projects', { name: 'Other board', operationId: 'other-board' })
+      await page.addInitScript(([key, id]) => localStorage.setItem(key, id), [LAST_PROJECT, project.id])
+      await open()
+      const held = Promise.withResolvers()
+      const release = Promise.withResolvers()
+      await page.route('**/automerge/operations', async route => {
+        const response = await route.fetch()
+        held.resolve()
+        await release.promise
+        await route.fulfill({ response })
+      }, { times: 1 })
+      const field = page.getByLabel('Comment', { exact: true })
+      await page.locator('.task-card').click()
+      await field.fill('Submitted')
+      await page.getByRole('button', { name: 'Add comment' }).click()
+      const reply = page.waitForResponse('**/automerge/operations')
+      try {
+        await held.promise
+        await switchTo(page, 'Other board')
+        await switchTo(page, 'Test board')
+        await field.fill('New unsent draft')
+        await field.blur()
+      } finally { release.resolve() }
+      await (await reply).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await page.reload()
+      assert.equal(await field.inputValue(), 'New unsent draft')
     })
   })

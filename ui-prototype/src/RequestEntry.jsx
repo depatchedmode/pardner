@@ -20,7 +20,7 @@ export function entryPlace(element) {
 /** In My to-dos, the task button of the first of `requestIds` still listed, else the list heading. */
 export function requestFocusTarget(requestIds) {
   const list = document.querySelector('.requests')
-  if (!list) return null
+  if (!list || list.closest('[hidden]')) return null
   return requestIds.map(id => list.querySelector(`li[data-request-id="${CSS.escape(id)}"] > .request-task`)).find(Boolean)
     ?? list.querySelector('h2')
 }

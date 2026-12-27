@@ -1213,3 +1213,63 @@ it('tells a person who pastes an invitation into the project name field to join 
     await advice.waitFor({ state: 'detached' })
   })
 })
+
+for (const engine of [chromium, webkit]) it(`keeps newer project details when an older refresh finishes last in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open, project }) => {
+      await open()
+      const url = '**/projects/' + project.id
+      const held = Promise.withResolvers()
+      const release = Promise.withResolvers()
+      let first = true
+      await page.route(url, async route => {
+        const delay = first
+        first = false
+        const response = await route.fetch()
+        const json = await response.json()
+        json.presence = { ...json.presence, available: !delay }
+        if (delay) {
+          held.resolve(route.request())
+          await release.promise
+        } else json.project.name = 'New name'
+        await route.fulfill({ response, json })
+      })
+      const updated = page.getByRole('button', { name: 'Project: New name. Switch project' })
+      // Hold the first reconnect until the second one has already updated the header.
+      const resume = () => page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await resume()
+      const older = await held.promise
+      const late = page.waitForResponse(response => response.request() === older)
+      try {
+        await resume()
+        await updated.waitFor({ timeout: 10000 })
+      } finally { release.resolve() }
+      await (await late).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      assert.equal(await updated.count(), 1)
+      assert.equal(await page.getByText('Remote presence unavailable').count(), 0)
+    })
+  })
+
+for (const engine of [chromium, webkit]) it(`refreshes session expiry while a profile stays open in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open, actorId, project }) => {
+      let ttlMs = 42000
+      const snapshot = () => ({ actors: [{ actorId, state: 'active', sessions: [
+        { sessionId: 'one', state: 'active', kind: 'browser', ttlMs },
+      ] }] })
+      await page.route('**/projects/' + project.id, async route => {
+        const response = await route.fetch()
+        await route.fulfill({ response, json: { ...await response.json(), presence: snapshot() } })
+      })
+      await page.route('**/projects/' + project.id + '/presence', route => route.fulfill({ json: snapshot() }))
+      await open()
+      await page.getByRole('button', { name: /^People(?:,|$)/ }).click()
+      await page.locator('.member-list > li summary').first().click()
+      await page.getByRole('button', { name: 'View profile' }).first().click()
+      const profile = page.locator('.profile-dialog')
+      await profile.getByText('in 42 s without a report').waitFor()
+      ttlMs = 37000
+      await profile.getByText('in 37 s without a report').waitFor({ timeout: 12000 })
+    })
+  })

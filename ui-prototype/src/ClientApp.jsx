@@ -457,30 +457,34 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   const [waitingRequests, setWaitingRequests] = useState(0)
   const [pairingDismissed, setPairingDismissed] = useState(() => { try { return localStorage.getItem(PAIRING_DISMISSED(project.id)) === 'true' } catch { return false } })
   const reporter = useRef(null)
-  const lastDetailsSig = useRef(null)
-  const lastPresenceSig = useRef(null)
+  // Project responses include presence. Order both endpoints together, but allow
+  // fresh details through even when a newer presence poll has already finished.
+  const requestOrder = useRef(0)
+  const latestDetails = useRef(null)
   const latestPresence = useRef(null)
   // Losing this project's membership is a project fact, shown as removed; only a lost browser session signs out (#154).
   const removed = useCallback(() => { void refreshSession().catch(() => {}) }, [refreshSession])
   const handle = useCallback(error => {
     if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed(); else setFailure(error)
   }, [onAuthLost, removed])
-  const applyPresence = useCallback(next => {
-    latestPresence.current = next
-    const sig = presenceSignature(next)
-    if (sig !== lastPresenceSig.current) {
-      lastPresenceSig.current = sig
-      setPresence(next)
-    }
+  const applyPresence = useCallback((next, order) => {
+    const previous = latestPresence.current
+    if (previous && order < previous.order) return
+    const signature = presenceSignature(next)
+    latestPresence.current = { order, signature, value: next }
+    if (signature !== previous?.signature) setPresence(next)
+    // Session expiry changes on every poll. Only the open profile displays it.
+    setProfile(current => current && { ...current, entry: presenceIndex(next).get(current.actorId) })
   }, [])
   const load = useCallback(async () => {
+    const order = ++requestOrder.current
     const next = await api.project(project.id)
-    const nextDetailsSig = detailsSignature(next)
-    if (nextDetailsSig !== lastDetailsSig.current) {
-      lastDetailsSig.current = nextDetailsSig
-      setDetails(next)
-    }
-    if (next.presence) applyPresence(next.presence)
+    const previous = latestDetails.current
+    if (previous && order < previous.order) return previous.value
+    const signature = detailsSignature(next)
+    latestDetails.current = { order, signature, value: next }
+    if (signature !== previous?.signature) setDetails(next)
+    if (next.presence) applyPresence(next.presence, order)
     setFailure(null)
     return next
   }, [api, project.id, applyPresence])
@@ -491,9 +495,12 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     let requestsTimer = null
     // A revoked or expired session ends here too, without waiting for the board's socket; so does a removal.
     const lost = error => { if (stopped) return; if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed() }
-    const pollPresence = () => api.presence(project.id).then(next => {
-      if (!stopped) applyPresence(next)
-    }).catch(lost)
+    const pollPresence = () => {
+      const order = ++requestOrder.current
+      return api.presence(project.id).then(next => {
+        if (!stopped) applyPresence(next, order)
+      }).catch(lost)
+    }
     const pollProject = () => load().catch(lost)
     // Requests this machine may approve; an outage or an agent-only client simply shows none.
     const pollRequests = () => api.joinRequests(project.id).then(result => {
@@ -516,7 +523,8 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
         clearTimers()
       } else {
         void pollPresence()
-        void pollProject()
+        // An open workspace already reloads the project as it reconnects.
+        if (!latestDetails.current) void pollProject()
         void pollRequests()
         startTimers()
       }
@@ -567,8 +575,8 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     return you ? [you, ...others] : others
   }, [actors, actorsById, current.actorId, index])
   const openProfile = useCallback((actor, element) => {
-    if (latestPresence.current) setPresence(latestPresence.current)
-    setProfile({ actorId: actor.id, returnFocus: element })
+    const entry = presenceIndex(latestPresence.current?.value).get(actor.id)
+    setProfile({ actorId: actor.id, returnFocus: element, entry })
   }, [])
   const openPeople = useCallback(element => setPeopleOrigin(element), [])
   const closePeople = useCallback(() => setPeopleOrigin(null), [])
@@ -640,7 +648,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
       onOpenProfile={(actorId, element) => openProfile(actorsById[actorId], element)}
       onClose={closePeople} onRemoved={removed} onChanged={() => { void load().catch(() => {}); void refreshRequests() }} />}
     {profile && actorsById[profile.actorId] && <ProfileDialog actor={actorsById[profile.actorId]}
-      actors={actors} entry={index.get(profile.actorId)} tasks={tasks} currentActorId={current.actorId}
+      actors={actors} entry={profile.entry} tasks={tasks} currentActorId={current.actorId}
       returnFocus={profile.returnFocus} onClose={() => setProfile(null)}
       onOpenTask={taskId => { setProfile(null); closePeople(); setRequestedTask({ taskId, at: Date.now() }) }} />}
   </>

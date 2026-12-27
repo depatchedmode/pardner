@@ -167,9 +167,16 @@ edited, is still editable and sends exactly one write.
 Inspect the resulting UI for presentation changes.
 The draft tests also check that typing and unchanged polls leave the board
 and discussion intact and that switching to Activity and back preserves cards.
+A delayed comment receipt from a previous project visit must leave a newer
+draft intact after reload. In the Goals conflict tests, both copies of a vein
+share one verdict reason across edits, navigation and cancellation.
+After a failed **Mark done**, retrying by keyboard from Activity should
+return focus to the Activity tab when the request list is hidden.
 In `test/pardner-ui.test.js`, an Activity response containing a change with
 no timestamp must still show **Time unknown** alongside dated entries.
 Hover text on a dated operation must include its full local date and time.
+Chromium also changes time zones with the page open and checks day headings
+and hover text when opening Activity and when the window regains focus.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to
 move between Tasks, Goals and Activity. It verifies selection, focus and which
 content and filters are available.

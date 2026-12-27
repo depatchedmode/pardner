@@ -1,4 +1,4 @@
-import { Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { OUTCOMES, STATE_LABELS as LABELS, WORK_STATES } from '@pardner/domain-vocab'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { Dialog, DialogContent } from '@ui-sdk/react/dialog'
@@ -35,24 +35,27 @@ const ACTIVITY_PAGE = 100
 const DRAFT_DEBOUNCE_MS = 150
 const PRIORITY_RANK = Object.assign(Object.create(null), { p0: 0, p1: 1, p2: 2, p3: 3 })
 const priorityRank = priority => PRIORITY_RANK[priority] ?? 99
-const DAY_HEADING_SAME_YEAR = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
-const DAY_HEADING_OTHER_YEAR = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
-const TIME_SHORT = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
-const DATETIME_MEDIUM_SHORT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-// Match Date.toLocaleString() including seconds. Intl.DateTimeFormat() alone only shows the date.
-const DATETIME_DEFAULT = new Intl.DateTimeFormat(undefined, {
-  year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
-})
-const formatTimeShort = date => TIME_SHORT.format(date)
-const formatDateTimeMediumShort = date => Number.isFinite(date.getTime()) ? DATETIME_MEDIUM_SHORT.format(date) : 'Time unknown'
-const formatDateTimeDefault = date => DATETIME_DEFAULT.format(date)
+// Share formatters across rows, but never across a change of the browser's local time zone.
+function dateFormats(timeZone) {
+  const format = options => new Intl.DateTimeFormat(undefined, { timeZone, ...options }).format
+  const day = { weekday: 'long', month: 'long', day: 'numeric' }
+  const medium = format({ dateStyle: 'medium', timeStyle: 'short' })
+  return {
+    day: format(day),
+    dayWithYear: format({ ...day, year: 'numeric' }),
+    short: format({ hour: 'numeric', minute: '2-digit' }),
+    medium: date => Number.isFinite(date.getTime()) ? medium(date) : 'Time unknown',
+    // Match Date.toLocaleString(), including seconds.
+    full: format({ year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }),
+  }
+}
 const dayStart = date => new Date(date.getFullYear(), date.getMonth(), date.getDate())
 const dayKey = date => Number.isFinite(date.getTime()) ? date.getFullYear() * 10000 + date.getMonth() * 100 + date.getDate() : 'unknown'
-function dayHeading(date, now = new Date()) {
+function dayHeading(date, now, dates) {
   const days = Math.round((dayStart(now) - dayStart(date)) / 86400000)
   if (days === 0) return 'Today'
   if (days === 1) return 'Yesterday'
-  return (date.getFullYear() === now.getFullYear() ? DAY_HEADING_SAME_YEAR : DAY_HEADING_OTHER_YEAR).format(date)
+  return (date.getFullYear() === now.getFullYear() ? dates.day : dates.dayWithYear)(date)
 }
 function hasTypedText(target) {
   const typed = target?.tagName === 'TEXTAREA' ||
@@ -358,7 +361,7 @@ const EventRow = memo(function EventRow({ event: row, lookups, within, onTask, o
       {description.excerpt && <p className="event-detail">{description.excerpt}</p>}
       {signer && <p className="event-signer" data-tone={signer.tone}>{signer.text}</p>}
       {/* A record's own signature covers the record, not this time: it is when a machine wrote it to the board. */}
-      {timed ? <time dateTime={when.toISOString()} title={entry.kind === 'record' ? `${formatDateTimeDefault(when)}: when a machine wrote this record to the board. The record’s signer didn’t sign this time.` : formatDateTimeDefault(when)}>
+      {timed ? <time dateTime={when.toISOString()} title={entry.kind === 'record' ? `${lookups.dates.full(when)}: when a machine wrote this record to the board. The record’s signer didn’t sign this time.` : lookups.dates.full(when)}>
         {entry.kind === 'record' ? `Written to the board ${formatTime(when)}` : formatTime(when)}</time> : <time className="muted">Time unknown</time>}
     </article>
   )
@@ -499,15 +502,12 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
   }, [readDraft])
   const verdicts = useMemo(() => ({
     get: id => getVerdictMap().get(id) ?? null,
-    set: (id, draft, { debounceMs = 0, notify = false } = {}) => {
+    set: (id, draft, { debounceMs = 0 } = {}) => {
       const map = getVerdictMap()
       if (draft) map.set(id, draft)
       else map.delete(id)
       saveDraft(VERDICT_DRAFTS, map.size ? Object.fromEntries(map) : null, { debounceMs })
-      if (notify) {
-        const listeners = verdictListenersRef.current.get(id)
-        if (listeners) for (const fn of listeners) fn(draft ?? null)
-      }
+      for (const notify of verdictListenersRef.current.get(id) ?? []) notify()
     },
     flush: () => flushDraft(VERDICT_DRAFTS),
     subscribe: (id, listener) => {
@@ -568,6 +568,13 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
   const retryFocus = useRef(null)
   // Where the last Mark done in My to-dos was pressed, so a Retry from the page notice lands back in the list.
   const markedRequest = useRef(null)
+  // An old workspace can receive a reply after the user has reopened the project.
+  // Leave its saved request for the active workspace to reconcile or retry.
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const inflight = useRef(false)
   const docUpdates = useRef(0)
   const statusUpdates = useRef(0)
@@ -763,7 +770,7 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
       const lost = document.activeElement?.matches('body, .side-panel')
       // A request entry's Mark done that failed stays listed: its notice's Retry takes focus, else the button itself.
       // WebKit may keep focus on the button through a short disable, so focus still there counts as unmoved.
-      if (button.isConnected) {
+      if (button.isConnected && !button.closest('[hidden]')) {
         if (request && (lost || document.activeElement === button)) (document.querySelector('.error[role="alert"] .actions button') ?? button).focus()
         return
       }
@@ -823,16 +830,19 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     if (!replay) setError(null)
     try {
       const receipt = await request('/automerge/operations', operation)
+      if (!mounted.current) return null
       applyConfirmed(operation, { operationId: receipt.operationId, taskId: receipt.result?.taskId }, Boolean(replay))
       // Keep the retry disabled until the view can reflect the confirmed write.
       try { await refresh() } finally { setPending(null) }
       setError(null)
       return receipt
     } catch (failure) {
+      if (!mounted.current) return null
       // A write rejection can arrive before the live update that made it stale.
       if (failure.code === 'STALE_UPDATE' || failure.code === 'CONFLICT_REQUIRES_RESOLUTION') {
         try { await refresh() } catch { /* Keep the original rejection if the board cannot be read. */ }
       }
+      if (!mounted.current) return null
       setError(failure)
       // Definitive validation errors did not mutate; a new decision may follow.
       if (
@@ -869,7 +879,7 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
       const { updates, reason, expectedRevisions } = operation.payload
       if (draft && draft.outcome === updates.outcome && draft.reason === (reason ?? '') &&
         JSON.stringify(draft.base) === JSON.stringify(expectedRevisions.outcome)) {
-        verdicts.set(target.id, null, { debounceMs: 0, notify: true })
+        verdicts.set(target.id, null)
       }
     }
     let editDraft
@@ -911,7 +921,7 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     let stale = false
     // Without a hash in this browser the saved request keeps Retry, as without the evidence.
     boardIds(pending).then(stored => {
-      if (stale || inflight.current || !stored || !landedOnBoard(pending, stored, doc.tasks)) return
+      if (!mounted.current || stale || inflight.current || !stored || !landedOnBoard(pending, stored, doc.tasks)) return
       try { applyConfirmed(pending, stored, true) } catch (failure) { setError(failure); return }
       setPending(null)
       setError(null)
@@ -972,12 +982,15 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
   const visibleEvents = useMemo(() => (doc
     ? sortEvents(activityRows({ activity: feed.entries, attribution: doc.attribution }))
     : []), [doc, feed.entries])
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const dates = useMemo(() => dateFormats(timeZone), [timeZone])
   const lookups = useMemo(() => (doc ? {
+    dates,
     actors, tasks: doc.tasks, veins: doc.veins, goals: doc.goals, comments: doc.comments,
     attribution: doc.attribution ?? null, deletions: doc.attribution?.deletions ?? null,
     activityVersion: doc.activityPage?.version,
     activityRefreshing: doc.activityPage?.refreshing || doc.attribution?.summary?.activityRefreshing,
-  } : null), [actors, doc])
+  } : null), [actors, doc, dates])
   const showVein = useCallback(veinId => showBoard({ vein: veinId }), [showBoard])
   const openActivityTask = useCallback((element, id) => openPanel(element, () => { setCreating(false); setSelected(id) }), [])
   const openTaskCard = useCallback(taskId => openPanel({ taskId }, () => { setSelected(taskId); setCreating(false) }), [])
@@ -1343,13 +1356,13 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
                 prevDay = currentDay
                 return (
                   <Fragment key={event.operationId}>
-                    {newDay && <h3 className="day">{currentDay === 'unknown' ? 'Date unknown' : dayHeading(when, now)}</h3>}
+                    {newDay && <h3 className="day">{currentDay === 'unknown' ? 'Date unknown' : dayHeading(when, now, dates)}</h3>}
                     <EventRow
                       event={event}
                       lookups={lookups}
                       data-operation-id={event.operationId}
                       tabIndex={-1}
-                      formatTime={formatTimeShort}
+                      formatTime={dates.short}
                       onTask={openActivityTask}
                       onVein={openVein}
                       onGoal={openGoal}
@@ -1479,20 +1492,18 @@ function OutcomeReason({ reason }) {
 function OutcomeControl({ kind, record, revisions, submit, disabled, verdicts }) {
   const [choice, setChoice] = useState(null)
   const [select, refocus] = useRefocus()
-  const [draft, setDraftState] = useState(() => verdicts.get(record.id))
+  // A vein with conflicting goal assignments has an editor under each goal.
+  const subscribe = useCallback(notify => verdicts.subscribe(record.id, notify), [verdicts, record.id])
+  const draft = useSyncExternalStore(subscribe, () => verdicts.get(record.id))
   const restored = useRef(draft)
   const reasonInput = useRef(null)
   const entering = useRef(false)
-  useEffect(() => verdicts.subscribe(record.id, next => setDraftState(next)), [verdicts, record.id])
   useEffect(() => () => verdicts.flush(), [verdicts])
   useLayoutEffect(() => {
     if (entering.current) reasonInput.current?.focus()
     entering.current = false
   }, [draft])
-  const setDraft = (next, debounceMs = 0) => {
-    setDraftState(next)
-    verdicts.set(record.id, next, { debounceMs })
-  }
+  const setDraft = (next, debounceMs = 0) => verdicts.set(record.id, next, { debounceMs })
   const stale = draft && JSON.stringify(draft.base) !== JSON.stringify(revisions.outcome)
   const task = kind === 'task'
   const Select = task ? BoardSelect : 'select'
@@ -1909,7 +1920,7 @@ function PickupEntry({ row, lookups, taskId, canWrite, submit, sessionRef }) {
     if (receipt) setNote('')
   }
   return <div className="pickup-entry">
-    <EventRow event={row} lookups={lookups} within={taskId} formatTime={formatDateTimeDefault} />
+    <EventRow event={row} lookups={lookups} within={taskId} formatTime={lookups.dates.full} />
     {payload.action === 'start' && <details>
       <summary>Follow up on this pickup</summary>
       <label>Public note
@@ -2533,7 +2544,7 @@ function TaskDetail({
                   <strong><bdi>{labelActor(actors[comment.actorId])}</bdi></strong>
                   {isNew && <span className="comment-tag">New</span>}
                 </div>
-                <time dateTime={comment.timestamp} dir="auto">{formatDateTimeMediumShort(new Date(comment.timestamp))}</time>
+                <time dateTime={comment.timestamp} dir="auto">{lookups.dates.medium(new Date(comment.timestamp))}</time>
               </div>
               {/* The comment as it is now names its recorded author, with no signer line; a change by anyone else to it says so. */}
               <AuthorshipNote attribution={lookups.attribution} author="its author" link="See Activity for who made each change."
@@ -2550,7 +2561,7 @@ function TaskDetail({
                   }}>To-do for <bdi>{actorName(actors, todo.assignee)}</bdi></button>
                 ) : <span>To-do for <bdi>{actorName(actors, todo.assignee)}</bdi></span>}
                 {todo.completions.map(completion => <div key={completion.operationId}><span>Done by <bdi>{actorName(actors, completion.actorId)}</bdi></span> · <time dateTime={completion.timestamp} dir="auto">
-                  {formatDateTimeMediumShort(new Date(completion.timestamp))}
+                  {lookups.dates.medium(new Date(completion.timestamp))}
                 </time></div>)}
               </div>}
               {hasConflict && comment.actorId !== actor && (
@@ -2621,7 +2632,7 @@ function TaskDetail({
               event={event}
               lookups={lookups}
               within={taskId}
-              formatTime={formatDateTimeMediumShort}
+              formatTime={lookups.dates.medium}
             />
           ))}
           {taskActivity.cursor && <button type="button" disabled={taskActivity.loadingOlder} onClick={() => taskActivity.older()}>Show older history</button>}

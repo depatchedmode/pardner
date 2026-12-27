@@ -2812,3 +2812,47 @@ for (const engine of [chromium, webkit]) it(`saves verdict reasons together with
       assert.equal(await page.getByLabel('Verdict reason').inputValue(), 'New measurement.')
     })
   })
+
+for (const engine of [chromium, webkit]) it(`returns keyboard focus to Activity after retrying a hidden to-do in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open, operate, actorId }) => {
+      const { result: { taskId } } = await operate('task.create', { title: 'Focus me' })
+      await operate('todo.add', { taskId, to: actorId, text: 'Check details' })
+      await open()
+      await page.getByRole('button', { name: 'My to-dos' }).click()
+      await page.route('**/automerge/operations', route => route.abort('failed'), { times: 1 })
+      await page.getByRole('button', { name: /^Mark to-do/ }).press('Enter')
+      const retry = page.getByRole('button', { name: 'Retry saved request' })
+      await retry.waitFor()
+      const activity = page.getByRole('tab', { name: 'Activity', exact: true })
+      await activity.click()
+      await retry.press('Enter')
+      await retry.waitFor({ state: 'detached' })
+      await eventually(() => activity.evaluate(tab => document.activeElement === tab), 'Activity should regain focus', 5000)
+    })
+  })
+
+it('refreshes Activity dates and tooltip times after a time zone change', async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'America/Vancouver' })
+    await operate('task.create', { title: 'Zone change' })
+    await page.route(url => url.pathname.endsWith('/automerge/activity'), async route => {
+      const response = await route.fetch()
+      const feed = await response.json()
+      for (const entry of feed.entries) entry.timestamp = '2024-06-15T17:00:00.000Z'
+      await route.fulfill({ response, json: feed })
+    })
+    await open()
+    await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' })
+    await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+    const time = page.locator('.activity article').filter({ hasText: 'Zone change' }).locator('time')
+    assert.equal(await time.getAttribute('title'), await time.evaluate(el => new Date(el.dateTime).toLocaleString()))
+    assert.match(await page.locator('.activity .day').first().innerText(), /June 16/)
+    await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'America/Vancouver' })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await eventually(async () => (await time.evaluate(el => el.title === new Date(el.dateTime).toLocaleString())),
+      'visible rows should refresh on focus', 5000)
+    assert.match(await page.locator('.activity .day').first().innerText(), /June 15/)
+  })
+})
