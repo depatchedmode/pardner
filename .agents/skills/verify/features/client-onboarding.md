@@ -83,7 +83,8 @@ Multi-client fixtures give issuing clients an explicit loopback route through
 same refusal through `pardner client invite`. These suites run in `npm run test:runtime`
 and `npm run test:cli`, not only through full discovery. The public-gateway assertion checks configuration and Host
 rejection, not an actual Internet route. These fixtures do not involve live LLMs.
-The shutdown regressions pause a WebSocket upgrade at its upstream ticket, send
+The shutdown regressions leave a browser connection open without sending a request,
+pause a WebSocket upgrade at its upstream ticket, send
 a late upgrade on an accepted TCP connection, retain a rejected upgrade, and
 finish an admitted HTTP request after shutdown starts. Shutdown must close the
 connections, deliver the admitted response and stop the persisted runtime.
