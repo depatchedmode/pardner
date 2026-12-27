@@ -634,3 +634,36 @@ for (const engine of [chromium, webkit]) it(`keeps a newer comment across a late
       assert.equal(await field.inputValue(), 'New unsent draft')
     })
   })
+
+for (const engine of [chromium, webkit]) it(`writes remaining comment drafts once when confirming a comment in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open, operate }) => {
+      for (const title of ['First', 'Second']) await operate('task.create', { title })
+      await open()
+      const field = page.getByLabel('Comment', { exact: true })
+      const click = name => page.getByRole('button', { name, exact: true }).click()
+      const draft = 'draft'.repeat(2000)
+      await click('First')
+      await field.fill(draft)
+      await click('Close')
+      await click('Second')
+      await field.fill('Test comment')
+      await field.blur()
+      await page.evaluate(() => {
+        window.commentWrites = 0
+        const setItem = Storage.prototype.setItem
+        Storage.prototype.setItem = function (key, value) {
+          if (this === sessionStorage && key.endsWith(':draft:comments')) window.commentWrites++
+          return setItem.call(this, key, value)
+        }
+      })
+      await click('Add comment')
+      await eventually(async () => await field.inputValue() === '')
+      await page.locator('article.comment').filter({ hasText: 'Test comment' }).waitFor()
+      assert.equal(await page.evaluate(() => window.commentWrites), 1)
+      await page.reload()
+      await click('Close')
+      await click('First')
+      assert.equal(await field.inputValue(), draft)
+    })
+  })

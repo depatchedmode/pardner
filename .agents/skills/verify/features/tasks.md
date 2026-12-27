@@ -168,17 +168,23 @@ Inspect the resulting UI for presentation changes.
 The draft tests also check that typing and unchanged polls leave the board
 and discussion intact and that switching to Activity and back preserves cards.
 A delayed comment receipt from a previous project visit must leave a newer
-draft intact after reload. In the Goals conflict tests, both copies of a vein
+draft intact after reload. Confirming a comment should write the remaining
+drafts to session storage once and preserve the other task's draft on reload.
+In the Goals conflict tests, both copies of a vein
 share one verdict reason across edits, navigation and cancellation.
 After a failed **Mark done**, retrying by keyboard from Activity should
 return focus to the Activity tab when the request list is hidden.
 In both browsers, expanded to-do evidence should make no context requests
 during an unrelated change on Activity and refresh each open disclosure on
 return to Tasks. After scrolling down a long column, following a vein link
-from Goals should show the highest-priority task at the top.
+from Goals should show the highest-priority task at the top. At 390 px wide,
+the same link should reveal the Open column even after scrolling to Ended.
+Switching tabs without following a link should preserve horizontal scroll.
 In `test/pardner-ui.test.js`, an Activity response containing a change with
 no timestamp must still show **Time unknown** alongside dated entries.
 Hover text on a dated operation must include its full local date and time.
+On an idle Activity page, **Today** should become **Yesterday** when the
+browser clock crosses local midnight, without a board edit or tab change.
 Chromium also changes time zones with the page open and checks day headings
 and hover text when opening Activity and when the window regains focus.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to

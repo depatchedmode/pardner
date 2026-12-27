@@ -2905,3 +2905,51 @@ for (const engine of [chromium, webkit]) it(`suspends expanded to-do evidence wh
       await eventually(async () => reads === 3 && await evidence.count() === 3, 'Each open to-do should reload its evidence')
     })
   })
+
+for (const engine of [chromium, webkit]) it(`reveals the open column after following a vein link on a narrow board in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, { contextOptions: { viewport: { width: 390, height: 844 } } }, async ({ page, open, operate }) => {
+      const { result: { veinId } } = await operate('vein.create', { title: 'Release checklist', goal: { title: 'Ship' } })
+      await operate('task.create', { title: 'Important review', veinIds: [veinId], priority: 'p0' })
+      await operate('task.create', { title: 'Completed task', outcome: 'completed' })
+      await open()
+      await page.getByRole('button', { name: 'Not now', exact: true }).click()
+      const board = page.locator('.board')
+      const offset = await board.evaluate(el => { el.scrollLeft = el.scrollWidth; return el.scrollLeft })
+      assert.ok(offset > 0)
+      const tab = name => page.getByRole('tab', { name, exact: true }).click()
+      await tab('Goals')
+      await tab('Tasks')
+      await board.waitFor()
+      assert.equal(await board.evaluate(el => el.scrollLeft), offset, 'ordinary tab switches keep the board position')
+      await tab('Goals')
+      await page.getByRole('button', { name: 'Release checklist', exact: true }).click()
+      await board.waitFor()
+      assert.equal(await board.evaluate(el => el.scrollLeft), 0)
+      const card = board.getByRole('button', { name: /^Important review/ })
+      assert.equal(await card.evaluate(el => {
+        const { left, right } = el.getBoundingClientRect()
+        return left >= 0 && right <= window.innerWidth
+      }), true)
+    })
+  })
+
+for (const engine of [chromium, webkit]) it(`rolls idle Activity headings over at local midnight in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open, operate }) => {
+      await operate('task.create', { title: 'Before midnight' })
+      await page.clock.install()
+      await open()
+      const midnight = await page.evaluate(() => new Date().setHours(24, 0, 0, 0))
+      await page.clock.setSystemTime(midnight - 3000)
+      await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+      const heading = page.locator('.activity .day').first()
+      assert.equal(await heading.innerText(), 'Today')
+      // Cross midnight and check the next paint before a presence poll can refresh the view.
+      const paint = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await paint()
+      await page.clock.fastForward(3500)
+      await paint()
+      assert.equal(await heading.innerText(), 'Yesterday')
+    })
+  })

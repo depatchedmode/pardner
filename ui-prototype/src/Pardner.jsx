@@ -555,7 +555,10 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     // A vein link opens a new list. Ordinary tab switches keep the board's place.
     if (view === 'board' && resetColumns.current) {
       resetColumns.current = false
-      for (const column of boardViewport.current?.querySelectorAll('.column') ?? []) column.scrollTop = 0
+      const board = boardViewport.current
+      if (!board) return
+      board.scrollLeft = 0
+      for (const column of board.querySelectorAll('.column')) column.scrollTop = 0
     }
   }, [view])
   const [filter, setFilter] = useState(() => client.preferences().filter || '')
@@ -990,6 +993,16 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     : []), [doc, feed.entries])
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const dates = useMemo(() => dateFormats(timeZone), [timeZone])
+  // Unchanged polls leave Activity idle. Recompute relative headings at the next
+  // local midnight (including short and long days) and reschedule on resume.
+  const [dayGeneration, setDayGeneration] = useState(0)
+  useEffect(() => {
+    if (view !== 'activity') return
+    const now = new Date()
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+    const timer = setTimeout(() => setDayGeneration(value => value + 1), midnight - now)
+    return () => clearTimeout(timer)
+  }, [view, timeZone, retryGeneration, dayGeneration])
   const lookups = useMemo(() => (doc ? {
     dates,
     actors, tasks: doc.tasks, veins: doc.veins, goals: doc.goals, comments: doc.comments,
@@ -1960,10 +1973,10 @@ function CommentComposer({ taskId, actors, canWrite, secondary, commentDraftStor
     appliedConfirmation.current = confirmedOperation
     if (confirmedOperation?.type === 'comment.add' && confirmedOperation.payload.taskId === taskId &&
       liveMessage.current === confirmedOperation.payload.text) {
+      // applyConfirmed has already removed the submitted text from the shared draft store.
       setMessage('')
-      commentDraftStore.write(taskId, '', { debounceMs: 0 })
     }
-  }, [confirmedOperation, taskId, commentDraftStore])
+  }, [confirmedOperation, taskId])
   const updateMessage = (text, opts) => {
     setMessage(text)
     commentDraftStore.write(taskId, text, opts)
