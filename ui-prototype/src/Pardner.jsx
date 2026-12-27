@@ -526,21 +526,31 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
       }
     },
   }), [getVerdictMap, saveDraft, flushDraft])
+  const [pending, setPending] = useState(() => client.pending())
+  const [initialConfirmation] = useState(pending?.confirmed)
+  const pendingComment = pending?.type === 'comment.add' ? pending : null
   const commentDraftsRef = useRef(null)
   const getCommentMap = useCallback(() => {
     if (!commentDraftsRef.current) commentDraftsRef.current = new Map(Object.entries(readDraft(COMMENT_DRAFTS) ?? {}))
     return commentDraftsRef.current
   }, [readDraft])
   const commentDraftStore = useMemo(() => ({
-    read: taskId => getCommentMap().get(taskId) ?? '',
+    read(taskId) {
+      const draft = getCommentMap().get(taskId)
+      return draft?.text ?? draft ?? ''
+    },
     write: (taskId, text, { debounceMs = DRAFT_DEBOUNCE_MS } = {}) => {
       const map = getCommentMap()
-      if (text) map.set(taskId, text)
-      else map.delete(taskId)
+      // Edits after submission belong to a new draft even if the author retypes
+      // the same words. Keep that boundary across project switches and reloads.
+      if (!text) map.delete(taskId)
+      else if (pendingComment?.payload.taskId === taskId) {
+        map.set(taskId, { text, editedAfter: pendingComment.operationId })
+      } else map.set(taskId, text)
       saveDraft(COMMENT_DRAFTS, map.size ? Object.fromEntries(map) : null, { debounceMs: text ? debounceMs : 0 })
     },
     flush: () => flushDraft(COMMENT_DRAFTS),
-  }), [getCommentMap, saveDraft, flushDraft])
+  }), [getCommentMap, saveDraft, flushDraft, pendingComment])
   const newTaskDraftStore = useMemo(() => ({
     read: () => readDraft(NEW_TASK_DRAFT),
     write: (draft, { debounceMs = DRAFT_DEBOUNCE_MS } = {}) => saveDraft(NEW_TASK_DRAFT, draft, { debounceMs }),
@@ -586,7 +596,6 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
   const [errorOrigin, setErrorOrigin] = useState(null)
   const [busy, setBusy] = useState(false)
   const [confirmedOperation, setConfirmedOperation] = useState(null)
-  const [pending, setPending] = useState(() => client.pending())
   const failedCleanup = useRef(null)
   const retryFocus = useRef(null)
   // Where the last Mark done in My to-dos was pressed, so a Retry from the page notice lands back in the list.
@@ -932,7 +941,9 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     setConfirmedOperation({ ...operation, editDraft })
     if (operation.type === 'comment.add') {
       const { taskId, text } = operation.payload
-      if (commentDraftStore.read(taskId) === text) commentDraftStore.write(taskId, '', { debounceMs: 0 })
+      if (getCommentMap().get(taskId)?.editedAfter !== operation.operationId && commentDraftStore.read(taskId) === text) {
+        commentDraftStore.write(taskId, '', { debounceMs: 0 })
+      }
     }
     // A handoff or to-do confirmed while its panel is closed (Retry from the page) must not come back as a draft.
     if (operation.type === 'task.handoff' || operation.type === 'todo.add') {
@@ -951,13 +962,25 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
   }
   // A late receipt can predate this mount or arrive after switching back. If browser
   // storage fails during cleanup, Retry repeats only cleanup, never the confirmed POST.
-  function finishConfirmation({ confirmed, cleanupOnly, ...operation }) {
+  async function finishConfirmation({ confirmed, cleanupOnly, ...operation }) {
     try {
       if (cleanupOnly) client.savePending(null)
       else applyConfirmed(operation, confirmed, true)
     } catch (failure) { setError(failure); return }
-    setPending(null)
     setError(null)
+    // The initial document already covers a receipt saved before this mount.
+    // A live receipt may race Retry while socket updates are delayed. The
+    // workspace that consumes it owns the read, even if Retry also succeeded.
+    if (confirmed !== initialConfirmation) {
+      inflight.current = true
+      setBusy(true)
+      try { await refresh() } catch (failure) { setError(failure) }
+      finally {
+        inflight.current = false
+        setBusy(false)
+      }
+    }
+    setPending(null)
   }
   useLayoutEffect(() => {
     // A failed removal must wait for explicit Retry or a fresh mount.
@@ -2028,19 +2051,16 @@ function CommentComposer({ taskId, actors, canWrite, secondary, commentDraftStor
   if (commentRestored && !message.trim()) setCommentRestored(false)
   const commentField = useRef(null)
   const [commentButton, refocusComment] = useRefocus()
-  const liveMessage = useRef(message)
-  liveMessage.current = message
   const appliedConfirmation = useRef(confirmedOperation)
   useEffect(() => () => commentDraftStore.flush(), [commentDraftStore])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (confirmedOperation === appliedConfirmation.current) return
     appliedConfirmation.current = confirmedOperation
-    if (confirmedOperation?.type === 'comment.add' && confirmedOperation.payload.taskId === taskId &&
-      liveMessage.current === confirmedOperation.payload.text) {
-      // applyConfirmed has already removed the submitted text from the shared draft store.
-      setMessage('')
+    if (confirmedOperation?.type === 'comment.add' && confirmedOperation.payload.taskId === taskId) {
+      // The store has already distinguished the submitted draft from later edits.
+      setMessage(commentDraftStore.read(taskId))
     }
-  }, [confirmedOperation, taskId])
+  }, [confirmedOperation, taskId, commentDraftStore])
   const updateMessage = (text, opts) => {
     setMessage(text)
     commentDraftStore.write(taskId, text, opts)

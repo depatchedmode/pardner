@@ -168,7 +168,10 @@ Inspect the resulting UI for presentation changes.
 The draft tests also check that typing and unchanged polls leave the board
 and discussion intact and that switching to Activity and back preserves cards.
 A delayed comment receipt from a previous project visit must leave a newer
-draft intact after reload. In both browsers, a successful comment or Mark done
+draft intact in the composer and after reload, including identical text typed
+after **Discard draft**. With socket updates held, a comment and its Retry must
+send the same request and show one saved comment when New task becomes enabled,
+regardless of which response arrives first. In both browsers, a successful comment or Mark done
 reply received while another project is open should free New task without
 requiring Retry. A definite rejection should free New task even if the user
 switches during the stale edit refresh. Permanent refusals must offer Discard

@@ -601,41 +601,114 @@ for (const engine of [chromium, webkit]) it(`bails out of identical idle polls a
     })
   })
 
-for (const engine of [chromium, webkit]) it(`keeps a newer comment across a late receipt from a previous project visit in ${engine.name()}`,
+for (const engine of [chromium, webkit]) for (const retype of [false, true]) it(`keeps a ${retype ? 'retyped' : 'newer'} comment across a late receipt from a previous project visit in ${engine.name()}`,
   { timeout: 60000 }, async () => {
     await withClientWorkspace(engine, {}, async ({ page, open, operate, call, project }) => {
       await operate('task.create', { title: 'Draft home' })
       await call('/projects', { name: 'Other board', operationId: 'other-board' })
       await page.addInitScript(([key, id]) => localStorage.setItem(key, id), [LAST_PROJECT, project.id])
       await open()
-      const held = Promise.withResolvers()
+      const draft = retype ? 'Submitted' : 'New unsent draft'
+      let held = false
       const release = Promise.withResolvers()
       await page.route('**/automerge/operations', async route => {
         const response = await route.fetch()
-        held.resolve()
+        held = true
         await release.promise
         await route.fulfill({ response })
       }, { times: 1 })
       const field = page.getByLabel('Comment', { exact: true })
       await page.locator('.task-card').click()
       await field.fill('Submitted')
-      await page.getByRole('button', { name: 'Add comment' }).click()
-      const reply = page.waitForResponse('**/automerge/operations')
+      let reply
       try {
-        await held.promise
+        await page.getByRole('button', { name: 'Add comment' }).click()
+        await eventually(() => held, 'comment did not reach the service')
         await switchTo(page, 'Other board')
         await switchTo(page, 'Test board')
-        await field.fill('New unsent draft')
+        if (retype) {
+          await page.getByRole('button', { name: 'Discard draft', exact: true }).click()
+          assert.equal(await field.inputValue(), '')
+        }
+        await field.fill(draft)
         await field.blur()
+        reply = page.waitForResponse('**/automerge/operations')
       } finally { release.resolve() }
       await (await reply).finished()
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await eventually(() => page.getByRole('button', { name: 'New task', exact: true }).isEnabled())
+      assert.equal(await field.inputValue(), draft)
       assert.equal(await page.getByRole('button', { name: 'Retry saved request' }).count(), 0)
-      assert.ok(await page.getByRole('button', { name: 'New task', exact: true }).isEnabled())
       await page.reload()
-      assert.equal(await field.inputValue(), 'New unsent draft')
+      assert.equal(await field.inputValue(), draft)
     })
   })
+
+for (const engine of [chromium, webkit]) for (const first of ['original', 'retry']) {
+  it(`refreshes a retried comment when the ${first} reply arrives first in ${engine.name()}`, { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open, operate, call, project, task }) => {
+      const { result: { taskId } } = await operate('task.create', { title: 'Delayed live updates' })
+      await call('/projects', { name: 'Other board', operationId: 'other-board' })
+      await page.addInitScript(([key, id]) => localStorage.setItem(key, id), [LAST_PROJECT, project.id])
+      // Keep the socket connected but withhold updates. Only a document read can reveal the comment.
+      await page.routeWebSocket(/\/projects\/[^/]+\/ws\?/, socket => {
+        socket.connectToServer().onMessage(() => {})
+      })
+      await open()
+      const button = name => page.getByRole('button', { name, exact: true })
+      await button('Not now').click()
+      await page.locator('.task-card').click()
+      const field = page.getByLabel('Comment', { exact: true })
+      await field.fill('Confirmed once')
+      const send = Promise.withResolvers()
+      const replies = { original: Promise.withResolvers(), retry: Promise.withResolvers() }
+      const attempts = []
+      const ready = []
+      await page.route('**/automerge/operations', async route => {
+        const name = attempts.length ? 'retry' : 'original'
+        attempts.push(route.request().postDataJSON())
+        await send.promise
+        const response = await route.fetch()
+        ready.push(response.status())
+        await replies[name].promise
+        await route.fulfill({ response })
+      })
+      try {
+        await button('Add comment').click()
+        await eventually(() => attempts.length === 1, 'original request missing')
+        await switchTo(page, 'Other board')
+        await switchTo(page, 'Test board')
+        const retry = button('Retry saved request')
+        await retry.waitFor()
+        send.resolve()
+        await eventually(() => ready.length === 1, 'original did not reach the service')
+        await retry.click()
+        await eventually(() => ready.length === 2, 'retry did not reach the service')
+        assert.deepEqual(ready, [200, 200])
+        assert.deepEqual(attempts[0], attempts[1])
+        const comments = page.locator('article.comment').filter({ hasText: 'Confirmed once' })
+        assert.equal(await comments.count(), 0)
+        for (const name of [first, first === 'retry' ? 'original' : 'retry']) {
+          const response = page.waitForResponse('**/automerge/operations')
+          replies[name].resolve()
+          await (await response).finished()
+          if (name === first && name === 'retry') await retry.waitFor({ state: 'detached' })
+          if (name === first && name === 'original') {
+            await eventually(() => page.evaluate(() => Object.keys(sessionStorage)
+              .some(key => key.endsWith(':pending') && JSON.parse(sessionStorage[key]).confirmed)), 'missing original receipt')
+          }
+        }
+        await eventually(() => button('New task').isEnabled(), 'saved request still blocking new work')
+        assert.equal(await comments.count(), 1, 'the saved comment must be visible when writes resume')
+        assert.equal(await field.inputValue(), '')
+        assert.equal(await retry.count(), 0)
+        assert.equal((await task(taskId)).comments.length, 1)
+      } finally {
+        send.resolve()
+        for (const reply of Object.values(replies)) reply.resolve()
+      }
+    })
+  })
+}
 
 for (const engine of [chromium, webkit]) for (const reopened of [false, true]) {
   it(`handles late rejections ${reopened ? 'after returning' : 'while away'} in ${engine.name()}`, { timeout: 60000 }, async () => {
@@ -648,10 +721,10 @@ for (const engine of [chromium, webkit]) for (const reopened of [false, true]) {
       const button = name => page.getByRole('button', { name, exact: true })
       await button('Not now').click()
       const reject = async (control, permanent) => {
-        const held = Promise.withResolvers()
+        let held
         const release = Promise.withResolvers()
         await page.route('**/automerge/operations', async route => {
-          held.resolve()
+          held = true
           await release.promise
           if (permanent) return route.fulfill({ status: 409, json: {
             code: 'OPERATION_INTEGRITY_CONFLICT', error: 'This retry key has multiple acknowledged requests.',
@@ -660,8 +733,10 @@ for (const engine of [chromium, webkit]) for (const reopened of [false, true]) {
         }, { times: 1 })
         let response
         try {
+          // Playwright press can send Enter to the textarea if the button is still disabled.
+          await eventually(() => control.isEnabled(), 'request button did not become enabled')
           await control.press('Enter')
-          await held.promise
+          await eventually(() => held, 'the request was never sent')
           await switchTo(page, 'Other board')
           if (!permanent) await operate('todo.complete', { commentId })
           if (reopened) await switchTo(page, 'Test board')
@@ -743,18 +818,19 @@ for (const engine of [chromium, webkit]) it(`resolves saved comments and complet
       let posts = 0
       page.on('request', request => { if (request.url().endsWith('/automerge/operations')) posts++ })
       const confirmAway = async (control, cleanup) => {
-        const held = Promise.withResolvers()
+        let held
         const release = Promise.withResolvers()
         await page.route('**/automerge/operations', async route => {
           const response = await route.fetch()
-          held.resolve(response.status())
+          held = response.status()
           await release.promise
           await route.fulfill({ response })
         }, { times: 1 })
         let reply
         try {
+          await eventually(() => control.isEnabled(), 'request button did not become enabled')
           await control.press('Enter')
-          assert.equal(await held.promise, 200)
+          assert.equal(await eventually(() => held, 'the request never reached the service'), 200)
           await switchTo(page, 'Other board')
           reply = page.waitForResponse('**/automerge/operations')
         } finally { release.resolve() }
