@@ -1,4 +1,4 @@
-import { Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { startTransition, Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { OUTCOMES, STATE_LABELS as LABELS, WORK_STATES } from '@pardner/domain-vocab'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { Dialog, DialogContent } from '@ui-sdk/react/dialog'
@@ -36,6 +36,7 @@ const DRAFT_DEBOUNCE_MS = 150
 const PRIORITY_RANK = Object.assign(Object.create(null), { p0: 0, p1: 1, p2: 2, p3: 3 })
 const priorityRank = priority => PRIORITY_RANK[priority] ?? 99
 // Share formatters across rows, but never across a change of the browser's local time zone.
+const localTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 function dateFormats(timeZone) {
   const format = options => new Intl.DateTimeFormat(undefined, { timeZone, ...options }).format
   const day = { weekday: 'long', month: 'long', day: 'numeric' }
@@ -549,10 +550,18 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     const saved = client.preferences().view
     return saved === 'goals' || saved === 'activity' ? saved : 'board'
   })
+  const [todoFilter, setTodoFilter] = useState('')
+  const showRequests = Boolean(actor) && todoFilter === actor
   const resetColumns = useRef(false)
   useLayoutEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0
-    // A vein link opens a new list. Ordinary tab switches keep the board's place.
+  }, [view])
+  useLayoutEffect(() => {
+    // Returning from My to-dos and following a vein link both open a new result set.
+    if (showRequests) {
+      resetColumns.current = true
+      return
+    }
     if (view === 'board' && resetColumns.current) {
       resetColumns.current = false
       const board = boardViewport.current
@@ -560,10 +569,9 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
       board.scrollLeft = 0
       for (const column of board.querySelectorAll('.column')) column.scrollTop = 0
     }
-  }, [view])
+  }, [view, showRequests])
   const [filter, setFilter] = useState(() => client.preferences().filter || '')
   const [stateFilter, setStateFilter] = useState(() => WORK_STATES.includes(client.preferences().stateFilter) ? client.preferences().stateFilter : '')
-  const [todoFilter, setTodoFilter] = useState('')
   const [veinFilter, setVeinFilter] = useState(() => client.preferences().veinFilter || '')
   const [filtersExpanded, setFiltersExpanded] = useState(false)
   const [activityActor, setActivityActor] = useState('')
@@ -579,12 +587,15 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
   // Where the last Mark done in My to-dos was pressed, so a Retry from the page notice lands back in the list.
   const markedRequest = useRef(null)
   // An old workspace can receive a reply after the user has reopened the project.
-  // Leave its saved request for the active workspace to reconcile or retry.
+  // Store the reply for the current owner, never mutate drafts through a stale workspace.
   const mounted = useRef(false)
   useLayoutEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
+  useLayoutEffect(() => client.onConfirmation(confirmed => {
+    setPending(current => current?.operationId === confirmed.operationId && !current.refusal ? confirmed : current)
+  }), [client])
   const inflight = useRef(false)
   const docUpdates = useRef(0)
   const statusUpdates = useRef(0)
@@ -839,8 +850,12 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     if (!replay) setError(null)
     try {
       const receipt = await request('/automerge/operations', operation)
-      if (!mounted.current) return null
-      applyConfirmed(operation, { operationId: receipt.operationId, taskId: receipt.result?.taskId }, Boolean(replay))
+      const stored = { operationId: receipt.operationId, taskId: receipt.result?.taskId }
+      if (!mounted.current) {
+        client.recordConfirmation(operation, stored)
+        return null
+      }
+      applyConfirmed(operation, stored, Boolean(replay))
       // Keep the retry disabled until the view can reflect the confirmed write.
       try { await refresh() } finally { setPending(null) }
       setError(null)
@@ -923,10 +938,20 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     })
     client.savePending(null)
   }
+  // A late receipt can predate this mount or arrive after switching back. If browser
+  // storage fails during cleanup, Retry repeats only cleanup, never the confirmed POST.
+  function finishConfirmation({ confirmed, ...operation }) {
+    try { applyConfirmed(operation, confirmed, true) } catch (failure) { setError(failure); return }
+    setPending(null)
+    setError(null)
+  }
+  useLayoutEffect(() => {
+    if (hasDoc && pending?.confirmed && !busy && !inflight.current) finishConfirmation(pending)
+  }, [hasDoc, pending, busy])
   // A create or task edit whose reply was lost can already show on the live board. Its own stored operation ID there
   // confirms it as the reply would have; that ID covers the payload, so a matching value from anyone else does not.
   useEffect(() => {
-    if (!doc || !pending || pending.refusal || busy) return undefined
+    if (!doc || !pending || pending.confirmed || pending.refusal || busy) return undefined
     let stale = false
     // Without a hash in this browser the saved request keeps Retry, as without the evidence.
     boardIds(pending).then(stored => {
@@ -962,36 +987,14 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     }
     return map
   }, [doc])
-  const showRequests = Boolean(actor) && todoFilter === actor
   const boardTodoFilter = showRequests ? '' : todoFilter
-  const { tasks, tasksByColumn } = useMemo(() => {
-    const byColumn = Object.fromEntries(WORK_STATES.map(state => [state, []]))
-    if (!doc) return { tasks: [], tasksByColumn: byColumn }
-    const matched = []
-    for (const task of Object.values(doc.tasks)) {
-      if (filter && task.assignee !== filter) continue
-      if (stateFilter && task.state !== stateFilter) continue
-      if (activeVeinFilter && !task.veinIds?.includes(activeVeinFilter)) continue
-      if (boardTodoFilter && !openTodos.get(task.id)?.includes(boardTodoFilter)) continue
-      matched.push(task)
-      byColumn[task.state]?.push(task)
-    }
-    for (const column of WORK_STATES) {
-      byColumn[column].sort((a, b) => {
-        const ra = priorityRank(a.priority)
-        const rb = priorityRank(b.priority)
-        return (ra - rb) || (ra === 99 ? String(a.priority).localeCompare(String(b.priority)) : 0) || (a.order - b.order)
-      })
-    }
-    return { tasks: matched, tasksByColumn: byColumn }
-  }, [doc, filter, stateFilter, activeVeinFilter, boardTodoFilter, openTodos])
   const sortedVeins = useMemo(() => (doc
     ? Object.values(doc.veins).sort((a, b) => a.title.localeCompare(b.title))
     : []), [doc])
   const visibleEvents = useMemo(() => (doc
     ? sortEvents(activityRows({ activity: feed.entries, attribution: doc.attribution }))
     : []), [doc, feed.entries])
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const timeZone = useSyncExternalStore(session.subscribeClock, localTimeZone)
   const dates = useMemo(() => dateFormats(timeZone), [timeZone])
   // Unchanged polls leave Activity idle. Recompute relative headings at the next
   // local midnight (including short and long days) and reschedule on resume.
@@ -1151,6 +1154,7 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     if (inflight.current) return
     const marked = markedRequest.current
     refocusAfter(event.currentTarget, pending?.type === 'todo.complete' && marked?.[0] === pending.payload.commentId ? marked : null)
+    if (pending.confirmed) return finishConfirmation(pending)
     void submit(null, null, { replay: pending })
   }
   // Only the person discards a refused request; nothing is sent, and every draft stays as typed.
@@ -1271,7 +1275,6 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
       </nav>
       <main ref={mainRef}>
         <TabsPanel value="board" className="board-panel" keepMounted>
-          {!showRequests && tasks.length === 0 && emptyBoard}
           {/* The heading stays when the last request closes, so focus has somewhere to land. */}
           {showRequests && <div className="inbox">
           <section className="requests" aria-label="My to-dos">
@@ -1297,42 +1300,11 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
             </ol>}
           </section>
           </div>}
-          <div className="board" ref={boardViewport} hidden={showRequests} data-filtered={Boolean(stateFilter)} style={{ '--columns': WORK_STATES.length }}
-            onFocusCapture={event => {
-              if (event.target.matches('.task-card:focus-visible')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-            }}>
-            {WORK_STATES.filter(column => !stateFilter || column === stateFilter).map((column) => {
-              const columnTasks = tasksByColumn[column]
-              return (
-              <section
-                className="column"
-                key={column}
-                aria-label={LABELS[column]}
-              >
-                <h2>
-                  {LABELS[column]}{' '}
-                  <span className="count">
-                    {columnTasks.length}
-                  </span>
-                </h2>
-                {columnTasks.map((task) => (
-                  <TaskCard
-                    key={task.id}
-                    task={task}
-                    isSelected={selected === task.id}
-                    assigneeLabel={task.assignee ? labelActor(actors[task.assignee]) : null}
-                    openTodoCount={openTodos.get(task.id)?.length ?? 0}
-                    veins={veins}
-                    focusActorIds={session.focus[task.id]}
-                    sessionActorsById={session.actorsById}
-                    sessionIndex={session.index}
-                    onSelect={openTaskCard}
-                  />
-                ))}
-              </section>
-              )
-            })}
-          </div>
+          <BoardColumns visible={view === 'board'} ready={view === 'goals' || !feed.loading}
+            showRequests={showRequests} boardViewport={boardViewport}
+            doc={doc} actors={actors} filter={filter} stateFilter={stateFilter} activeVeinFilter={activeVeinFilter}
+            boardTodoFilter={boardTodoFilter} openTodos={openTodos} selected={selected} session={session}
+            openTaskCard={openTaskCard} emptyBoard={emptyBoard} />
         </TabsPanel>
         <TabsPanel value="goals" keepMounted>
           {view === 'goals' && (
@@ -1458,6 +1430,82 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     </Tabs>
   )
 })
+
+// Give the saved view the first frame. Prepare the board at low priority once it is ready.
+// A direct visit always renders immediately. Existing cards survive subsequent tab switches.
+const BoardColumns = memo(function BoardColumns({ visible, ready, ...props }) {
+  const [prepared, setPrepared] = useState(visible)
+  useEffect(() => {
+    if (prepared || visible || !ready) return
+    const frame = requestAnimationFrame(() => startTransition(() => setPrepared(true)))
+    return () => cancelAnimationFrame(frame)
+  }, [prepared, visible, ready])
+  return visible || prepared ? <TaskGrid {...props} /> : null
+}, (prev, next) => !next.visible && (prev.visible || prev.ready === next.ready))
+
+function TaskGrid({ showRequests, boardViewport, doc, actors, filter, stateFilter, activeVeinFilter,
+  boardTodoFilter, openTodos, selected, session, openTaskCard, emptyBoard }) {
+  const veins = doc.veins
+  const { count, tasksByColumn } = useMemo(() => {
+    const byColumn = Object.fromEntries(WORK_STATES.map(state => [state, []]))
+    let count = 0
+    for (const task of Object.values(doc.tasks)) {
+      if (filter && task.assignee !== filter) continue
+      if (stateFilter && task.state !== stateFilter) continue
+      if (activeVeinFilter && !task.veinIds?.includes(activeVeinFilter)) continue
+      if (boardTodoFilter && !openTodos.get(task.id)?.includes(boardTodoFilter)) continue
+      count++
+      byColumn[task.state]?.push(task)
+    }
+    for (const column of WORK_STATES) {
+      byColumn[column].sort((a, b) => {
+        const ra = priorityRank(a.priority)
+        const rb = priorityRank(b.priority)
+        return (ra - rb) || (ra === 99 ? String(a.priority).localeCompare(String(b.priority)) : 0) || (a.order - b.order)
+      })
+    }
+    return { count, tasksByColumn: byColumn }
+  }, [doc, filter, stateFilter, activeVeinFilter, boardTodoFilter, openTodos])
+  return <>
+    {!showRequests && count === 0 && emptyBoard}
+    <div className="board" ref={boardViewport} hidden={showRequests} data-filtered={Boolean(stateFilter)} style={{ '--columns': WORK_STATES.length }}
+      onFocusCapture={event => {
+        if (event.target.matches('.task-card:focus-visible')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      }}>
+      {WORK_STATES.filter(column => !stateFilter || column === stateFilter).map((column) => {
+        const columnTasks = tasksByColumn[column]
+        return (
+          <section
+            className="column"
+            key={column}
+            aria-label={LABELS[column]}
+          >
+            <h2>
+              {LABELS[column]}{' '}
+              <span className="count">
+                {columnTasks.length}
+              </span>
+            </h2>
+            {columnTasks.map((task) => (
+              <TaskCard
+                key={task.id}
+                task={task}
+                isSelected={selected === task.id}
+                assigneeLabel={task.assignee ? labelActor(actors[task.assignee]) : null}
+                openTodoCount={openTodos.get(task.id)?.length ?? 0}
+                veins={veins}
+                focusActorIds={session.focus[task.id]}
+                sessionActorsById={session.actorsById}
+                sessionIndex={session.index}
+                onSelect={openTaskCard}
+              />
+            ))}
+          </section>
+        )
+      })}
+    </div>
+  </>
+}
 
 const TaskCard = memo(function TaskCard({
   task, isSelected, assigneeLabel, openTodoCount, veins, focusActorIds, sessionActorsById, sessionIndex, onSelect,

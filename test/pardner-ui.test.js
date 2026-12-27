@@ -2832,8 +2832,8 @@ for (const engine of [chromium, webkit]) it(`returns keyboard focus to Activity 
     })
   })
 
-it('refreshes Activity dates and tooltip times after a time zone change', async () => {
-  await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
+it('refreshes Activity dates and tooltip times after a time zone change', { timeout: 60000 }, async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open, operate, project }) => {
     const cdp = await page.context().newCDPSession(page)
     await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'America/Vancouver' })
     await operate('task.create', { title: 'Zone change' })
@@ -2854,6 +2854,16 @@ it('refreshes Activity dates and tooltip times after a time zone change', async 
     await eventually(async () => (await time.evaluate(el => el.title === new Date(el.dateTime).toLocaleString())),
       'visible rows should refresh on focus', 5000)
     assert.match(await page.locator('.activity .day').first().innerText(), /June 15/)
+
+    // Let the first project refresh settle. Subsequent unchanged polls should
+    // notice a zone change even when focus, the document and presence stay put.
+    for (let poll = 0; poll < 4; poll++) {
+      await page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/' + project.id + '/presence'))
+    }
+    await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' })
+    await eventually(() => time.evaluate(el => el.title === new Date(el.dateTime).toLocaleString()),
+      'a visible idle tab should notice a zone change on its next poll', 9000)
+    assert.match(await page.locator('.activity .day').first().innerText(), /June 16/)
   })
 })
 
@@ -2931,6 +2941,66 @@ for (const engine of [chromium, webkit]) it(`reveals the open column after follo
         const { left, right } = el.getBoundingClientRect()
         return left >= 0 && right <= window.innerWidth
       }), true)
+    })
+  })
+
+for (const engine of [chromium, webkit]) it(`reveals matching cards when leaving My to-dos in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {
+      contextOptions: { viewport: { width: 390, height: 844 } },
+      actors: [{ id: 'builder', handle: 'builder', displayName: 'Builder' }],
+    }, async ({ page, open, operate }) => {
+      const { result: { taskId } } = await operate('task.create', { title: 'Sign off' })
+      await operate('todo.add', { taskId, to: 'builder', text: 'Review' })
+      await operate('task.create', { title: 'Shipped', outcome: 'completed' })
+      await open()
+      await page.getByRole('button', { name: 'Not now', exact: true }).click()
+      const board = page.locator('.board')
+      for (const clear of [false, true]) {
+        assert.ok(await board.evaluate(el => { el.scrollLeft = el.scrollWidth; return el.scrollLeft }) > 0)
+        await page.getByRole('button', { name: 'My to-dos' }).click()
+        if (clear) {
+          await page.getByRole('button', { name: 'Clear filters' }).click()
+        } else {
+          const filter = page.getByLabel('Open to-dos for', { exact: true })
+          if (!await filter.isVisible()) await page.locator('.workspace-filter-toggle').click()
+          await filter.selectOption('builder')
+        }
+        await board.waitFor()
+        assert.equal(await board.evaluate(el => el.scrollLeft), 0)
+        assert.equal(await board.locator('.task-card').count(), clear ? 2 : 1)
+        assert.ok(await board.getByRole('button', { name: /^Sign off/ }).evaluate(el => {
+          const rect = el.getBoundingClientRect()
+          return rect.left >= 0 && rect.right <= window.innerWidth
+        }))
+      }
+    })
+  })
+
+for (const engine of [chromium, webkit]) it(`loads saved Activity before mounting cards and shows live updates on return in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open, operate }) => {
+      await operate('task.create', { title: 'First task' })
+      await open()
+      await page.getByRole('tab', { name: 'Activity' }).click()
+      await page.locator('.activity article').first().waitFor()
+      await page.addInitScript(() => {
+        const fetch = window.fetch
+        window.fetch = function (url, ...args) {
+          if (String(url).includes('/automerge/activity?')) {
+            window.initialCards ??= document.querySelectorAll('.board .task-card').length
+          }
+          return fetch.call(this, url, ...args)
+        }
+      })
+      await page.reload()
+      await page.locator('.activity article').first().waitFor()
+      assert.equal(await page.evaluate(() => window.initialCards), 0)
+      await operate('task.create', { title: 'New while away' })
+      await page.locator('.activity article').filter({ hasText: 'New while away' }).first().waitFor()
+      await page.getByRole('tab', { name: 'Tasks' }).click()
+      await page.locator('.task-card').filter({ hasText: 'New while away' }).waitFor()
+      assert.equal(await page.locator('.task-card').count(), 2)
     })
   })
 

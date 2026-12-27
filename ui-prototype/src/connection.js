@@ -35,6 +35,9 @@ export async function loadConfiguration(fetcher = fetch) {
   return config
 }
 
+// Only wakes a workspace in this tab. The saved request also covers a later mount or reload.
+const confirmations = new EventTarget()
+
 // One project board inside the local client. The browser's HttpOnly session
 // cookie authenticates; drafts and retries are bound to the project and the
 // signed-in Actor.
@@ -57,6 +60,25 @@ export function createConnection(config, { storage = localStorage, drafts = sess
     savePreferences: value => write(storage, 'preferences', value),
     pending: () => read(drafts, 'pending'),
     savePending: value => write(drafts, 'pending', value),
+    recordConfirmation(operation, stored) {
+      const current = read(drafts, 'pending')
+      if (!current || operation.actorId !== config.actorId || current.actorId !== operation.actorId ||
+          current.operationId !== operation.operationId ||
+          current.type !== operation.type || current.refusal || current.confirmed) return
+      // Replace the saved record atomically. A failed write leaves the original
+      // request available for an idempotent retry on the next visit.
+      write(drafts, 'pending', { ...current, confirmed: stored })
+      confirmations.dispatchEvent(new Event(key))
+    },
+    onConfirmation(listener) {
+      const check = () => {
+        const value = read(drafts, 'pending')
+        if (value?.confirmed) listener(value)
+      }
+      confirmations.addEventListener(key, check)
+      check()
+      return () => confirmations.removeEventListener(key, check)
+    },
     draft: name => read(drafts, `draft:${name}`),
     saveDraft: (name, value) => write(drafts, `draft:${name}`, value),
     async request(path, body) {

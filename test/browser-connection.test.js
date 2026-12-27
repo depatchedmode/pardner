@@ -45,6 +45,40 @@ it('keeps preferences and pending operations per project and Actor, authenticati
   }
 })
 
+it('delivers a late confirmation only to the matching pending project, Actor and operation', () => {
+  const options = { storage: storage(), drafts: storage() }
+  const old = createConnection(config, options)
+  const active = createConnection(config, options)
+  const operation = { operationId: 'first', actorId: 'alice', type: 'comment.add', payload: { text: 'Sent' } }
+  const receipt = { operationId: 'stored-id' }
+  const received = []
+  const stop = active.onConfirmation(value => received.push(value))
+  try {
+    for (const other of [{ ...config, workspaceId: 'workspace-b' }, { ...config, actorId: 'bob' }]) {
+      const client = createConnection(other, options)
+      client.savePending({ ...operation, actorId: other.actorId })
+      old.recordConfirmation(operation, receipt)
+      assert.equal(client.pending().confirmed, undefined)
+    }
+    for (const change of [{ operationId: 'next' }, { type: 'todo.add' }, { actorId: 'bob' }, { refusal: {} }]) {
+      active.savePending({ ...operation, ...change })
+      old.recordConfirmation(operation, receipt)
+      assert.deepEqual(active.pending(), { ...operation, ...change })
+    }
+    active.savePending(operation)
+    const write = options.drafts.setItem
+    options.drafts.setItem = () => { throw new Error('quota') }
+    assert.throws(() => old.recordConfirmation(operation, receipt), /storage is unavailable/)
+    assert.deepEqual(active.pending(), operation)
+    options.drafts.setItem = write
+    assert.deepEqual(received, [])
+    old.recordConfirmation(operation, receipt)
+    old.recordConfirmation(operation, receipt)
+    assert.deepEqual(received, [{ ...operation, confirmed: receipt }])
+    assert.deepEqual(createConnection(config, options).pending(), received[0])
+  } finally { stop() }
+})
+
 it('keeps an uncertain operation when a request is rejected', async () => {
   const client = createConnection(config, { storage: storage(), drafts: storage(),
     fetcher: async () => Response.json({ code: 'AUTH_REQUIRED', error: 'Unauthorized' }, { status: 401 }) })

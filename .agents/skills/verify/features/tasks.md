@@ -168,7 +168,12 @@ Inspect the resulting UI for presentation changes.
 The draft tests also check that typing and unchanged polls leave the board
 and discussion intact and that switching to Activity and back preserves cards.
 A delayed comment receipt from a previous project visit must leave a newer
-draft intact after reload. Confirming a comment should write the remaining
+draft intact after reload. In both browsers, a successful comment or Mark done
+reply received while another project is open should free New task without
+requiring Retry. If local cleanup fails, Retry should finish cleanup without
+posting again. `test/browser-connection.test.js` checks project, Actor and
+operation matching, refusal, duplicate replies and failed storage writes.
+Confirming a comment should write the remaining
 drafts to session storage once and preserve the other task's draft on reload.
 In the Goals conflict tests, both copies of a vein
 share one verdict reason across edits, navigation and cancellation.
@@ -179,14 +184,19 @@ during an unrelated change on Activity and refresh each open disclosure on
 return to Tasks. After scrolling down a long column, following a vein link
 from Goals should show the highest-priority task at the top. At 390 px wide,
 the same link should reveal the Open column even after scrolling to Ended.
-Switching tabs without following a link should preserve horizontal scroll.
+Leaving My to-dos by selecting another Actor or clearing filters should also
+reveal the matching Open card. Switching tabs without following a link should
+preserve horizontal scroll. Reopening directly into Activity should request
+its first page before mounting hidden cards. Tasks must show changes received
+while the board was hidden.
 In `test/pardner-ui.test.js`, an Activity response containing a change with
 no timestamp must still show **Time unknown** alongside dated entries.
 Hover text on a dated operation must include its full local date and time.
 On an idle Activity page, **Today** should become **Yesterday** when the
 browser clock crosses local midnight, without a board edit or tab change.
 Chromium also changes time zones with the page open and checks day headings
-and hover text when opening Activity and when the window regains focus.
+and hover text when opening Activity, when the window regains focus and
+while the visible tab stays idle through unchanged presence polls.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to
 move between Tasks, Goals and Activity. It verifies selection, focus and which
 content and filters are available.

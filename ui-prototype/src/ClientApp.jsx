@@ -491,6 +491,12 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   // The People panel and the poller refresh the same badge. A late response
   // must not undo a newer count, even if that count was unchanged.
   const latestRequests = useRef(0)
+  // Workspace rechecks its local zone when we already wake for presence, even on a network failure.
+  const clockListener = useRef(null)
+  const subscribeClock = useCallback(listener => {
+    clockListener.current = listener
+    return () => { clockListener.current = null }
+  }, [])
   const refreshRequests = useCallback(async () => {
     const order = ++requestOrder.current
     try {
@@ -508,6 +514,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     // A revoked or expired session ends here too, without waiting for the board's socket; so does a removal.
     const lost = error => { if (stopped) return; if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed() }
     const pollPresence = () => {
+      clockListener.current?.()
       const order = ++requestOrder.current
       return api.presence(project.id).then(next => {
         if (!stopped) applyPresence(next, order)
@@ -633,10 +640,11 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   </div> : null), [suggestPairing, openPeople, dismissPairing])
   const focus = useMemo(() => focusByTask(index), [index])
   const workspaceSession = useMemo(() => ({
+    subscribeClock,
     actorsById, index, presenceAvailable, focus, onOpenProfile: openProfile, requestedTask,
     onFocusChange, onTasks: setTasks, onAuthLost, onRemoved: removed, canControl,
     api, project: current, projectSwitcher, people, notice, agentSetupOrigin, closeAgentSetup,
-  }), [actorsById, index, presenceAvailable, focus, openProfile, requestedTask, onFocusChange,
+  }), [subscribeClock, actorsById, index, presenceAvailable, focus, openProfile, requestedTask, onFocusChange,
     onAuthLost, removed, canControl, api, current, projectSwitcher, people, notice, agentSetupOrigin, closeAgentSetup])
   if (!details) return <main className="connection">
     <h1>{project.name}</h1>

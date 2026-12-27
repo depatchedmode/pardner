@@ -630,8 +630,75 @@ for (const engine of [chromium, webkit]) it(`keeps a newer comment across a late
       } finally { release.resolve() }
       await (await reply).finished()
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      assert.equal(await page.getByRole('button', { name: 'Retry saved request' }).count(), 0)
+      assert.ok(await page.getByRole('button', { name: 'New task', exact: true }).isEnabled())
       await page.reload()
       assert.equal(await field.inputValue(), 'New unsent draft')
+    })
+  })
+
+for (const engine of [chromium, webkit]) it(`resolves saved comments and completed to-dos confirmed in another project in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open, operate, call, project, actorId, task }) => {
+      const { result: { taskId } } = await operate('task.create', { title: 'Draft home' })
+      await operate('todo.add', { taskId, to: actorId, text: 'Check schedule' })
+      await call('/projects', { name: 'Other board', operationId: 'other-board' })
+      await page.addInitScript(([key, id]) => localStorage.setItem(key, id), [LAST_PROJECT, project.id])
+      await open()
+      const button = name => page.getByRole('button', { name, exact: true })
+      await button('Not now').click()
+      let posts = 0
+      page.on('request', request => { if (request.url().endsWith('/automerge/operations')) posts++ })
+      const confirmAway = async (control, failCleanup = false) => {
+        const held = Promise.withResolvers()
+        const release = Promise.withResolvers()
+        await page.route('**/automerge/operations', async route => {
+          const response = await route.fetch()
+          held.resolve(response.status())
+          await release.promise
+          await route.fulfill({ response })
+        }, { times: 1 })
+        let reply
+        try {
+          await control.press('Enter')
+          assert.equal(await held.promise, 200)
+          await switchTo(page, 'Other board')
+          reply = page.waitForResponse('**/automerge/operations')
+        } finally { release.resolve() }
+        await (await reply).finished()
+        if (failCleanup) await page.evaluate(() => {
+          const remove = Storage.prototype.removeItem
+          Storage.prototype.removeItem = function (key) {
+            if (this === sessionStorage && key.endsWith(':pending')) {
+              Storage.prototype.removeItem = remove
+              throw new Error('storage blocked')
+            }
+            return remove.call(this, key)
+          }
+        })
+        await switchTo(page, 'Test board')
+        if (failCleanup) {
+          await page.getByText(/Browser storage is unavailable/).first().waitFor()
+          await button('Retry saved request').click()
+          await button('Retry saved request').waitFor({ state: 'detached' })
+        }
+        assert.equal(await button('Retry saved request').count(), 0)
+        assert.ok(await button('New task').isEnabled())
+      }
+      await button('My to-dos').click()
+      await confirmAway(page.getByRole('button', { name: /^Mark to-do/ }))
+      assert.ok((await task(taskId)).comments[0].todo.completion)
+      await page.locator('.task-card').click()
+      const field = page.getByLabel('Comment', { exact: true })
+      await field.fill('Submitted')
+      await confirmAway(button('Add comment'))
+      assert.equal(await field.inputValue(), '')
+      assert.equal((await task(taskId)).comments.filter(c => c.content === 'Submitted').length, 1)
+      assert.equal(posts, 2)
+      await field.fill('Cleanup only')
+      await confirmAway(button('Add comment'), true)
+      assert.equal(posts, 3, 'retrying local cleanup must not resend a confirmed operation')
+      assert.equal((await task(taskId)).comments.filter(c => c.content === 'Cleanup only').length, 1)
     })
   })
 
