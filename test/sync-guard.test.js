@@ -157,7 +157,10 @@ test('a peer advertising empty heads over budget is refused before serialization
   repo.on('catch-up-blocked', event => events.push(event))
   const handle = repo.import(A.save(grow(A.from({ n: 0 }), 60)))
   const peer = new ScriptedPeer(handle.documentId)
+  // An empty log can look quiet while the repo is still loading its storage ID.
+  const blocked = once(repo, 'catch-up-blocked', { signal: AbortSignal.timeout(5000) })
   repo.networkSubsystem.addNetworkAdapter(peer)
+  await blocked
   await settle(peer.received)
   assert.deepEqual(events.map(event => event.changes), [61])
   assert.ok(peer.received.length >= 1 && peer.received.length < 6, `the exchange stops (${peer.received.length} messages)`)
