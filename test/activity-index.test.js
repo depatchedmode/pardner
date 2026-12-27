@@ -242,11 +242,12 @@ it('keeps a subscribed stale projection off the first acknowledged edit', { time
   })
 })
 
-it('rebuilds task activity offline when subjects are missing on reopen', { timeout: 45000 }, async () => {
+for (const damage of ['missing table', 'missing mapping', 'legacy cache']) it(`rebuilds task activity offline with a ${damage} on reopen`, { timeout: 45000 }, async () => {
   await withHub(async ({ server, project, replica, root }) => {
     const directory = join(root, 'writer')
     const writer = await replica(0, { directory })
     const { result: { taskId } } = await execute(writer, 'Indexed task')
+    const other = await execute(writer, 'Unaffected task')
     const query = { part: 'activity', subject: taskId }
     await ready(writer)
     const before = (await writer.partOfDoc(query)).activity
@@ -256,12 +257,19 @@ it('rebuilds task activity offline when subjects are missing on reopen', { timeo
     const db = new DatabaseSync(join(directory, ACTIVITY_INDEX_FILE))
     try {
       assert.ok(db.prepare('SELECT 1 FROM subjects WHERE subject = ?').get(taskId))
-      db.exec('DROP TABLE subjects')
+      if (damage === 'missing table') db.exec('DROP TABLE subjects')
+      else {
+        if (damage === 'legacy cache') db.exec('ALTER TABLE rows DROP COLUMN subject_count')
+        assert.equal(db.prepare('DELETE FROM subjects WHERE subject = ?').run(taskId).changes, 1)
+        assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
+      }
     } finally { db.close() }
     const reopened = replicaRuntime(directory, project, 0, { hub: server })
     try {
       await reopened.init()
       await ready(reopened)
+      assert.ok((await reopened.partOfDoc({ part: 'activity' })).activity.some(entry => entry.id === before[0].id))
+      assert.equal((await reopened.partOfDoc({ ...query, subject: other.result.taskId })).activity.length, 1)
       same((await reopened.partOfDoc(query)).activity, before)
     } finally { await reopened.close() }
   })
