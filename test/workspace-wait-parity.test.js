@@ -305,9 +305,7 @@ class Agents {
   check(message) {
     const ended = []
     for (const [name, { input, results: [now, before] }] of this.open) {
-      // Two records changed by one save have no order of their own: the whole comparison lists them in either.
-      const sorted = result => result && { ...result, events: result.events?.map(event => JSON.stringify(event)).sort() }
-      assert.deepEqual(sorted(now), sorted(before), `${message}: ${name} ${JSON.stringify(input)}`)
+      assert.deepEqual(now, before, `${message}: ${name} ${JSON.stringify(input)}`)
       if (!now) continue
       ended.push(name)
       for (const event of now.events ?? []) { this.told.events++; this.told.types.add(event.type) }
@@ -354,6 +352,22 @@ describe('agents that wait', () => {
     assert.ok(total.events > SEEDS * 20 && total.ahead > SEEDS * 2, JSON.stringify({ events: total.events, ahead: total.ahead }))
   })
 
+  it('keeps the event order when one save releases a task and creates another', async () => {
+    const { doc, veinId } = watchedBoard(), here = { name: 'here', doc }
+    const { taskId } = write(here, 'task.create', { title: 'Old', veinIds: [veinId], assignee: 'bob' })
+    const board = hub(here.doc), agents = new Agents(board)
+    try {
+      agents.start('both', { veinId })
+      const { revisions } = taskState(board.store.workspace.readable(here.doc).view, taskId)
+      assert.ok(write(here, 'task.update', { taskId, updates: { assignee: null }, expectedRevisions: { assignee: revisions.assignee } }))
+      assert.ok(write(here, 'task.create', { title: 'New', veinIds: [veinId] }))
+      board.state.doc = here.doc
+      await board.save(A.getHeads(here.doc))
+      assert.deepEqual(agents.check('two tasks'), ['both'])
+      assert.equal(agents.open.get('both').results[0].events.length, 2)
+    } finally { agents.close() }
+  })
+
   it('gives each waiter its own mention when memory is ahead of disk', async () => {
     const { doc, taskIds: [taskId] } = watchedBoard(), here = { name: 'here', doc }, board = hub(doc)
     const waits = new WorkspaceWaits(board.store), stop = new AbortController()
@@ -361,12 +375,17 @@ describe('agents that wait', () => {
       const first = waits.wait({ actorId: 'builder' }, stop.signal)
       const second = waits.wait({ actorId: 'builder' }, stop.signal)
       assert.ok(write(here, 'comment.add', { taskId, text: 'Please look @builder' }))
+      here.doc = A.change(here.doc, draft => {
+        draft.mentions[Object.keys(draft.mentions)[0]].extra = { tags: ['original'] }
+      })
       const saved = A.getHeads(here.doc)
       assert.ok(write(here, 'comment.add', { taskId, text: 'Later' }))
       board.state.doc = here.doc
       await board.save(saved)
       const [a, b] = await Promise.all([first, second])
       assert.deepEqual(a.events, b.events)
+      a.events[0].mention.extra.tags.push('changed')
+      assert.deepEqual(b.events[0].mention.extra.tags, ['original'])
       a.events[0].mention.fromActorId = 'changed'
       assert.equal(b.events[0].mention.fromActorId, 'alice')
     } finally { stop.abort(); waits.close() }
