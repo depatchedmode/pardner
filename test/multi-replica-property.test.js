@@ -370,6 +370,31 @@ test('one record reads the same from an index that names an operation the board 
   assert.deepEqual([issues(), issues()], [[7], [7]], 'the board lists the link')
 }))
 
+test('rebuilds record history when the operation table is missing on reopen', () => withRecords(async ({ directory, runtime, open, taskId }) => {
+  const before = runtime.taskContext(taskId, 'alice', false).history
+  assert.equal(before.length, 4)
+  await runtime.close()
+  const db = new DatabaseSync(join(directory, ACTIVITY_INDEX_FILE))
+  try { db.exec('DROP TABLE operation_keys') } finally { db.close() }
+  const reopened = await open(directory)
+  assert.deepEqual(reopened.taskContext(taskId, 'alice', false).history, before)
+  assert.equal(compareReads(reopened, 'rebuilt'), 3)
+}))
+
+test('reads issue links for task lists through the operation index', () => withRecords(async ({ runtime, taskId }) => {
+  const index = runtime.activityIndex
+  const issueKeys = index.issueKeys.bind(index)
+  let indexed = false
+  index.issueKeys = doc => {
+    const keys = issueKeys(doc)
+    indexed = keys.length > 0
+    return keys
+  }
+  const list = runtime.listPart('tasks')
+  assert.equal(list.tasks[taskId].issues.length, 1)
+  assert.ok(indexed, 'the issue lookup succeeded without falling back to a full scan')
+}))
+
 test('one record reads the same after a restart on an index file damaged where SQLite does not notice', { timeout: 60000 }, () => withRecords(async ({ directory, runtime, open, taskId }) => {
   assert.equal(compareReads(runtime, 'as written'), 3)
   await runtime.close()
