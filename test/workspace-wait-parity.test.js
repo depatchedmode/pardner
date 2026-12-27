@@ -354,6 +354,24 @@ describe('agents that wait', () => {
     assert.ok(total.events > SEEDS * 20 && total.ahead > SEEDS * 2, JSON.stringify({ events: total.events, ahead: total.ahead }))
   })
 
+  it('gives each waiter its own mention when memory is ahead of disk', async () => {
+    const { doc, taskIds: [taskId] } = watchedBoard(), here = { name: 'here', doc }, board = hub(doc)
+    const waits = new WorkspaceWaits(board.store), stop = new AbortController()
+    try {
+      const first = waits.wait({ actorId: 'builder' }, stop.signal)
+      const second = waits.wait({ actorId: 'builder' }, stop.signal)
+      assert.ok(write(here, 'comment.add', { taskId, text: 'Please look @builder' }))
+      const saved = A.getHeads(here.doc)
+      assert.ok(write(here, 'comment.add', { taskId, text: 'Later' }))
+      board.state.doc = here.doc
+      await board.save(saved)
+      const [a, b] = await Promise.all([first, second])
+      assert.deepEqual(a.events, b.events)
+      a.events[0].mention.fromActorId = 'changed'
+      assert.equal(b.events[0].mention.fromActorId, 'alice')
+    } finally { stop.abort(); waits.close() }
+  })
+
   it('gives each waiter its own list of veins for the same new task', async () => {
     const { doc, veinId, goalId } = watchedBoard(), here = { name: 'here', doc }, board = hub(doc)
     const waits = new WorkspaceWaits(board.store), stop = new AbortController()
