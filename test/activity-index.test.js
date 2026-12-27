@@ -242,6 +242,31 @@ it('keeps a subscribed stale projection off the first acknowledged edit', { time
   })
 })
 
+it('rebuilds task activity offline when subjects are missing on reopen', { timeout: 45000 }, async () => {
+  await withHub(async ({ server, project, replica, root }) => {
+    const directory = join(root, 'writer')
+    const writer = await replica(0, { directory })
+    const { result: { taskId } } = await execute(writer, 'Indexed task')
+    const query = { part: 'activity', subject: taskId }
+    await ready(writer)
+    const before = (await writer.partOfDoc(query)).activity
+    assert.equal(before.length, 1)
+    await writer.close()
+    await server.stop()
+    const db = new DatabaseSync(join(directory, ACTIVITY_INDEX_FILE))
+    try {
+      assert.ok(db.prepare('SELECT 1 FROM subjects WHERE subject = ?').get(taskId))
+      db.exec('DROP TABLE subjects')
+    } finally { db.close() }
+    const reopened = replicaRuntime(directory, project, 0, { hub: server })
+    try {
+      await reopened.init()
+      await ready(reopened)
+      same((await reopened.partOfDoc(query)).activity, before)
+    } finally { await reopened.close() }
+  })
+})
+
 it('refreshes a verdict when its signature arrives and rebuilds on a recently enrolled machine offline', { timeout: 60_000 }, async () => {
   await withHub(async ({ server, project, replica, bare, root }) => {
     const sender = await bare(0)

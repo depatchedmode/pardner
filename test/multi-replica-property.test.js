@@ -381,6 +381,17 @@ test('rebuilds record history when the operation table is missing on reopen', ()
   assert.equal(compareReads(reopened, 'rebuilt'), 3)
 }))
 
+test('rebuilds record history when one operation row is missing on reopen', () => withRecords(async ({ directory, runtime, open, taskId }) => {
+  const before = runtime.taskContext(taskId, 'alice', false).history
+  assert.equal(before.length, 4)
+  await runtime.close()
+  const db = new DatabaseSync(join(directory, ACTIVITY_INDEX_FILE))
+  try { assert.equal(db.prepare("DELETE FROM operation_keys WHERE type = 'comment.add'").run().changes, 1) } finally { db.close() }
+  const reopened = await open(directory)
+  assert.deepEqual(reopened.taskContext(taskId, 'alice', false).history, before)
+  assert.equal(compareReads(reopened, 'rebuilt'), 3)
+}))
+
 test('reads issue links for task lists through the operation index', () => withRecords(async ({ runtime, taskId }) => {
   const index = runtime.activityIndex
   const issueKeys = index.issueKeys.bind(index)
