@@ -2926,6 +2926,33 @@ for (const engine of [chromium, webkit]) it(`reveals the selected card from an A
     })
   })
 
+for (const engine of [chromium, webkit]) it(`honors a newer Goals link over an Activity task in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, { contextOptions: { viewport: { width: 1100, height: 700 } } }, async ({ page, operate, open }) => {
+      const { result: { veinId } } = await operate('vein.create', { title: 'Release checklist', goal: { title: 'Ship' } })
+      const add = (title, priority) => operate('task.create', { title, priority, veinIds: [veinId] })
+      await add('Top priority task', 'p0')
+      for (let i = 1; i <= 18; i++) await add('Review task ' + i, 'p2')
+      const { result: { taskId } } = await add('Low priority task', 'p3')
+      await open()
+      const tab = name => page.getByRole('tab', { name, exact: true }).click()
+      await tab('Activity')
+      await page.locator(`.activity button[data-task-id="${taskId}"]`).first().click()
+      const details = page.getByRole('dialog', { name: 'Task details' })
+      await details.getByRole('heading', { name: 'Low priority task' }).waitFor()
+      await tab('Goals')
+      await page.getByRole('button', { name: 'Release checklist', exact: true }).click()
+      const column = page.getByRole('region', { name: 'Open' })
+      const first = column.locator('.task-card').first()
+      await first.waitFor()
+      assert.match(await first.innerText(), /Top priority task/)
+      assert.equal(await column.evaluate(el => el.scrollTop), 0, 'the vein starts at its highest priority task')
+      assert.ok(await first.evaluate(el => el.getBoundingClientRect().top >=
+        el.closest('.column').querySelector('h2').getBoundingClientRect().bottom - 1))
+      assert.ok(await details.isVisible(), 'following the vein keeps the task open')
+    })
+  })
+
 for (const engine of [chromium, webkit]) it(`starts a vein board at its highest priority task when following a Goals link in ${engine.name()}`,
   { timeout: 60000 }, async () => {
     await withClientWorkspace(engine, { contextOptions: { viewport: { width: 1050, height: 690 } } }, async ({ page, operate, open }) => {

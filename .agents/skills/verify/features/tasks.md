@@ -196,7 +196,8 @@ return focus to the Activity tab when the request list is hidden.
 In both browsers, expanded to-do evidence should make no context requests
 during an unrelated change on Activity and refresh each open disclosure on
 return to Tasks. After scrolling down a long column, following a vein link
-from Goals should show the highest-priority task at the top. At 390 px wide,
+from Goals should show the highest-priority task at the top, even when a lower-priority
+task opened from Activity is still selected in the details panel. At 390 px wide,
 the same link should reveal the Open column even after scrolling to Ended.
 Leaving My to-dos by selecting another Actor or clearing filters should also
 reveal the matching Open card. Switching tabs without following a link should

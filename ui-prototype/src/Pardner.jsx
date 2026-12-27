@@ -1015,6 +1015,8 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
   }, [doc, pending, busy])
   // Each board preset sets every filter, so a stale one never hides its tasks.
   const showBoard = useCallback(({ assignee = '', state = '', vein = '', todoFor = '' }) => {
+    // An explicit board preset supersedes an earlier task link from Activity.
+    activityCardToReveal.current = null
     setFilter(assignee); setStateFilter(state); setVeinFilter(vein); setTodoFilter(todoFor); setView('board')
   }, [])
   const retryConnection = useCallback(() => setRetryGeneration(value => value + 1), [])
