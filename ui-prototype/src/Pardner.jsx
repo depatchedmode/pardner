@@ -776,13 +776,19 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     }
     panelWasOpen.current = panelOpen
   }, [panelOpen])
+  const activityCardToReveal = useRef(null)
   const selectedLane = selected && doc?.tasks[selected]?.state
   useLayoutEffect(() => {
     const board = boardViewport.current
-    if (!board || fullWidth || view !== 'board' || !selectedLane) return
-    const revealSelection = () => {
+    if (view !== 'board') return
+    const fromActivity = activityCardToReveal.current === selected
+    activityCardToReveal.current = null
+    if (!board || fullWidth || !selectedLane) return
+    const revealSelection = (revealColumn = false) => {
       const card = board.querySelector(`.task-card[data-task-id="${CSS.escape(selected)}"]`)
       if (!card || !board.offsetWidth) return
+      // Only a new Activity link should move the column past its sticky heading.
+      if (revealColumn) card.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       const viewport = board.getBoundingClientRect()
       const bounds = card.getBoundingClientRect()
       const scale = viewport.width / board.offsetWidth
@@ -792,7 +798,7 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
       if (start < 0) board.scrollBy({ left: start / scale })
       else if (end > 0) board.scrollBy({ left: end / scale })
     }
-    revealSelection()
+    revealSelection(fromActivity)
     // Resizing the split can hide the selection again. Leave manual scrolling
     // alone while the available width and selected lane stay the same.
     if (typeof ResizeObserver !== 'function') return
@@ -1062,7 +1068,11 @@ export const Workspace = memo(function Workspace({ config, reloadConfiguration, 
     resetColumns.current = true
     showBoard({ vein: veinId })
   }, [showBoard])
-  const openActivityTask = useCallback((element, id) => openPanel(element, () => { setCreating(false); setSelected(id) }), [])
+  const openActivityTask = useCallback((element, id) => openPanel(element, () => {
+    activityCardToReveal.current = id
+    setCreating(false)
+    setSelected(id)
+  }), [])
   const openTaskCard = useCallback(taskId => openPanel({ taskId }, () => { setSelected(taskId); setCreating(false) }), [])
   const openRequestTask = useCallback((element, taskId) => openPanel({ element, requestIds: entryPlace(element) }, () => {
     setSelected(taskId)

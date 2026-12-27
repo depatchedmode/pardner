@@ -2867,6 +2867,41 @@ it('refreshes Activity dates and tooltip times after a time zone change', { time
   })
 })
 
+for (const engine of [chromium, webkit]) it(`reveals the selected card from an Activity link once in ${engine.name()}`,
+  { timeout: 60000 }, async () => {
+    await withClientWorkspace(engine, { contextOptions: { viewport: { width: 1100, height: 700 } } }, async ({ page, operate, open }) => {
+      const { result: { taskId } } = await operate('task.create', { title: 'Top priority task', priority: 'p0' })
+      for (let i = 1; i <= 18; i++) await operate('task.create', { title: 'Review task ' + i })
+      await open()
+      const tab = name => page.getByRole('tab', { name, exact: true }).click()
+      const column = page.getByRole('region', { name: 'Open' })
+      const card = column.locator(`.task-card[data-task-id="${taskId}"]`)
+      const scrollDown = () => column.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop })
+      assert.ok(await scrollDown() > 0)
+      await tab('Activity')
+      await page.locator(`.activity button[data-task-id="${taskId}"]`).first().click()
+      const details = page.getByRole('dialog', { name: 'Task details' })
+      await details.getByRole('heading', { name: 'Top priority task' }).waitFor()
+      await tab('Tasks')
+      await card.waitFor()
+      assert.equal(await card.getAttribute('aria-current'), 'true')
+      assert.ok(await card.evaluate(el => {
+        const bounds = el.getBoundingClientRect()
+        const lane = el.closest('.column')
+        return bounds.top >= lane.querySelector('h2').getBoundingClientRect().bottom - 1 &&
+          bounds.bottom <= lane.getBoundingClientRect().bottom + 1
+      }), 'the card is visible below the sticky heading')
+      const offset = await column.evaluate(el => { el.scrollTop = 400; return el.scrollTop })
+      assert.ok(offset > 0)
+      await operate('comment.add', { taskId, text: 'Leave the column alone' })
+      await details.getByText('Leave the column alone', { exact: true }).waitFor()
+      assert.equal(await column.evaluate(el => el.scrollTop), offset)
+      await tab('Activity')
+      await tab('Tasks')
+      assert.equal(await column.evaluate(el => el.scrollTop), offset, 'ordinary tab switches keep manual scrolling')
+    })
+  })
+
 for (const engine of [chromium, webkit]) it(`starts a vein board at its highest priority task when following a Goals link in ${engine.name()}`,
   { timeout: 60000 }, async () => {
     await withClientWorkspace(engine, { contextOptions: { viewport: { width: 1050, height: 690 } } }, async ({ page, operate, open }) => {

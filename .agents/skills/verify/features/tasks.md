@@ -200,7 +200,9 @@ from Goals should show the highest-priority task at the top. At 390 px wide,
 the same link should reveal the Open column even after scrolling to Ended.
 Leaving My to-dos by selecting another Actor or clearing filters should also
 reveal the matching Open card. Switching tabs without following a link should
-preserve horizontal scroll. Reopening directly into Activity should request
+preserve horizontal scroll. Following a task link from Activity should reveal its
+card below the sticky column heading once. Subsequent updates and ordinary tab
+switches should preserve manual vertical scrolling. Reopening directly into Activity should request
 its first page before mounting hidden cards. Tasks must show changes received
 while the board was hidden.
 In `test/pardner-ui.test.js`, an Activity response containing a change with
