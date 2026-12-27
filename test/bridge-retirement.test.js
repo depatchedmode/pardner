@@ -23,7 +23,7 @@ async function fixture(run) {
     },
   }
   const bridge = { config: { mappings, inboxDirectory: root, dataDirectory: join(root, 'service'), completionCleanup: { archiveDirectory: join(root, 'archive') } }, inbox,
-    source: { actors: async () => ({ tasks: state.branches ?? {} }), pending: async () => ({ mentions: state.pending }),
+    source: { tasks: async () => ({ tasks: state.branches ?? {} }), pending: async () => ({ mentions: state.pending }),
       context: async ({ taskId }) => ({ task: { state: state.tasks[taskId] ? 'ended' : 'ready', outcome: state.tasks[taskId] ?? null }, conflicts: state.conflicts, integrityConflicts: state.integrityConflicts }) },
     adapters: new Map(mappings.map(mapping => [mapping.actorId, adapter])),
   }

@@ -1403,3 +1403,62 @@ for the message. The mapping does not cover `lib/split-values.js`.
 Re-reviewed `SyncUp`, `SyncDown`, `PersistRun`, `BackgroundEnqueue`,
 `StoreCloseBegin` and `StoreCloseComplete`: no guard, effect, atomicity note,
 anchor, invariant, witness or mutation text changed.
+
+## Record reads from the operation index mapping review
+
+Reading one task, vein or goal now finds its operations through the operation
+index instead of reading every operation on the board. Two mapped files changed.
+
+- `lib/workspace.js`: `taskContext()`, `veinContext()` and `goalContext()` pass
+  the reader's index through to `lib/workspace-schema.js`. They still read the
+  in-memory board at its current heads.
+- `lib/workspace-runtime.js`: `taskContext()` and `recordContext()` bring the
+  index up to the board through `readCurrentOperationIndex()`, also while a save
+  is pending. That is one synchronous step: it writes only the disposable index
+  file, changes no board, joins no operation queue, flushes nothing and
+  acknowledges nothing. The index can therefore name heads the board has not
+  saved. It is never evidence of a save: `persistedHeads` still moves only in
+  `DurableRepo.persistDocument()`, and a reopened board that lacks those heads
+  builds the index again.
+  A lookup is passed the board it reads: an index key that is not on it makes that
+  read scan the board and the next one build the index again. An index file found
+  damaged when the board opens is set aside in `openActivityIndex()`, before any
+  operation is admitted.
+
+The model's requests are operations, sync acknowledgements and upgrades; a read
+is none of them. Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`,
+`Handle`, `BackgroundEnqueue`, `Respond`, `StoreCloseBegin`,
+`StoreCloseComplete`, `ReplicaReceive` and `ReplicaAckCommit`: no guard, effect,
+atomicity note, anchor, invariant, witness or mutation text changed.
+
+## Board part read mapping review
+
+Three mapped files changed, all for `GET /automerge/doc?part=`, one more board read.
+
+- `automerge-sync-server.js`: the `doc` route answers a request that names a part
+  through `partOfDoc()`, behind the same first middleware (stopping refuses it with
+  503) and the same Actor-route admission as the rest of the route. A request that
+  names no part takes the path it took before.
+- `lib/workspace-runtime.js`: `partOfDoc()` reads the in-memory board at its current
+  heads. Unlike the other reads its handler can wait: `currentActivityIndex()` polls
+  for up to 500 ms while the Activity index takes in changes already saved. The wait
+  holds no lock and no queue: the client's project runtime runs requests one at a time
+  (`lib/client-runtime-child.js`), and runs this read beside that queue, so a save does
+  not wait behind it there. The wait is followed by one synchronous step that
+  reads the entries, the names and the heads. When the index cannot be read, that step
+  first derives a small remainder of changes in memory (`everyEntry()`), as a received
+  change already does. A read still waiting when `stop()` begins is a
+  request in flight like any other, so the listener closes after its reply, at most
+  that much later: `Respond` and `ListenerClosed` already allow a reply after
+  `StopBegin`.
+  `signingMachines()` is moved out of `attributionView()` unchanged.
+- `lib/workspace.js`: `snapshot()` can read only the maps it is asked for. Without
+  that option it reads the same maps, in the same order.
+
+The read changes no board, joins no operation queue, flushes nothing and
+acknowledges nothing. The model's requests are operations, sync acknowledgements
+and upgrades; a read is none of them. Re-reviewed `Arrive`, `UpgradeArrive`,
+`ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `StopBegin`, `IdleConnectionEnds`,
+`Handle`, `BackgroundEnqueue`, `Respond`, `ReclaimIdle`, `ListenerClosed`,
+`StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive` and `ReplicaAckCommit`: no
+guard, effect, atomicity note, anchor, invariant, witness or mutation text changed.

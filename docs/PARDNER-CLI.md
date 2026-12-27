@@ -374,7 +374,21 @@ changes between pages, the next page fails with `BOARD_CHANGED`, whose
 issue links came from the operation index, and `fallback` when they were read
 from every operation because the index was missing, out of date or could not
 be used; the result is complete either way. It is `none` when the page needed
-no issue links. `tasks` without `--assignee` still reads the full board.
+no issue links.
+
+`goals`, `veins`, `tasks` without `--assignee`, `branches`, `actors`, `activity`,
+`timeline`, `diff`, `mentions pickups` and `trace task` ask the service for the
+part of the board they print (`GET /automerge/doc?part=PART`), not the full board
+with its history. They print the same as from the full board, at the board version
+they read. Entries of Activity come from the index of Activity. Straight after an
+edit the service waits up to half a second for the index to take the edit in. If
+the index is being rebuilt, is still behind or cannot be read, the service reads
+every entry instead. After a start without a usable index, the service first works
+out what each change did, which takes about half a minute on a board of 10,000
+operations. Until it is done, `activity`, `timeline`, `diff`, `mentions pickups`
+and `trace task` list only the changes it has reached, with no notice, as the full
+board does. A service still running an older version sends the full board, and the
+command prints the same from it.
 
 `comment-delete COMMENT --revisions '["REVISION"]'` removes a comment from the
 conversation. Only its author can delete it, and an assigned to-do cannot be
