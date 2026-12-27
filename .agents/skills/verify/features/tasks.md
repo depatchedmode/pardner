@@ -152,6 +152,9 @@ says how many comments each read covered, once per comment, and a retry adds no
 entry. `ui-conflicts.test.js` marks both competing edits of one comment and
 expects Activity to count that comment once.
 Typing while a comment is saving keeps the newer draft when the receipt arrives.
+Both browsers also replace the submitted text by typing or filling the field as the
+receipt arrives, before React reads the edit. The entire replacement must survive
+reload, stay private until explicitly sent and clear once its own receipt arrives.
 `test/ui-drafts.test.js` types a New task, task edit, comment and handoff draft in
 Chromium and WebKit, then leaves each by Escape in the text field, Escape on a select
 or empty field, Close, another card, a task opened from Activity, a project switch and

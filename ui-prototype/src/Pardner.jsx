@@ -1761,16 +1761,22 @@ function PickupEntry({ row, lookups, taskId, canWrite, submit, sessionRef }) {
   </div>
 }
 
-// History can arrive between a native edit and React reading it. Reuse the field on
-// unrelated renders so React doesn't write the previous message over that edit.
 const CommentInput = memo(function CommentInput({ fieldRef, message, onMessageChange, setFocused, hasHint }) {
+  // A receipt can clear the draft between a native edit and React reading it.
+  // Let the browser own the live value. Only clear text we last saw in React.
+  const previousMessage = useRef(message)
+  useLayoutEffect(() => {
+    const field = fieldRef.current
+    if (!message && field.value === previousMessage.current) field.value = ''
+    previousMessage.current = message
+  }, [fieldRef, message])
   return (
     <textarea
       ref={fieldRef}
       aria-label="Comment"
       rows={2}
       required
-      value={message}
+      defaultValue={message}
       onChange={(event) => onMessageChange(event.target.value)}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}

@@ -445,6 +445,54 @@ for (const engine of [chromium, webkit]) for (const kind of ['comment', 'handoff
   })
 })
 
+for (const engine of [chromium, webkit]) for (const input of ['typing', 'fill']) {
+  it(`keeps a replacement comment from ${input} as the submission receipt arrives in ${engine.name()}`,
+    { timeout: 60000 }, async () => {
+      await withClientWorkspace(engine, {}, async ({ page, operate, task, open }) => {
+        const { result: { taskId } } = await operate('task.create', { title: 'Draft home' })
+        await open()
+        await page.locator('.task-card').click()
+        const details = page.getByRole('dialog', { name: 'Task details' })
+        const field = details.getByLabel('Comment', { exact: true })
+        const send = details.getByRole('button', { name: 'Add comment', exact: true })
+        await details.locator('article.event').first().waitFor()
+        await field.fill('First comment')
+        // Release the real POST receipt after the browser edits the field but before React sees the input.
+        await page.evaluate(() => {
+          const json = Response.prototype.json
+          Response.prototype.json = async function () {
+            const body = await json.call(this)
+            if (new URL(this.url).pathname.endsWith('/automerge/operations')) {
+              Response.prototype.json = json
+              await new Promise(resolve => {
+                document.addEventListener('input', resolve, { capture: true, once: true })
+                window.receiptHeld = true
+              })
+            }
+            return body
+          }
+        })
+        await send.click()
+        await page.waitForFunction(() => window.receiptHeld)
+        await field.selectText()
+        const draft = 'Keep this draft'
+        if (input === 'typing') await field.pressSequentially(draft)
+        else await field.fill(draft)
+        await page.waitForFunction(() => !document.querySelector('.new-task-fab').disabled)
+        assert.equal(await field.inputValue(), draft)
+        assert.ok(await send.isEnabled())
+        await field.blur()
+        await page.reload()
+        assert.equal(await field.inputValue(), draft, 'the replacement survives reload')
+        const posted = async () => (await task(taskId)).comments.map(comment => comment.content)
+        assert.deepEqual(await posted(), ['First comment'], 'the replacement is still private')
+        await send.click()
+        await eventually(async () => await field.inputValue() === '', 'an unchanged submitted draft must clear')
+        assert.deepEqual(await posted(), ['First comment', draft])
+      })
+    })
+}
+
 for (const engine of [chromium, webkit]) it(`keeps a refused verdict reason available to copy and resubmit in ${engine.name()}`,
   { timeout: 90000 }, async () => {
     await withClientWorkspace(engine, {}, async ({ page, operate, open, task }) => {
