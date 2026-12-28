@@ -206,6 +206,48 @@ it('a change that waits long for its signature is listed as soon as the clock sa
   })
 })
 
+it('keeps review entries distinct across pages when record keys contain a null character', async () => {
+  await withBoard(async ({ hub }) => {
+    const keys = ['label\0a', 'label\0b']
+    hub.docHandle.change(doc => {
+      for (const key of keys) doc.membership[key] = storageValue({ recordId: 'label' })
+    })
+    await current(hub)
+    const query = { show: 'review', limit: 1 }
+    const first = hub.activityPage(query)
+    assert.equal(first.total, 2)
+    assert.ok(first.cursor)
+    const second = hub.activityPage({ ...query, cursor: first.cursor })
+    assert.deepEqual([...first.entries, ...second.entries].map(entry => entry.key), [keys[1], keys[0]])
+    assert.equal(second.cursor, null)
+    assert.equal((await review(hub, 'complete record keys')).full, false)
+  })
+})
+
+it('recovers both signed changes when one review row holds the other entry', async () => {
+  await withBoard(async ({ project, hub }) => {
+    const [key] = project.keys
+    // Both changes need review only for their Actor. Copying a body preserves every count and review mark.
+    const hashes = ['First', 'Second'].map(title => {
+      const hash = write(hub, machineActor(key), operation(hub, 'task.create', { title }).change)
+      sign(hub, project, key, hash)
+      return hash
+    })
+    await eventually(() => hashes.every(hash => hub.attribution.stateOf(hash).state === 'signed'), 'never signed')
+    await current(hub)
+    const healthy = await review(hub, 'before copying')
+    assert.equal(healthy.full, false)
+    assert.equal(healthy.changes.length, 2)
+
+    const copied = hub.activityIndex.db.prepare(`UPDATE rows SET body = (SELECT body FROM rows WHERE id = ? AND retired IS NULL)
+      WHERE id = ? AND retired IS NULL`).run(...hashes)
+    assert.equal(copied.changes, 1)
+    assert.equal((await review(hub, 'copied entry')).full, true)
+    await current(hub)
+    assert.equal((await review(hub, 'rebuilt index')).full, false)
+  })
+})
+
 it('the review is read from every entry whenever the Activity index may lack one', { timeout: 60000 }, async () => {
   await withBoard(async ({ project, hub, owner }) => {
     const index = hub.activityIndex, [key] = project.keys
