@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +13,30 @@ const deferred = () => {
   const promise = new Promise(done => { resolve = done })
   return { promise, resolve }
 }
+
+test('client stop closes an unused browser connection before its first HTTP request', { timeout: 10000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-client-stop-unused-'))
+  const client = await startClient({ directory, port: 0 })
+  const accepted = once(client.server, 'connection')
+  const socket = connect({ host: '127.0.0.1', port: new URL(client.url).port, allowHalfOpen: true })
+  let peer, timer
+  try {
+    // A browser can keep a speculative connection open even after the page closes.
+    ;[peer] = await accepted
+    await Promise.race([
+      client.stop(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Unused connection prevented shutdown')), 2000) }),
+    ])
+    assert.equal(peer.bytesRead, 0)
+    assert.equal(peer.destroyed, true)
+  } finally {
+    clearTimeout(timer)
+    socket.destroy()
+    peer?.destroy()
+    await client.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 test('client stop closes a WebSocket whose upstream ticket was still pending', { timeout: 15000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-client-stop-'))
