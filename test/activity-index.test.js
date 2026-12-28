@@ -106,7 +106,7 @@ it('uses a sort index for board-wide Activity pages, including filtered and acto
     const prepare = index.db.prepare.bind(index.db)
     const plans = []
     index.db.prepare = sql => {
-      if (!sql.startsWith('SELECT body, sort_ms, id, row_id')) return prepare(sql)
+      if (!sql.startsWith('SELECT body, sort_ms,')) return prepare(sql)
       const stmt = prepare(sql)
       return { all: (...args) => {
         plans.push(prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map(row => row.detail).join(' '))

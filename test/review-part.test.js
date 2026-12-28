@@ -206,6 +206,24 @@ it('a change that waits long for its signature is listed as soon as the clock sa
   })
 })
 
+it('keeps review entries distinct across pages when record keys contain a null character', async () => {
+  await withBoard(async ({ hub }) => {
+    const keys = ['label\0a', 'label\0b']
+    hub.docHandle.change(doc => {
+      for (const key of keys) doc.membership[key] = storageValue({ recordId: 'label' })
+    })
+    await current(hub)
+    const query = { show: 'review', limit: 1 }
+    const first = hub.activityPage(query)
+    assert.equal(first.total, 2)
+    assert.ok(first.cursor)
+    const second = hub.activityPage({ ...query, cursor: first.cursor })
+    assert.deepEqual([...first.entries, ...second.entries].map(entry => entry.key), [keys[1], keys[0]])
+    assert.equal(second.cursor, null)
+    assert.equal((await review(hub, 'complete record keys')).full, false)
+  })
+})
+
 it('recovers both signed changes when one review row holds the other entry', async () => {
   await withBoard(async ({ project, hub }) => {
     const [key] = project.keys
