@@ -37,11 +37,12 @@ function grow(doc, count, key = 'n') {
   return doc
 }
 
-async function settle(log, ms = 150) {
-  let seen = -1
-  while (seen !== log.length) {
-    seen = log.length
-    await new Promise(resolve => setTimeout(resolve, ms))
+async function settle(log, { quietSamples = 1 } = {}) {
+  let quiet = 0
+  while (quiet < quietSamples) {
+    const seen = log.length
+    await new Promise(resolve => setTimeout(resolve, 150))
+    quiet = log.length === seen ? quiet + 1 : 0
   }
 }
 
@@ -157,8 +158,12 @@ test('a peer advertising empty heads over budget is refused before serialization
   repo.on('catch-up-blocked', event => events.push(event))
   const handle = repo.import(A.save(grow(A.from({ n: 0 }), 60)))
   const peer = new ScriptedPeer(handle.documentId)
+  // An empty log can look quiet while the repo is still loading its storage ID.
+  const blocked = once(repo, 'catch-up-blocked', { signal: AbortSignal.timeout(5000) })
   repo.networkSubsystem.addNetworkAdapter(peer)
-  await settle(peer.received)
+  await blocked
+  // The first message may already be logged. Keep watching for a delayed duplicate.
+  await settle(peer.received, { quietSamples: 2 })
   assert.deepEqual(events.map(event => event.changes), [61])
   assert.ok(peer.received.length >= 1 && peer.received.length < 6, `the exchange stops (${peer.received.length} messages)`)
   assert.equal(peer.received.filter(message => A.decodeSyncMessage(message).changes.length).length, 0, 'no change was sent')
