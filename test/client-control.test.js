@@ -241,3 +241,32 @@ test('stopping the client refuses Control requests that still wait in line', { t
   assert.equal(answers.filter(answer => answer.status === 503 && answer.code === 'SERVICE_STOPPING').length, 2)
   assert.equal(t3.held.length, 8, 'the refused requests never reached T3')
 })
+
+test('a caller timeout does not release Control capacity before the handler finishes', { timeout: 60000 }, async t => {
+  const { pair, t3, waiting, save, taskId } = await waitingOnT3(t)
+  const others = Array.from({ length: 7 }, () => pair())
+  await eventually(() => t3.held.length === 8)
+  // Each exchange stays below T3's 10s deadline, but together they exceed the caller's 25s.
+  const handle = t3.handle.bind(t3)
+  let registrations = 0
+  const released = Promise.withResolvers()
+  t.after(() => released.resolve())
+  t3.handle = async (req, res) => {
+    if (req.url.endsWith('/register')) registrations++
+    if (req.url.endsWith('/decision')) await delay(8500)
+    if (req.url.endsWith('/token')) await released.promise
+    return handle(req, res)
+  }
+  await delay(8500)
+  t3.answer()
+  const answers = await Promise.all([waiting.answer, ...others])
+  const next = pair()
+  await save('comment.add', { taskId, text: 'still writable' })
+  await delay(100)
+  const startedEarly = registrations
+  released.resolve()
+  const result = await next
+  assert.ok(answers.every(answer => answer.code === 'RUNTIME_TIMEOUT'))
+  assert.equal(startedEarly, 0)
+  assert.equal(result.status, 200)
+})
