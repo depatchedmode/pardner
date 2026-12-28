@@ -982,3 +982,57 @@ it('classifies T3 replies without guessing about ambiguous outcomes', async () =
   await assert.rejects(lost.tool('t', {}), T3Unknown)
   assert.ok(lostCalls < 6, 'a server that keeps answering 404 is reopened only once')
 })
+
+it('never redirects a pending cancellation to a replacement pairing', () => fixture(async ({ t3, open }) => {
+  t3.credentialId = 'original'
+  const execution = open()
+  execution.enqueue(intent('first'))
+  await execution.pump(threadId)
+  const interrupt = Promise.withResolvers()
+  t3.interrupt = () => interrupt.promise
+  const cancelling = execution.cancel('first')
+  const replacement = new ScriptedT3()
+  replacement.credentialId = 'replacement'
+  let removals = 0
+  replacement.cancelQueued = async () => { removals++ }
+  execution.transport = replacement
+  interrupt.reject(new T3Rejected('thread_not_interruptible', 'Queued'))
+  await assert.rejects(cancelling, { code: 'CREDENTIAL_CHANGED' })
+  assert.equal(removals, 0)
+  assert.equal(execution.row('first').state, 'cancel_requested')
+  await assert.rejects(execution.cancel('first'), { code: 'CREDENTIAL_CHANGED' })
+  assert.equal(replacement.interrupted, undefined)
+}))
+
+it('keeps an inconclusive queue cancellation pending across restart', () => fixture(async ({ t3, open }) => {
+  const execution = open()
+  execution.enqueue(intent('first'))
+  await execution.pump(threadId)
+  const read = t3.read
+  t3.interrupt = async () => { throw new T3Rejected('thread_not_interruptible', 'Queued') }
+  t3.cancelQueued = t3.read = async () => { throw new T3Unknown('shutdown') }
+  await execution.cancel('first')
+  execution.close()
+  const reopened = open()
+  assert.equal(reopened.row('first').state, 'cancel_requested')
+  t3.read = read
+  t3.cancelQueued = async () => t3.finish(1, 'cancelled')
+  assert.equal((await reopened.cancel('first')).outcome, 'cancelled')
+}))
+
+it('ignores a missing thread reported by a read started before acceptance', () => fixture(async ({ t3, open }) => {
+  const execution = open()
+  execution.enqueue(intent('first'))
+  const late = Promise.withResolvers()
+  let earlier
+  t3.onSend = () => {
+    t3.read = () => late.promise
+    earlier = execution.release(threadId, 'Review')
+  }
+  await execution.pump(threadId)
+  late.reject(new T3Rejected('thread_not_found', 'Gone'))
+  await assert.rejects(earlier, { code: 'thread_not_found' })
+  assert.equal(execution.row('first').state, 'running')
+  await assert.rejects(execution.observe(threadId), { code: 'thread_not_found' })
+  assert.equal(execution.row('first').state, 'unknown')
+}))
