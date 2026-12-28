@@ -1036,3 +1036,40 @@ it('ignores a missing thread reported by a read started before acceptance', () =
   await assert.rejects(execution.observe(threadId), { code: 'thread_not_found' })
   assert.equal(execution.row('first').state, 'unknown')
 }))
+
+it('does not requeue a cancelled retry when an older lookup returns empty', () => fixture(async ({ t3, open }) => {
+  const execution = open()
+  execution.enqueue(intent('first'))
+  const send = t3.send
+  t3.send = async () => { throw new T3Unknown('Lost reply') }
+  await execution.pump(threadId)
+  t3.send = send
+  const lookup = Promise.withResolvers()
+  t3.findRequest = () => lookup.promise
+  const older = execution.resolve('first', 'retry', 'Earlier decision')
+  t3.findRequest = async () => null
+  await execution.resolve('first', 'retry', 'Later decision')
+  await execution.cancel('first')
+  lookup.resolve(null)
+  assert.equal((await older).state, 'unknown')
+  await execution.pump(threadId)
+  assert.equal(t3.submissions.length, 0)
+}))
+
+it('shares a pending cancellation and preserves a lost queue reply across restart', () => fixture(async ({ t3, open }) => {
+  const execution = open()
+  execution.enqueue(intent('first'))
+  await execution.pump(threadId)
+  t3.runs[0].status = 'queued'
+  const interrupt = Promise.withResolvers()
+  let calls = 0
+  t3.interrupt = () => ++calls === 1 ? interrupt.promise : Promise.reject(new T3Busy(503))
+  t3.cancelQueued = async () => { throw new T3Unknown('Lost reply') }
+  const first = execution.cancel('first')
+  const second = execution.cancel('first')
+  interrupt.reject(new T3Rejected('thread_not_interruptible', 'Queued'))
+  await Promise.all([first, second])
+  assert.equal(calls, 1)
+  execution.close()
+  assert.equal(open().row('first').state, 'cancel_requested')
+}))

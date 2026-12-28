@@ -420,7 +420,7 @@ it('keeps the pairing asked for last when an earlier one is answered after it', 
   } finally { await slow.stop() }
 }))
 
-it('keeps mapping, cancelling and reconciling exact when two of each wait for T3 at once', () => withControl(async ({ t3, api, ok, poll, setup, dispatch, execution }) => {
+it('keeps mapping, cancelling and reconciling exact when two of each wait for T3 at once', t => withControl(async ({ t3, api, ok, poll, setup, dispatch, execution, server }) => {
   /** Sends every request while T3 is silent, then lets T3 answer them all. */
   const together = async (...requests) => {
     t3.hold()
@@ -450,7 +450,14 @@ it('keeps mapping, cancelling and reconciling exact when two of each wait for T3
   assert.deepEqual(reconciled.map(answer => answer.result.established).sort(), [false, true])
   assert.equal((await execution('run')).state, 'running')
 
-  const cancelled = await together(['/executions/cancel', { id: 'run' }], ['/executions/cancel', { id: 'run' }])
+  // Both HTTP requests enter the controller, but only one interrupt reaches T3.
+  const cancel = t.mock.method(server().control.execution, 'cancel')
+  t3.hold()
+  const requests = [1, 2].map(() => api('/pardner/control/executions/cancel', { id: 'run' }))
+  await t.waitFor(() => cancel.mock.callCount() === 2 && t3.held.length === 1)
+  t3.answer()
+  const cancelled = await Promise.all(requests)
+  assert.equal(t3.interrupts.length, 1)
   assert.deepEqual(cancelled.map(answer => answer.httpStatus), [200, 200])
   const ended = await execution('run')
   assert.deepEqual([ended.state, ended.outcome], ['terminal', 'interrupted'])
@@ -669,4 +676,58 @@ it('recovers a pending cancellation after credential rotation and restart', () =
   await poll()
   assert.deepEqual(t3.interrupts.map(call => call.runId), [runId, runId])
   assert.equal((await execution('pending')).outcome, 'interrupted')
+}))
+
+for (const missing of [true, false]) {
+  it(`preserves cancellation when another environment has ${missing ? 'no thread' : 'a matching completed run'}`, () => withControl(async ({ t3, ok, poll, setup, dispatch, execution, server, restart }) => {
+    await dispatch(await setup(), 'pending')
+    await poll()
+    server().control.wake = () => {}
+    const { runId } = await execution('pending')
+    t3.slowInterrupt = true
+    await ok('/pardner/control/executions/cancel', { id: 'pending' })
+    const pair = () => ok('/pardner/control/credential', { origin: t3.origin, pairingCode: t3.issueCode() })
+    const environment = t3.environmentId
+    const original = t3.threads.get(THREAD)
+    t3.environmentId = 'other'
+    if (missing) t3.threads.delete(THREAD)
+    else t3.thread(THREAD, { runs: [{ runId, ordinal: 1, status: 'completed' }] })
+    await pair()
+    await poll()
+    assert.equal((await execution('pending')).state, 'cancel_requested')
+    t3.environmentId = environment
+    t3.threads.set(THREAD, original)
+    t3.slowInterrupt = false
+    await pair()
+    await restart()
+    await poll()
+    assert.equal((await execution('pending')).outcome, 'interrupted')
+    assert.equal(original.runs[0].status, 'interrupted')
+  }))
+}
+
+it('keeps unsettled output and unknown requests tied to their original environment', () => withControl(async ({ t3, ok, api, poll, setup, dispatch, execution, server }) => {
+  const task = await setup()
+  server().control.wake = () => {}
+  await dispatch(task, 'done')
+  await poll()
+  const { runId } = await execution('done')
+  t3.say(runId, 'Original output')
+  t3.finish(runId)
+  t3.loseNextSendReply = true
+  const send = t3.tool.bind(t3)
+  t3.tool = (client, name, input) => name === 't3_thread_read' && input.view === 'messages' ? { ...send(client, name, input), items: [] } : send(client, name, input)
+  await dispatch(task, 'unknown')
+  await poll()
+  t3.tool = send
+  assert.equal((await execution('unknown')).state, 'unknown')
+  const before = (await execution('done')).output
+  assert.equal(before.settled, false)
+  t3.environmentId = 'other'
+  t3.say(runId, 'Unrelated output')
+  await ok('/pardner/control/credential', { origin: t3.origin, pairingCode: t3.issueCode() })
+  await poll()
+  assert.equal((await api('/pardner/control/executions/reconcile', { id: 'unknown' })).code, 'CREDENTIAL_CHANGED')
+  assert.equal((await execution('unknown')).state, 'unknown')
+  assert.deepEqual((await execution('done')).output, before)
 }))
