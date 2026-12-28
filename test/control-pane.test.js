@@ -625,3 +625,48 @@ it('ignores an old poll rejection after replacing a pairing', () => withControl(
   assert.ok(control.recovering.has(THREAD))
   assert.equal(control.health.has(THREAD), false)
 }))
+
+it('cancels the exact live run after rotating credentials on the same T3 environment', () => withControl(async ({ t3, api, ok, poll, setup, dispatch, execution, server }) => {
+  await dispatch(await setup(), 'rotate')
+  await poll()
+  server().control.wake = () => {}
+  const { runId } = await execution('rotate')
+  const pair = () => ok('/pardner/control/credential', { origin: t3.origin, pairingCode: t3.issueCode() })
+  const cancel = () => api('/pardner/control/executions/cancel', { id: 'rotate' })
+  await pair()
+  const environment = t3.environmentId
+  t3.environmentId = 'different-environment'
+  assert.equal((await cancel()).code, 'CREDENTIAL_CHANGED')
+  t3.environmentId = environment
+  const run = t3.threads.get(THREAD).runs.find(candidate => candidate.runId === runId)
+  run.runId = 'different-run'
+  assert.equal((await cancel()).code, 'CREDENTIAL_CHANGED')
+  assert.equal(t3.interrupts.length, 0)
+  run.runId = runId
+  const result = await cancel()
+  assert.equal(result.httpStatus, 200, JSON.stringify(result))
+  assert.deepEqual(t3.interrupts.map(call => call.runId), [runId])
+  assert.equal((await execution('rotate')).outcome, 'interrupted')
+}))
+
+it('recovers a pending cancellation after credential rotation and restart', () => withControl(async ({ t3, ok, poll, setup, dispatch, execution, server, restart }) => {
+  await dispatch(await setup(), 'pending')
+  await poll()
+  server().control.wake = () => {}
+  const { runId } = await execution('pending')
+  t3.slowInterrupt = true
+  await ok('/pardner/control/executions/cancel', { id: 'pending' })
+  const environment = t3.environmentId
+  t3.environmentId = 'other'
+  await ok('/pardner/control/credential', { origin: t3.origin, pairingCode: t3.issueCode() })
+  await poll()
+  assert.equal(t3.interrupts.length, 1)
+  assert.match((await execution('pending')).reason, /environment changed/)
+  t3.environmentId = environment
+  await ok('/pardner/control/credential', { origin: t3.origin, pairingCode: t3.issueCode() })
+  t3.slowInterrupt = false
+  await restart()
+  await poll()
+  assert.deepEqual(t3.interrupts.map(call => call.runId), [runId, runId])
+  assert.equal((await execution('pending')).outcome, 'interrupted')
+}))
