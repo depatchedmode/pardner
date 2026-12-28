@@ -579,10 +579,11 @@ describe('idle snapshot compaction', () => {
       const idle = holdTimers(t, HELD_IDLE_MS)
       const storage = new NodeFSStorageAdapter(directory)
       const remove = storage.remove.bind(storage)
-      let removed = 0
+      let attempts = 0
       storage.remove = async key => {
-        // Fail only while replacing a snapshot so soft-due packing cleanup is undisturbed.
-        if (key[1] === 'snapshot' && removed++ === 0) {
+        // Keep snapshot cleanup interrupted on this adapter until the recovering repo takes over.
+        if (key[1] === 'snapshot') {
+          attempts++
           throw Object.assign(new Error('injected idle compaction cleanup failure'), { code: 'EIO' })
         }
         return remove(key)
@@ -614,6 +615,9 @@ describe('idle snapshot compaction', () => {
         // Cleanup failure is reported on the repo; the published snapshot and journal remain.
         const [cleanupError] = await cleanupFailed
         assert.equal(cleanupError.error.code, 'EIO')
+        // A delayed background save can retry cleanup before the test inspects the journal.
+        await repo.flush()
+        assert.ok(attempts >= 2, 'the retry also encountered the outage')
         assert.ok(await new NodeFSStorageAdapter(directory).load([seeded.documentId, 'incremental-compaction']))
         assert.ok((await storedChunks(directory, seeded.documentId)).some(chunk => chunk.startsWith('snapshot/')))
       } finally {
