@@ -481,3 +481,16 @@ describe('a refused Outcome select', () => {
     assert.equal(notice({ read: { ...read, record: { id: 'vein-1', outcome: null } } }).heading, 'Builder · agent changed Outcome to No outcome')
   })
 })
+
+it('does not call a filtered or unfinished review list all signed', () => {
+  const filtered = 'No changes to review match the “Performed by” filter.'
+  const listedElsewhere = `${filtered} Choose “Any Actor” to see every change listed for review.`
+  const empty = (summary, options) => emptyReview({ summary }, options)
+  assert.equal(empty({ review: 2, pending: 0 }, { filtered: true }), listedElsewhere)
+  assert.equal(empty({ review: 0, waiting: 1, pending: 1 }, { filtered: true }), listedElsewhere)
+  assert.equal(empty({ review: 0, pending: 0 }, { filtered: true }), filtered)
+  assert.equal(empty({ review: 2, pending: 0 }), 'This list doesn’t show every change to review yet.')
+  for (const options of [{ filtered: true }, undefined]) {
+    assert.equal(empty({ review: 0, pending: 0, notDerived: 3 }, options), 'Changes are still being checked for review.')
+  }
+})

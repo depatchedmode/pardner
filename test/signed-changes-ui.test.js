@@ -51,6 +51,14 @@ for (const engine of [chromium, webkit]) it(`names who made each change, lists m
         await flagged.locator('.event-signer').getByText('Unattributed: no signature arrived · relayed by Bob · Bob’s laptop').waitFor({ timeout: 30000 })
         assert.equal(await flagged.locator('.event-signer').getAttribute('data-tone'), 'flag')
         assert.equal(await row(page, 'Written on Bob’s machine').count(), 0, 'only changes that need review are listed')
+        // A filter that hides every listed change says so, rather than that every change is signed.
+        const performedBy = page.getByRole('combobox', { name: 'Performed by' })
+        const alices = (await performedBy.locator('option').allInnerTexts()).find(label => label.startsWith('Alice'))
+        await performedBy.selectOption({ label: alices })
+        await page.getByText('No changes to review match the “Performed by” filter. Choose “Any Actor” to see every change listed for review.', { exact: true }).waitFor({ timeout: 30000 })
+        await notice.getByText('One change needs review', { exact: false }).waitFor()
+        await performedBy.selectOption({ label: 'Any Actor' })
+        await flagged.waitFor({ timeout: 30000 })
         // Applied, not hidden: the task is on Alice's board and, through her hub, on Bob's.
         await eventually(async () => (await bob.doc()).activity.find(entry => entry.key === unsigned.operationId)?.changes[0]?.state === 'unattributed', 'Bob never learned it is unattributed')
         await page.getByRole('tab', { name: 'Tasks', exact: true }).click()

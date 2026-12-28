@@ -1197,7 +1197,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
             {feed.failure && <div role="alert"><p>{feed.failure.message}</p><button type="button" onClick={feed.retry}>Reload Activity</button></div>}
             {doc.attribution?.summary?.notDerived > 0 && <p className="muted" role="status">Reading {doc.attribution.summary.notDerived.toLocaleString()} more changes…</p>}
             {!visibleCount && !feed.loading && !feed.refreshing && !doc.activityPage?.refreshing && !feed.failure && <p className="empty">
-              {activityShow === 'review' ? emptyReview(doc.attribution)
+              {activityShow === 'review' ? emptyReview(doc.attribution, { filtered: Boolean(filteredActivityActor) })
                 : (doc.activity ?? []).length ? 'No activity matches these filters.' : 'No activity yet.'}
             </p>}
             {visibleEvents.map((event, index) => {
