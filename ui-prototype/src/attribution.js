@@ -122,7 +122,8 @@ function signerLineOf(attribution, entry) {
     lines = changes.length ? changes.map(change => changeLine(attribution, change)) : [{ text: 'Signature pending', tone: 'pending' }]
     if (changes.length > 1) lines = lines.map((line, index) => ({ ...line, text: `${line.text} (${changes[index].replicaId ? 'on another replica, ' : ''}${new Date(changes[index].timestamp).toLocaleString()})` }))
   }
-  const flags = Object.entries(FLAGS).filter(([flag]) => entry.flags?.[flag]).map(([, text]) => ({ text, tone: 'flag' }))
+  const flags = Object.entries(FLAGS).filter(([flag]) => entry.flags?.[flag]).map(([flag, text]) => ({
+    text: flag === 'keyMismatch' && entry.kind === 'record' ? 'written under a key other than its own record ID' : text, tone: 'flag' }))
   // What the entry says and what its change wrote, each difference in words (lib/activity.js mismatchText).
   for (const change of changes) for (const item of Array.isArray(change.mismatch) ? change.mismatch : []) if (typeof item?.text === 'string') flags.push({ text: item.text, tone: 'flag' })
   const later = (entry.alteredLater ?? []).length
@@ -142,9 +143,17 @@ export const needsReview = row => Boolean(row?.entry?.review)
 export const waitingLong = row => !needsReview(row) && (Array.isArray(row?.entry?.changes) ? row.entry.changes : []).some(change => change?.state === 'pending' && change.overdue === true)
 
 /** What an empty review list says: that every change is signed only when none is still waiting for a signature or being checked. */
-export function emptyReview(attribution) {
+export function emptyReview(attribution, { filtered = false } = {}) {
   if (!attribution) return 'This service checks no signatures.'
-  if (attribution.summary?.activityRefreshing || attribution.summary?.review === null) return 'Changes are still being checked for review.'
+  const summary = attribution.summary
+  if (summary?.activityRefreshing || summary?.review === null || summary?.notDerived > 0) return 'Changes are still being checked for review.'
+  // The review list holds flagged and long-waiting changes, and its counts come from a separate read.
+  const listed = (summary?.review ?? 0) + (summary?.waiting ?? 0)
+  if (filtered) {
+    const none = 'No changes to review match the “Performed by” filter.'
+    return listed > 0 ? `${none} Choose “Any Actor” to see every change listed for review.` : none
+  }
+  if (listed > 0) return 'This list doesn’t show every change to review yet.'
   // `pending` counts the changes still being checked as well.
   const outstanding = attribution.summary?.pending ?? 0
   if (!outstanding) return 'Every change here is signed by a member machine.'
@@ -177,7 +186,9 @@ function describeRecordOf(row, attribution) {
     case 'machine.remove': parts = [' removed the machine ', { label: machineLabel(attribution, record.subject), current: true }]; break
     case 'agent.name': parts = [` named an agent “${record.displayName ?? ''}”`]; break
     case 'profile': parts = [` updated their name to ${record.displayName ?? ''}`]; break
-    default: parts = [` recorded ${record.kind}`]
+    // Its signer is only what the record claims, so nobody is named as its writer; the signer line names who wrote it.
+    default: return { actor: 'Someone', actorCurrent: false, parts: [' wrote a membership record Pardner doesn’t recognise'],
+      detail: typeof record.kind === 'string' && record.kind.trim() ? `Type: ${record.kind}` : null, excerpt: null }
   }
   return { actor, actorCurrent: Boolean(signerPerson), parts, detail, excerpt: null }
 }

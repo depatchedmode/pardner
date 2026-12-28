@@ -91,3 +91,27 @@ test('the board view shows every record it can read when one change left another
   assert.equal(snapshot.tasks[huge.event.result.taskId].order, (2n ** 60n).toString(), 'an integer JSON cannot hold is shown as its exact digits')
   assert.doesNotThrow(() => JSON.stringify(snapshot))
 })
+
+test('a membership record of no recognised type names no writer and shows no raw value', async () => {
+  const { describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const attribution = { people: { 'person-a': 'Alice' }, machines: { 'machine-alice': { name: 'Alice laptop', personId: 'person-a', personName: 'Alice' } } }
+  for (const kind of [undefined, null, {}, '', 'member.badge']) {
+    const described = describeRecord({ entry: { kind: 'record', record: { kind, signer: 'machine-alice' } } }, attribution)
+    const text = [described.actor, ...described.parts, described.detail ?? ''].join('')
+    assert.equal([described.actor, ...described.parts].join(''), 'Someone wrote a membership record Pardner doesn’t recognise')
+    assert.doesNotMatch(text, /Alice|undefined|null|\[object/)
+    assert.equal(described.actorCurrent, false)
+    assert.equal(described.detail, kind === 'member.badge' ? 'Type: member.badge' : null)
+  }
+})
+
+test('a record written under another key is said to differ from its record ID, an operation from its operation ID', async () => {
+  const { signerLine } = await import('../ui-prototype/src/attribution.js')
+  const line = kind => signerLine({ machines: {} }, { kind, record: { signer: 'machine-alice' }, flags: { keyMismatch: true },
+    changes: [{ hash: 'h', state: 'signed', machineId: 'machine-bob' }] })
+  const record = line('record')
+  assert.match(record.text, /written under a key other than its own record ID/)
+  assert.doesNotMatch(record.text, /operation ID/)
+  assert.equal(record.tone, 'flag')
+  assert.match(line('operation').text, /written under a key other than its own operation ID/)
+})
