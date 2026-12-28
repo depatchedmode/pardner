@@ -206,6 +206,30 @@ it('a change that waits long for its signature is listed as soon as the clock sa
   })
 })
 
+it('recovers both signed changes when one review row holds the other entry', async () => {
+  await withBoard(async ({ project, hub }) => {
+    const [key] = project.keys
+    // Both changes need review only for their Actor. Copying a body preserves every count and review mark.
+    const hashes = ['First', 'Second'].map(title => {
+      const hash = write(hub, machineActor(key), operation(hub, 'task.create', { title }).change)
+      sign(hub, project, key, hash)
+      return hash
+    })
+    await eventually(() => hashes.every(hash => hub.attribution.stateOf(hash).state === 'signed'), 'never signed')
+    await current(hub)
+    const healthy = await review(hub, 'before copying')
+    assert.equal(healthy.full, false)
+    assert.equal(healthy.changes.length, 2)
+
+    const copied = hub.activityIndex.db.prepare(`UPDATE rows SET body = (SELECT body FROM rows WHERE id = ? AND retired IS NULL)
+      WHERE id = ? AND retired IS NULL`).run(...hashes)
+    assert.equal(copied.changes, 1)
+    assert.equal((await review(hub, 'copied entry')).full, true)
+    await current(hub)
+    assert.equal((await review(hub, 'rebuilt index')).full, false)
+  })
+})
+
 it('the review is read from every entry whenever the Activity index may lack one', { timeout: 60000 }, async () => {
   await withBoard(async ({ project, hub, owner }) => {
     const index = hub.activityIndex, [key] = project.keys
