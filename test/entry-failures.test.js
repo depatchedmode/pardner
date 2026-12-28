@@ -115,3 +115,27 @@ test('a record written under another key is said to differ from its record ID, a
   assert.equal(record.tone, 'flag')
   assert.match(line('operation').text, /written under a key other than its own operation ID/)
 })
+
+test('invalid membership records have no performer and never name the claimed signer as author', async () => {
+  const { activityRows, describeRecord, signerLine } = await import('../ui-prototype/src/attribution.js')
+  const attribution = { people: { a: 'Alice' }, personActors: { a: 'actor-a' },
+    machines: { laptop: { personId: 'a', personName: 'Alice' }, other: { personName: 'Bob' } } }
+  for (const kind of ['profile', 'member.add', 'member.role', 'member.remove', 'machine.add', 'machine.remove', 'agent.name', 'project.genesis', 'member.badge']) {
+    const entry = { kind: 'record', record: { kind, signer: 'laptop', displayName: 'River' },
+      flags: { invalidRecord: true }, changes: [{ state: 'signed', machineId: 'other' }] }
+    const [row] = activityRows({ attribution, activity: [entry] })
+    assert.equal(row.actorId, null, kind)
+    const description = describeRecord(row, attribution)
+    assert.equal(description.actorCurrent, false)
+    assert.doesNotMatch(JSON.stringify(description), /Alice|Bob/)
+    if (kind !== 'member.badge') assert.equal(description.actor, 'Unverified membership record')
+    if (kind === 'profile') assert.match(description.parts.join(''), /River/)
+    assert.match(signerLine(attribution, entry).text, /Not signed.*Alice.*Signed by Bob/)
+    if (kind === 'profile') {
+      entry.flags = {}
+      const [valid] = activityRows({ attribution, activity: [entry] })
+      assert.equal(valid.actorId, 'actor-a')
+      assert.equal(describeRecord(valid, attribution).actor, 'Alice')
+    }
+  }
+})

@@ -67,7 +67,7 @@ export function activityRows(doc) {
     const shows = entry.kind === 'operation' ? entry.shows ?? {} : null
     return {
       entry, operationId: entry.id, timestamp: text(entry.timestamp) ?? '',
-      actorId: shows ? text(shows.actorId) : entry.kind === 'record' ? recordActor(attribution, entry.record) : null,
+      actorId: shows ? text(shows.actorId) : entry.kind === 'record' && !entry.flags?.invalidRecord ? recordActor(attribution, entry.record) : null,
       type: shows ? text(shows.type) : entry.kind === 'record' ? `record.${text(entry.record?.kind) ?? 'unknown'}` : 'change.other',
       ...(shows ? { changes: Array.isArray(shows.changes) ? shows.changes : [], taskId: text(shows.taskId), recordIds: Array.isArray(shows.recordIds) ? shows.recordIds : [] } : {}),
     }
@@ -162,11 +162,24 @@ export function emptyReview(attribution, { filtered = false } = {}) {
 
 const ROLE = Object.freeze(Object.assign(Object.create(null), { admin: 'an admin', member: 'a member' }))
 
+const RECORD_LABELS = {
+  'project.genesis': 'Project creation', 'member.add': 'Member addition', 'member.role': 'Role change',
+  'member.remove': 'Member removal', 'machine.add': 'Machine pairing', 'machine.remove': 'Machine removal',
+  'agent.name': 'Agent name', profile: 'Profile name',
+}
+
 /** One membership record entry as a plain sentence, in the shape describeEvent returns. Names are as they are now. */
 export const describeRecord = safely(describeRecordOf, UNDESCRIBED)
 
 function describeRecordOf(row, attribution) {
   const { record } = row.entry
+  // Describe the claim without asserting that the action happened or that the board writer authored it.
+  const label = own(RECORD_LABELS, record.kind)
+  if (row.entry.flags?.invalidRecord && label) {
+    const name = typeof record.displayName === 'string' && record.displayName
+    return { actor: 'Unverified membership record', actorCurrent: false,
+      parts: [name ? ` · ${label}: ${name}` : ` · ${label}`], detail: null, excerpt: null }
+  }
   const person = id => own(attribution?.people, id) ?? 'someone'
   const signerPerson = own(attribution?.machines, record.signer)?.personId
   const actor = signerPerson ? person(signerPerson) : machineLabel(attribution, record.signer)
