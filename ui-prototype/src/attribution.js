@@ -171,14 +171,28 @@ const RECORD_LABELS = {
 /** One membership record entry as a plain sentence, in the shape describeEvent returns. Names are as they are now. */
 export const describeRecord = safely(describeRecordOf, UNDESCRIBED)
 
+function membershipClaim(record, attribution, name) {
+  const person = id => own(attribution?.people, id) ?? 'someone'
+  const role = own(ROLE, record.role)
+  switch (record.kind) {
+    case 'member.add': return `Claims ${name || person(record.subject)} joined${role ? ` as ${role}` : ''}.`
+    case 'member.role': return role ? `Claims ${person(record.subject)} was made ${role}.` : `Claims ${person(record.subject)}’s role changed.`
+    case 'member.remove': return `Claims ${person(record.subject)} was removed from the project.`
+    case 'machine.add': return `Claims ${machineLabel(attribution, record.subject)} was paired for ${person(record.personId)}${record.agentsOnly === true ? ', for agents only' : ''}.`
+    case 'machine.remove': return `Claims ${machineLabel(attribution, record.subject)} was removed.`
+    default: return null
+  }
+}
+
 function describeRecordOf(row, attribution) {
   const { record } = row.entry
   // Describe the claim without asserting that the action happened or that the board writer authored it.
   const label = own(RECORD_LABELS, record.kind)
   if (row.entry.flags?.invalidRecord && label) {
-    const name = typeof record.displayName === 'string' && record.displayName
+    const name = typeof record.displayName === 'string' && record.displayName.trim()
+    const detail = membershipClaim(record, attribution, name)
     return { actor: 'Unverified membership record', actorCurrent: false,
-      parts: [name ? ` · ${label}: ${name}` : ` · ${label}`], detail: null, excerpt: null }
+      parts: [name && !detail ? ` · ${label}: ${name}` : ` · ${label}`], detail, excerpt: null }
   }
   const person = id => own(attribution?.people, id) ?? 'someone'
   const signerPerson = own(attribution?.machines, record.signer)?.personId

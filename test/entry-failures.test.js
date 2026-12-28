@@ -139,3 +139,25 @@ test('invalid membership records have no performer and never name the claimed si
     }
   }
 })
+
+test('unverified membership claims show the affected person, role or machine without crediting a performer', async () => {
+  const { activityRows, describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const attribution = { people: { c: 'Carol', d: 'Dana' }, machines: { m: { name: 'Tablet' } } }
+  for (const [record, expected] of [
+    [{ kind: 'member.role', subject: 'c', role: 'admin' }, 'Claims Carol was made an admin.'],
+    [{ kind: 'member.role', subject: 'd', role: 'member' }, 'Claims Dana was made a member.'],
+    [{ kind: 'member.role', subject: 'c', role: 'unknown' }, 'Claims Carol’s role changed.'],
+    [{ kind: 'member.add', displayName: 'River', role: 'member' }, 'Claims River joined as a member.'],
+    [{ kind: 'member.add', displayName: 'River', role: 'admin' }, 'Claims River joined as an admin.'],
+    [{ kind: 'member.remove', subject: 'd' }, 'Claims Dana was removed from the project.'],
+    [{ kind: 'machine.add', subject: 'm', personId: 'c', agentsOnly: true }, 'Claims Tablet was paired for Carol, for agents only.'],
+    [{ kind: 'machine.remove', subject: 'm' }, 'Claims Tablet was removed.'],
+  ]) {
+    const entry = { kind: 'record', record, flags: { invalidRecord: true }, changes: [] }
+    const [row] = activityRows({ attribution, activity: [entry] })
+    const description = describeRecord(row, attribution)
+    assert.equal(row.actorId, null)
+    assert.equal(description.actor, 'Unverified membership record')
+    assert.equal(description.detail, expected)
+  }
+})
