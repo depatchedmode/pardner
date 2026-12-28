@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as A from '@automerge/automerge'
+import { LinearBoardCursor } from '../lib/board-history.js'
 import { ChangeLog, MAX_CHANGE_OPS, MAX_DEPTH, deriveAll } from '../lib/change-log.js'
 import { activityView } from '../lib/activity.js'
 import { OPERATION_TYPES, prepareOperation } from '../lib/workspace-commands.js'
@@ -596,4 +597,54 @@ test('fast derivation matches uncached WASM reference with zero canonical diffs 
   }
 
   for (const [label, doc] of variants) assertEquivalentToReference(doc, label)
+})
+
+test('Activity preserves historical key order in capped differences and displayed values', () => {
+  const { doc: start } = board()
+  const { event } = run(start, { type: 'goal.create', payload: { title: 'Example' } })
+  const fields = Object.fromEntries([...'rqponmlkjihgfedcba'].map(key => [key, key]))
+  const enc = new ChangeEncoder(start, bob(81))
+  enc.value({ obj: enc.root('operations'), key: event.operationId }, { ...event, payload: { ...event.payload, ...fields } })
+  const { doc, hash } = enc.apply()
+  const expected = deriveAll(doc, { fast: false }).get(hash)
+  assert.equal(expected.mismatch.length, 17)
+  assert.deepEqual(deriveAll(doc).get(hash).mismatch, expected.mismatch)
+
+  const extra = new ChangeEncoder(start, bob(82))
+  extra.value({ obj: extra.root('operations'), key: event.operationId }, event)
+  extra.value({ obj: extra.root('actors'), key: 'unexpected' }, { z: 'last', a: 'first', nested: [{ '😀': 1, '\uE000': 2 }] })
+  const changed = extra.apply().doc
+  const render = fast => activityView({ entries: deriveAll(changed, { fast }).values(), stateOf: signedByActor(changed), actorsOf, recordValid: () => true })
+  assert.match(JSON.stringify(render(false)), /first/)
+  assert.deepEqual(render(true), render(false))
+})
+
+test('a caught-up Activity log releases the linear history cache after a sliced rebuild', () => {
+  const { doc } = everyOperation(board({ actors: false }).doc)
+  const log = new ChangeLog({ board: { doc: () => doc }, opsPerSlice: 1, store: { addDerived() {}, derivedEntry() {} } })
+  log.note(A.getChangesMetaSince(doc, []))
+  log.slice()
+  assert.ok(log.linearCursor.maps.size)
+  while (!log.complete) { log.slice(); log.save() }
+  assert.equal(log.linearCursor.maps.size, 0)
+  assert.equal(log.linearCursor.head, null)
+})
+
+test('evicted Activity values are read at the cursor head and retain their predecessor IDs', () => {
+  const { doc: start } = board()
+  const enc = new ChangeEncoder(start, bob(83))
+  const map = 'threadFields', obj = enc.root(map)
+  const writes = Array.from({ length: 600 }, (_, i) => {
+    const key = String(i), value = { value: key, operationId: 'op-' + key }
+    return { map, key, value, writer: enc.value({ obj, key }, value) }
+  })
+  const { doc, hash } = enc.apply()
+  const cursor = new LinearBoardCursor()
+  cursor.seed(hash, new Map([[obj, { key: map }]]), writes)
+  assert.equal(cursor.recent.length, 512)
+  assert.ok(cursor.predMatches(map, obj, '0', [writes[0].writer]))
+  const later = A.change(doc, draft => { delete draft.threadFields['0'] })
+  const before = cursor.view(A.getBackend(later))
+  assert.deepEqual(before.values(map, '0'), [writes[0].value])
+  assert.deepEqual(before.values(map, '599'), [writes[599].value])
 })
