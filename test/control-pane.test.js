@@ -590,3 +590,38 @@ it('Cloud service freezes exact cancelled evidence before the next run, with sep
     assert.equal(transport.submissions.length, 2)
   }, { cloud: { transport, dispatchEnabled: true } })
 })
+
+it('discards a late environment and refuses the superseded pairing summary', () => withControl(async ({ server, t3 }) => {
+  const control = server().control
+  control.wake = () => {}
+  const started = Promise.withResolvers(), late = Promise.withResolvers()
+  control.pairClient = async ({ pairingCode }) => ({ token: pairingCode })
+  control.transportFactory = ({ token }) => ({ credentialId: token, environment: async () => {
+    if (token === 'first') { started.resolve(); return late.promise }
+    return { environmentId: token }
+  } })
+  const pair = pairingCode => control.pair({ origin: t3.origin, pairingCode })
+  const earlier = pair('first')
+  await started.promise
+  await pair('second')
+  late.resolve({ environmentId: 'first' })
+  await assert.rejects(earlier, { code: 'CREDENTIAL_CHANGED' })
+  assert.equal(control.environment.environmentId, 'second')
+}))
+
+it('ignores an old poll rejection after replacing a pairing', () => withControl(async ({ server, t3, setup, poll }) => {
+  await setup()
+  await poll()
+  const control = server().control
+  control.wake = () => {}
+  const started = Promise.withResolvers(), late = Promise.withResolvers()
+  control.execution.transport.read = () => { started.resolve(); return late.promise }
+  const earlier = control.pollThread(THREAD)
+  await started.promise
+  await control.pair({ origin: t3.origin, pairingCode: t3.issueCode() })
+  late.reject(Object.assign(new Error('old credential'), { code: 'auth_invalid' }))
+  await earlier
+  assert.equal(control.credentialStatus(), 'valid')
+  assert.ok(control.recovering.has(THREAD))
+  assert.equal(control.health.has(THREAD), false)
+}))
