@@ -390,6 +390,13 @@ and `trace task` list only the changes it has reached, with no notice, as the fu
 board does. A service still running an older version sends the full board, and the
 command prints the same from it.
 
+`client review` reads its part (`part=review`) the same way. It uses the index only
+when the index agrees with the number of entries and of unconfirmed changes the
+service knows without it, and when each entry is marked for review as the entry
+itself says. While the service still works out what each change did, the list can
+miss changes it has not reached. The command says how many changes are not checked
+yet, but that number leaves out unattributed changes and changes by removed machines.
+
 `comment-delete COMMENT --revisions '["REVISION"]'` removes a comment from the
 conversation. Only its author can delete it, and an assigned to-do cannot be
 deleted; either refusal returns `FORBIDDEN`. Supply the comment revisions from
