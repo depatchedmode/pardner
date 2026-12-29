@@ -878,3 +878,87 @@ for (const mode of ['original credential', 'replacement credential', 'rotation i
     assert.equal(t3.interrupts.length, 0)
   }))
 }
+
+for (const followUp of ['abandon', 'restart then abandon']) {
+  it(`leaves an older run to its owner when T3 accepts a retry after the pairing changed (${followUp})`, () => withControl(async ({ setup, dispatch, server, t3, poll, ok, api, execution, restart }) => {
+    const task = await setup()
+    await dispatch(task, 'old')
+    await poll()
+    const { runId } = await execution('old')
+    server().control.execution.database.exec('ALTER TABLE executions DROP COLUMN target')
+    await restart()
+    server().control.wake = () => {}
+    const thread = t3.threads.get(THREAD)
+    t3.threads.delete(THREAD)
+    await poll()
+    assert.equal((await execution('old')).state, 'unknown')
+    t3.threads.set(THREAD, thread)
+    t3.finish(runId)
+    const { items } = thread
+    thread.items = []
+    const resolve = '/pardner/control/executions/resolve'
+    await ok(resolve, { id: 'old', decision: 'retry', evidence: 'Reviewed missing request' })
+    thread.items = items
+
+    // T3 takes the retry from the original credential, and its reply arrives after the replacement is in use.
+    const client = server().control.execution.transport
+    const send = client.send.bind(client)
+    const sent = Promise.withResolvers(), reply = Promise.withResolvers()
+    client.send = async (...args) => {
+      const accepted = await send(...args)
+      sent.resolve()
+      await reply.promise
+      return accepted
+    }
+    const polling = server().control.poll()
+    await sent.promise
+    assert.equal((await execution('old')).state, 'submitting')
+    await ok('/pardner/control/credential', { origin: t3.origin, pairingCode: t3.issueCode() })
+    reply.resolve()
+    await polling
+    await dispatch(task, 'next')
+    await poll()
+
+    const old = await execution('old')
+    assert.deepEqual([old.state, old.runId, old.submissions], ['unknown', runId, 2])
+    assert.match(old.reason, /original T3 environment/)
+    assert.equal((await execution('next')).state, 'queued')
+    assert.equal((await api(resolve, { id: 'old', decision: 'retry', evidence: 'Changed credential' })).code, 'CREDENTIAL_CHANGED')
+    if (followUp === 'restart then abandon') {
+      await restart()
+      await poll()
+      assert.equal((await execution('old')).state, 'unknown')
+    }
+    await ok(resolve, { id: 'old', decision: 'abandon', evidence: 'Checked the original T3 run and confirmed it finished' })
+    await poll()
+    assert.deepEqual([(await execution('old')).outcome, (await execution('old')).runId], ['abandoned', runId])
+    assert.equal((await execution('next')).state, 'running')
+    assert.deepEqual(t3.sends.map(({ message }) => message), ['old', 'old', 'next'])
+    assert.equal(t3.interrupts.length, 0)
+  }))
+}
+
+it('keeps tracking a run accepted after the pairing changed for the same T3 environment', () => withControl(async ({ setup, dispatch, server, t3, poll, ok, execution }) => {
+  const task = await setup()
+  server().control.wake = () => {}
+  await poll()
+  await dispatch(task, 'current')
+  const client = server().control.execution.transport
+  const send = client.send.bind(client)
+  const sent = Promise.withResolvers(), reply = Promise.withResolvers()
+  client.send = async (...args) => {
+    const accepted = await send(...args)
+    sent.resolve()
+    await reply.promise
+    return accepted
+  }
+  const polling = server().control.poll()
+  await sent.promise
+  await ok('/pardner/control/credential', { origin: t3.origin, pairingCode: t3.issueCode() })
+  reply.resolve()
+  await polling
+  assert.equal((await execution('current')).state, 'running')
+  t3.finish((await execution('current')).runId)
+  await poll()
+  assert.equal((await execution('current')).outcome, 'completed')
+}))
