@@ -731,3 +731,61 @@ it('keeps unsettled output and unknown requests tied to their original environme
   assert.equal((await execution('unknown')).state, 'unknown')
   assert.deepEqual((await execution('done')).output, before)
 }))
+
+for (const outage of ['unavailable', 'different environment', 'lookup failed', 'no matching request']) {
+  it(`retries a blocked startup lookup for a known run (${outage})`, () => withControl(async ({ t3, poll, restart, setup, dispatch, execution, server }) => {
+    const task = await setup()
+    await dispatch(task, 'original')
+    await poll()
+    server().control.wake = () => {}
+    const { runId } = await execution('original')
+    const thread = t3.threads.get(THREAD)
+    t3.threads.delete(THREAD)
+    await poll()
+    assert.equal((await execution('original')).state, 'unknown')
+    assert.equal((await execution('original')).runId, runId)
+    await dispatch(task, 'next')
+    t3.threads.set(THREAD, thread)
+    const environment = t3.environmentId
+    const handle = t3.handle.bind(t3)
+    t3.handle = (req, res) => {
+      if (req.url !== '/.well-known/t3/environment') return handle(req, res)
+      res.writeHead(503).end()
+    }
+    await restart()
+    await poll()
+    assert.equal((await execution('original')).state, 'unknown')
+    assert.equal((await execution('next')).state, 'queued')
+    t3.handle = handle
+    if (outage === 'different environment') {
+      t3.environmentId = 'other'
+      await poll()
+      assert.equal((await execution('original')).state, 'unknown')
+      t3.environmentId = environment
+    }
+    if (outage === 'lookup failed') {
+      const client = server().control.execution.transport
+      const lookup = client.findRequest.bind(client)
+      client.findRequest = async () => { throw new Error('Lookup interrupted') }
+      await poll()
+      assert.equal((await execution('original')).reconciliation.reason, 'Lookup interrupted')
+      client.findRequest = lookup
+    }
+    t3.finish(runId)
+    if (outage === 'no matching request') {
+      const items = thread.items
+      thread.items = []
+      await poll()
+      assert.match((await execution('original')).reconciliation.reason, /No T3 record/)
+      thread.items = items
+      await poll()
+      assert.equal((await execution('original')).state, 'unknown', 'a verified miss ends automatic recovery')
+      assert.equal(t3.sends.length, 1)
+      return
+    }
+    await poll()
+    assert.equal((await execution('original')).outcome, 'completed')
+    assert.equal((await execution('next')).state, 'running')
+    assert.equal(t3.sends.length, 2)
+  }))
+}
