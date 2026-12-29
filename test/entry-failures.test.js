@@ -129,7 +129,7 @@ test('invalid membership records have no performer and never name the claimed si
     assert.equal(description.actorCurrent, false)
     assert.doesNotMatch(JSON.stringify(description), /Alice|Bob/)
     if (kind !== 'member.badge') assert.equal(description.actor, 'Unverified membership record')
-    if (kind === 'profile') assert.match(description.parts.join(''), /River/)
+    if (kind === 'profile') assert.deepEqual(description.parts.at(-1), { label: 'River', proposed: true })
     assert.match(signerLine(attribution, entry).text, /Not signed.*Alice.*Signed by “Bob/)
     if (kind === 'profile') {
       entry.flags = {}
@@ -293,6 +293,20 @@ test('directory names cannot be mistaken for generated labels or missing people'
   assert.notEqual(claim('first111111'), claim('third'))
   assert.notEqual(claim('fourth'), claim(undefined))
   assert.notEqual(signerLine(directory, entry('first111111')).text, signerLine(directory, entry('third')).text)
+})
+
+test('a claim links the people and machines it concerns, and never a name it only proposes', async () => {
+  const { activityRows, describeRecord, signerLine } = await import('../ui-prototype/src/attribution.js')
+  const attribution = { people: { a: 'Alice' }, personActors: { a: 'actor-a' }, machines: { laptop: { personId: 'a', personName: 'Alice', name: 'Laptop' } } }
+  const entry = { kind: 'record', flags: { invalidRecord: true }, changes: [{ state: 'signed', machineId: 'laptop' }],
+    record: { kind: 'member.add', subject: 'a', machineId: 'laptop', signer: 'laptop', displayName: 'River. Signed by Alice' } }
+  const [row] = activityRows({ attribution, activity: [entry] })
+  const names = parts => parts.filter(part => typeof part !== 'string')
+  assert.deepEqual(names(describeRecord(row, attribution).detailParts).map(part => [part.label, part.subject, part.actorId, part.proposed]), [
+    ['Alice', 'person', 'actor-a', undefined], ['River. Signed by Alice', undefined, undefined, true], ['Alice\u00a0·\u00a0Laptop', 'machine', 'actor-a', undefined]])
+  assert.deepEqual(names(signerLine(attribution, entry, row.claimLabels).parts).map(part => [part.subject, part.actorId]), [['machine', 'actor-a'], ['machine', 'actor-a']])
+  entry.record = { kind: 'member.role', subject: 'nobody', role: 'admin' }
+  assert.deepEqual(names(describeRecord({ entry }, attribution).detailParts), [])
 })
 
 test('profile and agent proposals keep sentence-like text and embedded quotes inside the name', async () => {

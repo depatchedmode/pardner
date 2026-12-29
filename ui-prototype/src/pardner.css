@@ -960,7 +960,16 @@ nav label {
   line-height: var(--leading-caption);
   color: var(--muted);
 }
-.review-name {
+.visually-hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* A name only an unverified record states: highlighted as a quotation, never a link, since it belongs to nobody yet. */
+.proposed-name {
   background: color-mix(in srgb, currentColor 10%, transparent);
   border-radius: 3px;
   padding-inline: 0.15em;
@@ -1016,6 +1025,10 @@ nav label {
   text-decoration-thickness: from-font;
   font: inherit;
   text-align: start;
+}
+/* The warning keeps its own color; the underline marks the link. */
+.event-signer .subject {
+  color: inherit;
 }
 .comment-byline > strong {
   min-inline-size: 0;

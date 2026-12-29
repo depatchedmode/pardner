@@ -44,7 +44,7 @@ export function machineLabel(attribution, machineId) {
  * The machine that relayed an unattributed change, as words: a change no machine is known to have delivered (found in
  * storage after a restart) names none, since the machine its actor names may be the one impersonated.
  */
-export const relayedByText = (attribution, change, device = id => machineLabel(attribution, id)) => (change?.relayedBy ? `relayed by ${device(change.relayedBy)}` : 'relayer unknown')
+export const relayedByText = (attribution, change) => (change?.relayedBy ? `relayed by ${machineLabel(attribution, change.relayedBy)}` : 'relayer unknown')
 
 /** Who made a change, as briefly as a signer line allows. */
 function changeLabel(attribution, change) {
@@ -82,23 +82,22 @@ export function activityRows(doc) {
 const UNDESCRIBED = { actor: 'Someone', actorCurrent: false, parts: [' made a change whose content can’t be put into words'], detail: null, excerpt: null }
 const safely = (describe, fallback) => (...args) => { try { return describe(...args) } catch { return fallback } }
 
-/** One change's verdict as words and a tone: `signed`, `pending` or `flag`. */
+/** One change's verdict as parts (see `sentence`) and a tone: `signed`, `pending` or `flag`. */
 function changeLine(attribution, change, device = id => machineLabel(attribution, id)) {
   const machine = own(attribution?.machines, change.machineId)
   switch (change.state) {
     case 'signed': {
-      const parts = [`Signed by ${device(change.machineId)}`]
-      if (machine?.removed) parts.push('machine since removed')
-      if (change.actorMismatch) parts.push('as an Actor this machine isn’t allowed to act as')
-      return { text: parts.join(' · '), tone: change.actorMismatch ? 'flag' : 'signed' }
+      const removed = machine?.removed ? ' · machine since removed' : ''
+      const mismatch = change.actorMismatch ? ' · as an Actor this machine isn’t allowed to act as' : ''
+      return { parts: sentence`Signed by ${device(change.machineId)}${removed}${mismatch}`, tone: change.actorMismatch ? 'flag' : 'signed' }
     }
     case 'removed':
-      return { text: `Made by a removed machine: ${device(change.machineId)}${change.actorMismatch ? ' · as an Actor it isn’t allowed to act as' : ''}`, tone: 'flag' }
+      return { parts: sentence`Made by a removed machine: ${device(change.machineId)}${change.actorMismatch ? ' · as an Actor it isn’t allowed to act as' : ''}`, tone: 'flag' }
     case 'unattributed':
-      return { text: `Unattributed: ${REASONS[change.reason] ?? 'no valid signature'} · ${relayedByText(attribution, change, device)}${change.ownActor ? ' · it carries this computer’s actor but has no signature here' : ''}`, tone: 'flag' }
+      return { parts: sentence`Unattributed: ${REASONS[change.reason] ?? 'no valid signature'} · ${change.relayedBy ? sentence`relayed by ${device(change.relayedBy)}` : 'relayer unknown'}${change.ownActor ? ' · it carries this computer’s actor but has no signature here' : ''}`, tone: 'flag' }
     default: {
-      const waiting = change.waitingFor ? ` · waiting for ${device(change.waitingFor)}` : ''
-      return { text: `Signature pending${waiting}`, tone: 'pending' }
+      const waiting = change.waitingFor ? sentence` · waiting for ${device(change.waitingFor)}` : ''
+      return { parts: sentence`Signature pending${waiting}`, tone: 'pending' }
     }
   }
 }
@@ -109,7 +108,7 @@ function changeLine(attribution, change, device = id => machineLabel(attribution
  * record the line is the record's own signature, which covers exactly the record shown, followed by any change that
  * wrote it into the board without a valid signature. Null when the service checks no signatures.
  */
-export const signerLine = safely(signerLineOf, { text: 'Its signer can’t be shown', tone: 'flag' })
+export const signerLine = safely(signerLineOf, { text: 'Its signer can’t be shown', parts: ['Its signer can’t be shown'], tone: 'flag' })
 
 function signerLineOf(attribution, entry, labels) {
   if (!attribution || !entry) return null
@@ -120,16 +119,16 @@ function signerLineOf(attribution, entry, labels) {
     const invalid = Boolean(entry.flags?.invalidRecord)
     const device = invalid ? (labels ?? claimLabels(attribution, [entry])).device : undefined
     lines = [invalid
-      ? { text: `Not signed by the machine it names, ${device(entry.record?.signer)}`, tone: 'flag' }
-      : { text: `Signed by ${machineLabel(attribution, entry.record.signer)}`, tone: 'signed' }]
+      ? { parts: sentence`Not signed by the machine it names, ${device(entry.record?.signer)}`, tone: 'flag' }
+      : { parts: [`Signed by ${machineLabel(attribution, entry.record.signer)}`], tone: 'signed' }]
     for (const change of changes) {
       if (!invalid && !['unattributed', 'removed'].includes(change.state)) continue
       const line = changeLine(attribution, change, device)
-      lines.push({ ...line, text: `written to the board by a change: ${line.text}` })
+      lines.push({ ...line, parts: ['written to the board by a change: ', ...line.parts] })
     }
   } else {
-    lines = changes.length ? changes.map(change => changeLine(attribution, change)) : [{ text: 'Signature pending', tone: 'pending' }]
-    if (changes.length > 1) lines = lines.map((line, index) => ({ ...line, text: `${line.text} (${changes[index].replicaId ? 'on another replica, ' : ''}${new Date(changes[index].timestamp).toLocaleString()})` }))
+    lines = changes.length ? changes.map(change => changeLine(attribution, change)) : [{ parts: ['Signature pending'], tone: 'pending' }]
+    if (changes.length > 1) lines = lines.map((line, index) => ({ ...line, parts: [...line.parts, ` (${changes[index].replicaId ? 'on another replica, ' : ''}${new Date(changes[index].timestamp).toLocaleString()})`] }))
   }
   const flags = Object.entries(FLAGS).filter(([flag]) => entry.flags?.[flag]).map(([flag, text]) => ({
     text: flag === 'keyMismatch' && entry.kind === 'record' ? 'written under a key other than its own record ID' : text, tone: 'flag' }))
@@ -139,7 +138,8 @@ function signerLineOf(attribution, entry, labels) {
     ? [{ text: `shown as signed; its stored copy was altered after signing by ${entry.alteredLater.map(change => changeLabel(attribution, change)).join(' and ')}`, tone: 'flag' }] : []
   const all = [...lines, ...flags, ...later]
   const tone = all.some(line => line.tone === 'flag') ? 'flag' : all.every(line => line.tone === 'signed') ? 'signed' : 'pending'
-  return { text: [lines.map(line => line.text).join('; '), ...flags.map(line => line.text), ...later.map(line => line.text)].join(' · '), tone }
+  const parts = [...lines.flatMap((line, index) => (index ? ['; ', ...line.parts] : line.parts)), ...[...flags, ...later].map(line => ` · ${line.text}`)]
+  return { text: plainText(parts), parts, tone }
 }
 
 /** Whether an Activity entry needs a person's review (lib/activity.js decides; this reads it). */
@@ -188,6 +188,13 @@ const visibleName = value => typeof value === 'string' ? value.trim().replace(/\
 // A no-break space keeps an ID on the same line as what it identifies.
 const idMark = id => `\u00a0(${id})`
 const quotedName = value => `“${value.replace(/[“”]/gu, '$&$&')}”`
+
+// A claim or signer line is a list of parts, so the row can style names without adding punctuation. A known person
+// or machine is `{ label, subject, ... }`, which opens its profile; a name only the record states is
+// `{ label, proposed: true }`, which opens nothing. As plain text, where styling can't mark them, names are quoted.
+const sentence = (strings, ...values) => strings.flatMap((text, i) => [text, values[i] ?? '']).flat().filter(part => part !== '')
+const plainText = parts => parts.map(part => (typeof part === 'string' ? part : quotedName(part.label))).join('')
+const proposed = label => ({ label, proposed: true })
 
 // Build once for the loaded Activity list. Include former members and unnamed
 // people in other claims so a later page can disambiguate an earlier row.
@@ -262,7 +269,7 @@ function claimLabels(attribution, entries) {
   const repeatedMachines = duplicates(Object.keys(machines).map(deviceName))
   function person(id) {
     const name = directoryName(id)
-    if (name) return quotedName(name) + (repeatedPeople.has(name) ? idMark(short(id)) : '')
+    if (name) return [{ label: name, subject: 'person', actorId: own(attribution?.personActors, id), shortId: short(id) }, repeatedPeople.has(name) ? idMark(short(id)) : '']
     if (id === undefined) return 'someone'
     return isPersonId(id) ? `an unknown person${idMark(outside(id))}` : 'someone with an invalid person ID'
   }
@@ -271,7 +278,9 @@ function claimLabels(attribution, entries) {
     if (!own(machines, id)) return isMachineId(id) ? `a machine outside this project${idMark(outside(id))}` : 'a machine with an invalid ID'
     const label = deviceName(id)
     // Keep a short owner and device name together; longer ones still wrap at their own spaces.
-    return quotedName(label.replaceAll(' · ', '\u00a0·\u00a0')) + (repeatedMachines.has(label) ? idMark(short(id)) : '')
+    const { personId, personName, removed } = machines[id]
+    return [{ label: label.replaceAll(' · ', '\u00a0·\u00a0'), subject: 'machine', actorId: own(attribution?.personActors, personId), shortId: short(id),
+      owner: visibleName(personName), removed: Boolean(removed) }, repeatedMachines.has(label) ? idMark(short(id)) : '']
   }
   return { person, device, short, directoryName }
 }
@@ -282,25 +291,25 @@ function membershipClaim(record, { person, device, short, directoryName }, name)
   switch (record.kind) {
     case 'profile':
       if (record.subject === undefined) return null
-      return `Claims the name of ${person(record.subject)} changed${name ? ` to ${quotedName(name)}` : ''}.`
+      return sentence`Claims the name of ${person(record.subject)} changed${name ? sentence` to ${proposed(name)}` : ''}.`
     case 'agent.name': {
       const agent = isHarnessId(record.harness) ? `the ${harnessProduct(record.harness)} agent` : 'an agent'
       const id = record.subject === undefined ? ''
         : isAgentId(record.subject) ? idMark(short(record.subject)) : ' (invalid agent ID)'
-      return `Claims ${agent}${id}${machine ? ` on ${machine}` : ''} was renamed${name ? ` to ${quotedName(name)}` : ''}.`
+      return sentence`Claims ${agent}${id}${machine ? sentence` on ${machine}` : ''} was renamed${name ? sentence` to ${proposed(name)}` : ''}.`
     }
     case 'project.genesis':
     case 'member.add': {
       const subject = person(record.subject)
-      const alias = name && name !== directoryName(record.subject) ? ` under the name ${quotedName(name)}` : ''
-      const using = machine ? ` using ${machine}` : ''
+      const alias = name && name !== directoryName(record.subject) ? sentence` under the name ${proposed(name)}` : ''
+      const using = machine ? sentence` using ${machine}` : ''
       const action = record.kind === 'project.genesis' ? 'started the project' : `joined${role ? ` as ${role}` : ''}`
-      return `Claims ${subject} ${action}${alias}${using}.`
+      return sentence`Claims ${subject} ${action}${alias}${using}.`
     }
-    case 'member.role': return role ? `Claims ${person(record.subject)} was made ${role}.` : `Claims the role of ${person(record.subject)} changed.`
-    case 'member.remove': return `Claims ${person(record.subject)} was removed from the project.`
-    case 'machine.add': return `Claims ${device(record.subject)} was paired for ${person(record.personId)}${record.agentsOnly === true ? ', for agents only' : ''}.`
-    case 'machine.remove': return `Claims ${device(record.subject)} was removed.`
+    case 'member.role': return role ? sentence`Claims ${person(record.subject)} was made ${role}.` : sentence`Claims the role of ${person(record.subject)} changed.`
+    case 'member.remove': return sentence`Claims ${person(record.subject)} was removed from the project.`
+    case 'machine.add': return sentence`Claims ${device(record.subject)} was paired for ${person(record.personId)}${record.agentsOnly === true ? ', for agents only' : ''}.`
+    case 'machine.remove': return sentence`Claims ${device(record.subject)} was removed.`
     default: return null
   }
 }
@@ -311,9 +320,10 @@ function describeRecordOf(row, attribution) {
   const label = own(RECORD_LABELS, record.kind)
   if (row.entry.flags?.invalidRecord && label) {
     const name = visibleName(record.displayName)
-    const detail = membershipClaim(record, row.claimLabels ?? claimLabels(attribution, [row.entry]), name)
+    const detailParts = membershipClaim(record, row.claimLabels ?? claimLabels(attribution, [row.entry]), name)
     return { actor: 'Unverified membership record', actorCurrent: false,
-      parts: [name && !detail ? ` · ${label}: ${quotedName(name)}` : ` · ${label}`], detail, excerpt: null }
+      parts: name && !detailParts ? [` · ${label}: `, proposed(name)] : [` · ${label}`],
+      detail: detailParts && plainText(detailParts), detailParts, excerpt: null }
   }
   const person = id => own(attribution?.people, id) ?? 'someone'
   const signerPerson = own(attribution?.machines, record.signer)?.personId

@@ -17,7 +17,9 @@ gate.
   names are compared with directory names after whitespace normalization.
   Only displayed fields affect short IDs, and long shared endings use compact
   list-local numbers (`entry-failures`).
-  Chromium and WebKit check that proposed names stay visually distinct from signer text. The
+  Known people and machines are links with a hover card that open a profile;
+  a name only the record proposes is highlighted and opens nothing (Chromium
+  and WebKit). The
   signer line still identifies the board writer (`signed-changes-ui`).
 - **Primitives.** A signature covers `pardner/change/v1`, the project ID's 32
   bytes and the raw change hash, verifies only under its key, project and change,
