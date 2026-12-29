@@ -147,8 +147,8 @@ test('unverified membership claims show the affected person, role or machine wit
     [{ kind: 'member.role', subject: 'c', role: 'admin' }, 'Claims Carol was made an admin.'],
     [{ kind: 'member.role', subject: 'd', role: 'member' }, 'Claims Dana was made a member.'],
     [{ kind: 'member.role', subject: 'c', role: 'unknown' }, 'Claims Carol’s role changed.'],
-    [{ kind: 'member.add', displayName: 'River', role: 'member' }, 'Claims River joined as a member.'],
-    [{ kind: 'member.add', displayName: 'River', role: 'admin' }, 'Claims River joined as an admin.'],
+    [{ kind: 'member.add', displayName: 'River', role: 'member' }, 'Claims someone joined as a member under the name “River”.'],
+    [{ kind: 'member.add', displayName: 'River', role: 'admin' }, 'Claims someone joined as an admin under the name “River”.'],
     [{ kind: 'member.remove', subject: 'd' }, 'Claims Dana was removed from the project.'],
     [{ kind: 'machine.add', subject: 'm', personId: 'c', agentsOnly: true }, 'Claims Tablet was paired for Carol, for agents only.'],
     [{ kind: 'machine.remove', subject: 'm' }, 'Claims Tablet was removed.'],
@@ -190,5 +190,41 @@ test('unverified claims distinguish people absent from the directory by short ID
     const { detail } = describeRecord({ entry: { record, flags: { invalidRecord: true } } }, {})
     assert.ok(detail?.includes(id.slice(-6)), kind)
     assert.ok(!detail.includes(id), kind)
+  }
+})
+
+test('unverified claims separate proposed names, missing IDs and malformed IDs from known people', async () => {
+  const { describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const detail = record => describeRecord({ entry: { record, flags: { invalidRecord: true } } }, { people: { c: 'Carol' } }).detail
+  for (const kind of ['member.add', 'project.genesis']) {
+    const record = { kind, displayName: 'Carol' }
+    assert.match(detail(record), /someone .*under the name “Carol”/)
+    assert.match(detail({ ...record, subject: 'c' }), /Claims Carol /)
+    for (const subject of ['bad-id', 0, {}, [], null]) {
+      assert.match(detail({ ...record, subject }), /invalid person ID.*under the name “Carol”/)
+    }
+  }
+  assert.match(detail({ kind: 'machine.add', personId: 42 }), /invalid person ID/)
+})
+
+test('unverified claims distinguish duplicate people, devices and overlapping ID endings', async () => {
+  const { activityRows, describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const ids = ['did:key:z6MkjkfFEX7NCnmPEhBUxEVHgLdZXZyyZ7vGfbNm52mConj6',
+    'did:key:z6MkjkfFEX7NCnmPEhBUxEVHgLdZXZyyZ7vGfbNm53mConj6']
+  const machines = Object.fromEntries(ids.map(id => [id, { personName: 'Alex', name: 'Laptop' }]))
+  const people = Object.fromEntries(ids.map(id => [id, 'Alex']))
+  for (const attribution of [{}, { people, machines }]) {
+    for (const kind of ['member.role', 'machine.remove', 'agent.name']) {
+      const activity = ids.map(id => ({ kind: 'record', flags: { invalidRecord: true },
+        record: { kind, subject: kind === 'agent.name' ? undefined : id, machineId: id, role: 'admin' } }))
+      const rows = activityRows({ attribution, activity })
+      const details = rows.map(row => describeRecord(row, attribution).detail)
+      assert.notEqual(details[0], details[1], kind)
+      for (const [i, id] of ids.entries()) {
+        assert.ok(details[i].includes(id.slice(-7)))
+        assert.ok(!details[i].includes(id))
+        assert.equal(rows[i].actorId, null)
+      }
+    }
   }
 })

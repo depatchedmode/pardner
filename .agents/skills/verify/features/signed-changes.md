@@ -10,8 +10,10 @@ gate.
 
 - **Unverified membership records.** Review shows the claimed person, role or
   machine as a claim without crediting a performer. Matching proposed names
-  retain their subjects, and unknown people have short IDs (`entry-failures`).
-  Chromium and WebKit check the claimed profile name and person. The
+  retain their subjects. Duplicate labels and shared ID endings get distinct
+  IDs in the loaded list. Missing and malformed subjects are distinguished
+  from known members (`entry-failures`).
+  Chromium and WebKit check the claimed profile and proposed member name. The
   signer line still identifies the board writer (`signed-changes-ui`).
 - **Primitives.** A signature covers `pardner/change/v1`, the project ID's 32
   bytes and the raw change hash, verifies only under its key, project and change,
