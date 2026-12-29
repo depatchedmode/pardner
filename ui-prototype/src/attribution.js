@@ -120,7 +120,7 @@ function signerLineOf(attribution, entry, labels) {
     const invalid = Boolean(entry.flags?.invalidRecord)
     const device = invalid ? (labels ?? claimLabels(attribution, [entry])).device : undefined
     lines = [invalid
-      ? { text: `Not signed by the machine it names (${device(entry.record?.signer)})`, tone: 'flag' }
+      ? { text: `Not signed by the machine it names, ${device(entry.record?.signer)}`, tone: 'flag' }
       : { text: `Signed by ${machineLabel(attribution, entry.record.signer)}`, tone: 'signed' }]
     for (const change of changes) {
       if (!invalid && !['unattributed', 'removed'].includes(change.state)) continue
@@ -185,6 +185,8 @@ const isAgentId = id => typeof id === 'string' && /^actor-[a-f0-9]{64}$/.test(id
 // Compare the same spacing the browser shows. Double embedded delimiters so
 // an entire supplied name stays inside a single pair of quotes.
 const visibleName = value => typeof value === 'string' ? value.trim().replace(/\s+/gu, ' ') : ''
+// A no-break space keeps an ID on the same line as what it identifies.
+const idMark = id => `\u00a0(${id})`
 const quotedName = value => `“${value.replace(/[“”]/gu, '$&$&')}”`
 
 // Build once for the loaded Activity list. Include former members and unnamed
@@ -260,15 +262,16 @@ function claimLabels(attribution, entries) {
   const repeatedMachines = duplicates(Object.keys(machines).map(deviceName))
   function person(id) {
     const name = directoryName(id)
-    if (name) return quotedName(name) + (repeatedPeople.has(name) ? ` (${short(id)})` : '')
+    if (name) return quotedName(name) + (repeatedPeople.has(name) ? idMark(short(id)) : '')
     if (id === undefined) return 'someone'
-    return isPersonId(id) ? `an unknown person (${outside(id)})` : 'someone with an invalid person ID'
+    return isPersonId(id) ? `an unknown person${idMark(outside(id))}` : 'someone with an invalid person ID'
   }
   function device(id) {
     if (id === undefined) return 'an unknown machine'
-    if (!own(machines, id)) return isMachineId(id) ? `a machine outside this project (${outside(id)})` : 'a machine with an invalid ID'
+    if (!own(machines, id)) return isMachineId(id) ? `a machine outside this project${idMark(outside(id))}` : 'a machine with an invalid ID'
     const label = deviceName(id)
-    return quotedName(label) + (repeatedMachines.has(label) ? ` (${short(id)})` : '')
+    // Keep a short owner and device name together; longer ones still wrap at their own spaces.
+    return quotedName(label.replaceAll(' · ', '\u00a0·\u00a0')) + (repeatedMachines.has(label) ? idMark(short(id)) : '')
   }
   return { person, device, short, directoryName }
 }
@@ -279,11 +282,11 @@ function membershipClaim(record, { person, device, short, directoryName }, name)
   switch (record.kind) {
     case 'profile':
       if (record.subject === undefined) return null
-      return `Claims ${person(record.subject)}’s name changed${name ? ` to ${quotedName(name)}` : ''}.`
+      return `Claims the name of ${person(record.subject)} changed${name ? ` to ${quotedName(name)}` : ''}.`
     case 'agent.name': {
       const agent = isHarnessId(record.harness) ? `the ${harnessProduct(record.harness)} agent` : 'an agent'
       const id = record.subject === undefined ? ''
-        : isAgentId(record.subject) ? ` (${short(record.subject)})` : ' (invalid agent ID)'
+        : isAgentId(record.subject) ? idMark(short(record.subject)) : ' (invalid agent ID)'
       return `Claims ${agent}${id}${machine ? ` on ${machine}` : ''} was renamed${name ? ` to ${quotedName(name)}` : ''}.`
     }
     case 'project.genesis':
@@ -294,7 +297,7 @@ function membershipClaim(record, { person, device, short, directoryName }, name)
       const action = record.kind === 'project.genesis' ? 'started the project' : `joined${role ? ` as ${role}` : ''}`
       return `Claims ${subject} ${action}${alias}${using}.`
     }
-    case 'member.role': return role ? `Claims ${person(record.subject)} was made ${role}.` : `Claims ${person(record.subject)}’s role changed.`
+    case 'member.role': return role ? `Claims ${person(record.subject)} was made ${role}.` : `Claims the role of ${person(record.subject)} changed.`
     case 'member.remove': return `Claims ${person(record.subject)} was removed from the project.`
     case 'machine.add': return `Claims ${device(record.subject)} was paired for ${person(record.personId)}${record.agentsOnly === true ? ', for agents only' : ''}.`
     case 'machine.remove': return `Claims ${device(record.subject)} was removed.`

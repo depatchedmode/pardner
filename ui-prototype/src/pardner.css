@@ -964,7 +964,8 @@ nav label {
   background: color-mix(in srgb, currentColor 10%, transparent);
   border-radius: 3px;
   padding-inline: 0.15em;
-  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 .event-signer {
   line-height: 1.45;

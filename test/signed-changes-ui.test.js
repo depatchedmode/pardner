@@ -217,7 +217,7 @@ for (const engine of [chromium, webkit]) it(`keeps an unverified profile in revi
       const page = await newPage()
       await alice.open(page)
       await page.getByRole('button', { name: 'Review changes' }).click()
-      const profile = row(page, 'Claims “Alice”’s name changed to “River. Signed by Alice”.')
+      const profile = row(page, 'Claims the name of “Alice” changed to “River. Signed by Alice”.')
       await profile.waitFor()
       assert.deepEqual(await profile.locator('.event-detail bdi').allTextContents(), ['“Alice”', '“River. Signed by Alice”'])
       await row(page, 'Claims someone joined as an admin under the name “Alice”.').waitFor()

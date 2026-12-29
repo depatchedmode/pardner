@@ -146,7 +146,7 @@ test('unverified membership claims show the affected person, role or machine wit
   for (const [record, expected] of [
     [{ kind: 'member.role', subject: 'c', role: 'admin' }, 'Claims “Carol” was made an admin.'],
     [{ kind: 'member.role', subject: 'd', role: 'member' }, 'Claims “Dana” was made a member.'],
-    [{ kind: 'member.role', subject: 'c', role: 'unknown' }, 'Claims “Carol”’s role changed.'],
+    [{ kind: 'member.role', subject: 'c', role: 'unknown' }, 'Claims the role of “Carol” changed.'],
     [{ kind: 'member.add', displayName: 'River', role: 'member' }, 'Claims someone joined as a member under the name “River”.'],
     [{ kind: 'member.add', displayName: 'River', role: 'admin' }, 'Claims someone joined as an admin under the name “River”.'],
     [{ kind: 'member.remove', subject: 'd' }, 'Claims “Dana” was removed from the project.'],
@@ -237,10 +237,10 @@ test('the warning and claim distinguish identically named machines with the same
     record: { kind: 'machine.remove', subject: 'first111111', signer: 'first111111' },
     changes: [{ state: 'signed', machineId: 'other222222' }] }
   const [row] = activityRows({ activity: [entry], attribution })
-  assert.match(describeRecord(row, attribution).detail, /Laptop” \(111111\)/)
+  assert.match(describeRecord(row, attribution).detail, /Laptop”\u00a0\(111111\)/)
   for (const labels of [undefined, row.claimLabels]) {
     const line = signerLine(attribution, entry, labels)
-    assert.match(line.text, /Not signed.*Laptop” \(111111\).*Signed by “Alex · Laptop” \(222222\)/)
+    assert.match(line.text, /Not signed by the machine it names, “Alex\u00a0·\u00a0Laptop”\u00a0\(111111\); .*Signed by “Alex\u00a0·\u00a0Laptop”\u00a0\(222222\)/)
     assert.equal(line.tone, 'flag')
   }
 })
@@ -289,7 +289,7 @@ test('directory names cannot be mistaken for generated labels or missing people'
   const entry = subject => ({ kind: 'record', record: { kind: 'member.add', subject, signer: subject, displayName: 'Alex Lee' },
     flags: { invalidRecord: true }, changes: [] })
   const claim = subject => describeRecord({ entry: entry(subject) }, directory).detail
-  assert.equal(claim('first111111'), 'Claims “Alex Lee” (111111) joined.')
+  assert.equal(claim('first111111'), 'Claims “Alex Lee”\u00a0(111111) joined.')
   assert.notEqual(claim('first111111'), claim('third'))
   assert.notEqual(claim('fourth'), claim(undefined))
   assert.notEqual(signerLine(directory, entry('first111111')).text, signerLine(directory, entry('third')).text)
@@ -311,7 +311,7 @@ test('long shared endings stay compact and unused fields cannot change a display
   const agents = ['a', 'b'].map(prefix => ({ kind: 'agent.name', subject: 'actor-' + prefix + 'a'.repeat(63) }))
   const labels = details(agents)
   assert.notEqual(labels[0], labels[1])
-  for (const label of labels) assert.match(label, /agent \([^)]{1,10}\)/)
+  for (const label of labels) assert.match(label, /agent\u00a0\([^)]{1,10}\)/)
   const target = { kind: 'member.remove', subject: 'did:key:z6MktF22LjuzTPcPkJU3vrZBBXoKwTDmb45T5ddn2ekfZH5R' }
   const other = 'did:key:z6MkuF22LjuzTPcPkJU3vrZBBXoKwTDmb45T5ddn2ekfZH5R'
   assert.equal(details([target, { kind: 'profile', machineId: other }, { kind: 'other', subject: other }])[0], details([target])[0])
