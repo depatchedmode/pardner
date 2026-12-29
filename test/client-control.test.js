@@ -398,3 +398,34 @@ for (const saturated of [false, true]) {
     assert.deepEqual((await runtime.request('/pardner/control')).cloud.executions, [])
   })
 }
+
+for (const contested of [true, false]) {
+  test(`${contested ? 'the first of two mappings for one agent keeps it' : 'mappings for different agents do not wait for each other'} across T3 and Cloud`, { timeout: 30000 }, async t => {
+    const cloud = { transportModule: new URL('../support/fake-cursor-cloud.js', import.meta.url).href }
+    const { runtime, project } = await controlClient(t, { control: { pollMs: 60000, cloud } })
+    const request = (path, body) => runtime.request(`/pardner/control/${path}`, body)
+    const operate = (type, payload) => runtime.request('/automerge/operations', { operationId: randomUUID(), actorId: project.actorId, type, payload })
+    await operate('actor.register', { id: 'reviewer', handle: 'reviewer', kind: 'agent' })
+    const { taskId } = (await operate('task.create', { title: 'Mapped once' })).result
+    const t3 = await new FakeT3().start()
+    t.after(() => t3.stop())
+    t3.thread('mapped')
+    await request('credential', { origin: t3.origin, pairingCode: t3.issueCode() })
+    await request('projects', { id: 'local', name: 'Local' })
+    const authorization = { projectId: 'local', allowedTaskIds: [taskId], allowedFromActorIds: [project.actorId] }
+    t3.hold()
+    const first = request('sessions', { ...authorization, threadId: 'mapped', actorId: 'builder' })
+    await eventually(() => t3.held.length > 0)
+    const second = request('cloud/contexts', { ...authorization, contextId: 'context', actorId: contested ? 'builder' : 'reviewer',
+      repository: 'https://example.com/test', startingRef: 'main' })
+    const settled = Promise.allSettled([first, second])
+    // An independent mapping finishes while T3 is still silent; a contested one waits for the first decision.
+    if (contested) await delay(250)
+    else await second
+    t3.answer()
+    const [mapped, registered] = await settled
+    assert.equal(mapped.value?.result.actorId, 'builder')
+    if (contested) assert.equal(registered.reason?.code, 'AMBIGUOUS_ROUTE')
+    else assert.equal(registered.value.result.actorId, 'reviewer')
+  })
+}

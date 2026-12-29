@@ -962,3 +962,109 @@ it('keeps tracking a run accepted after the pairing changed for the same T3 envi
   await poll()
   assert.equal((await execution('current')).outcome, 'completed')
 }))
+
+for (const change of ['another server without the thread', 'another server with the same run', 'another address for the same server', 'an unreadable environment']) {
+  for (const state of ['running', 'cancel_requested']) {
+    it(`lets its owner abandon a ${state} run after ${change}`, () => withControl(async ({ setup, dispatch, server, t3, poll, ok, api, execution, restart }) => {
+      const task = await setup()
+      server().control.wake = () => {}
+      await poll()
+      await dispatch(task, 'old')
+      await poll()
+      const { runId } = await execution('old')
+      if (state === 'cancel_requested') {
+        t3.slowInterrupt = true
+        await ok('/pardner/control/executions/cancel', { id: 'old' })
+      }
+      const interrupts = t3.interrupts.length
+      const resolve = (decision, evidence = 'Checked the original T3 server') => api('/pardner/control/executions/resolve', { id: 'old', decision, evidence })
+      assert.equal((await execution('old')).unverified, false)
+      assert.equal((await resolve('abandon')).code, 'INVALID_EXECUTION_STATE', 'a run on its own server is cancelled, not abandoned')
+
+      const handle = t3.handle.bind(t3)
+      if (change === 'an unreadable environment') {
+        t3.handle = (req, res) => req.url === '/.well-known/t3/environment' ? res.writeHead(503).end() : handle(req, res)
+      } else {
+        let { origin } = t3
+        if (change === 'another address for the same server') origin = origin.replace('127.0.0.1', 'localhost')
+        else t3.environmentId = 'other'
+        if (change === 'another server without the thread') t3.threads.delete(THREAD)
+        if (change === 'another server with the same run') t3.thread(THREAD, { runs: [{ runId, ordinal: 1, status: 'completed' }] })
+        await ok('/pardner/control/credential', { origin, pairingCode: t3.issueCode() })
+      }
+      await poll()
+      await poll()
+      const stranded = await execution('old')
+      assert.deepEqual([stranded.state, stranded.outcome, stranded.unverified], [state, null, true], 'another server never decides this run')
+      assert.equal((await resolve('retry')).code, 'INVALID_EXECUTION_STATE')
+      assert.notEqual((await resolve('abandon', ' ')).httpStatus, 200)
+      await ok('/pardner/control/executions/resolve', { id: 'old', decision: 'abandon', evidence: 'Checked the original T3 server' })
+      await restart()
+      await poll()
+      const old = await execution('old')
+      assert.deepEqual([old.state, old.outcome, old.runId, old.evidence, old.unverified], ['terminal', 'abandoned', runId, 'Checked the original T3 server', false])
+      assert.equal(t3.sends.length, 1)
+      assert.equal(t3.interrupts.length, interrupts)
+    }))
+  }
+}
+
+it('keeps a run whose own server answers again before it is abandoned', () => withControl(async ({ setup, dispatch, server, t3, poll, api, execution }) => {
+  const task = await setup()
+  server().control.wake = () => {}
+  await poll()
+  await dispatch(task, 'old')
+  await poll()
+  const handle = t3.handle.bind(t3)
+  t3.handle = (req, res) => req.url === '/.well-known/t3/environment' ? res.writeHead(503).end() : handle(req, res)
+  await poll()
+  assert.equal((await execution('old')).unverified, true)
+  t3.handle = handle
+  // The page may still show the outage, so the decision checks the server again.
+  const refused = await api('/pardner/control/executions/resolve', { id: 'old', decision: 'abandon', evidence: 'It looked gone' })
+  assert.equal(refused.code, 'INVALID_EXECUTION_STATE')
+  t3.finish((await execution('old')).runId)
+  await poll()
+  assert.equal((await execution('old')).outcome, 'completed')
+}))
+
+for (const failing of ['pairing', 'late acceptance']) {
+  it(`reviews an older run on a later poll when the review during ${failing} could not be saved`, () => withControl(async ({ setup, dispatch, server, t3, poll, ok, api, execution, restart }) => {
+    const task = await setup()
+    await dispatch(task, 'old')
+    await poll()
+    const { runId } = await execution('old')
+    server().control.execution.database.exec('ALTER TABLE executions DROP COLUMN target')
+    await restart()
+    server().control.wake = () => {}
+    await poll()
+    const { database } = server().control.execution
+    const failWrites = () => database.exec("CREATE TEMP TRIGGER disk_full BEFORE UPDATE ON executions WHEN NEW.state = 'unknown' BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    const pair = () => ok('/pardner/control/credential', { origin: t3.origin, pairingCode: t3.issueCode() })
+    if (failing === 'pairing') {
+      failWrites()
+      await pair()
+    } else {
+      server().control.execution.move('old', ['running'], { state: 'queued' })
+      t3.finish(runId)
+      const client = server().control.execution.transport
+      const send = client.send.bind(client)
+      const sent = Promise.withResolvers(), reply = Promise.withResolvers()
+      client.send = async (...args) => { const accepted = await send(...args); sent.resolve(); await reply.promise; return accepted }
+      const polling = server().control.poll()
+      await sent.promise
+      await pair()
+      failWrites()
+      reply.resolve()
+      await polling
+    }
+    assert.equal((await execution('old')).state, 'running')
+    assert.equal((await api('/pardner/control')).credential.status, 'valid')
+    assert.equal(server().control.environment.environmentId, t3.environmentId, 'the replacement pairing is complete')
+    database.exec('DROP TRIGGER disk_full')
+    await poll()
+    assert.deepEqual([(await execution('old')).state, (await execution('old')).runId], ['unknown', runId])
+    await ok('/pardner/control/executions/resolve', { id: 'old', decision: 'abandon', evidence: 'Checked the original run' })
+    assert.equal((await execution('old')).outcome, 'abandoned')
+  }))
+}
