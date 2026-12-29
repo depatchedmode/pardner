@@ -311,7 +311,7 @@ function renderParts(parts, handlers = {}) {
     if (typeof part === 'string') return part
     if (part.status) return <span key={index} className="record-status" data-status={part.status}>{part.label}</span>
     // The marks a screen reader hears, and a copy keeps, where the eye has the highlight.
-    if (part.proposed) return <bdi key={index} className="proposed-name"><span className="visually-hidden">“</span>{part.label}<span className="visually-hidden">”</span></bdi>
+    if (part.proposed) return <bdi key={index} className="proposed-name"><span className="visually-hidden">“</span>{part.label}<span className="visually-hidden">” (proposed name)</span></bdi>
     if (part.subject === 'person' || part.subject === 'machine') return <NameLink key={index} part={part} session={handlers.session} />
     const open = part.subject && handlers[part.subject]
     if (open && !part.missing) {
@@ -338,9 +338,10 @@ function NameLink({ part, session }) {
     <TooltipTrigger type="button" className="subject current-label" onClick={event => session.onOpenProfile(actor, event.currentTarget)}><bdi>{part.label}</bdi></TooltipTrigger>
     <TooltipContent className="avatar-preview" container={document.body} side="bottom" sideOffset={6} collisionPadding={12}>
       <strong><bdi>{part.label}</bdi></strong>
-      <div className="muted small">{machine ? <>{part.removed ? 'Removed machine' : 'Machine'}{part.owner && <> · belongs to <bdi>{part.owner}</bdi></>}</>
-        : <>Human · {actor.removed ? 'Removed from the project' : <span className="presence-text" data-presence={state}>{PRESENCE_LABELS[state]}</span>}</>}</div>
+      {machine ? part.removed && <div className="muted small">Removed from the project</div>
+        : <div className="muted small">Human · {actor.removed ? 'Removed from the project' : <span className="presence-text" data-presence={state}>{PRESENCE_LABELS[state]}</span>}</div>}
       <div className="muted small">{machine ? 'Machine' : 'Person'} ID ending {part.shortId}</div>
+      {machine && <div className="muted small">Opens {part.owner ? <><bdi>{part.owner}</bdi>’s</> : 'its owner’s'} profile</div>}
     </TooltipContent>
   </Tooltip>
 }

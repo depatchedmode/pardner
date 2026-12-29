@@ -63,7 +63,7 @@ test('one entry whose payload cannot be turned into words is shown as such, and 
   const line = signerLine({ machines }, forged)
   assert.ok(!/^Signed by/.test(line.text), line.text)
   assert.match(line.text, /^Not signed by the machine it names/)
-  assert.match(line.text, /written to the board by a change: Signed by .*machine-mallory|written to the board by a change: Signed by .*Mallory/)
+  assert.match(line.text, /; written to the board by .*(machine-mallory|Mallory)/)
   assert.equal(line.tone, 'flag')
 })
 
@@ -130,7 +130,7 @@ test('invalid membership records have no performer and never name the claimed si
     assert.doesNotMatch(JSON.stringify(description), /Alice|Bob/)
     if (kind !== 'member.badge') assert.equal(description.actor, 'Unverified membership record')
     if (kind === 'profile') assert.deepEqual(description.parts.at(-1), { label: 'River', proposed: true })
-    assert.match(signerLine(attribution, entry).text, /Not signed.*Alice.*Signed by “Bob/)
+    assert.match(signerLine(attribution, entry).text, /^Not signed by the machine it names, “Alice.*; written to the board by “Bob/)
     if (kind === 'profile') {
       entry.flags = {}
       const [valid] = activityRows({ attribution, activity: [entry] })
@@ -146,7 +146,7 @@ test('unverified membership claims show the affected person, role or machine wit
   for (const [record, expected] of [
     [{ kind: 'member.role', subject: 'c', role: 'admin' }, 'Claims “Carol” was made an admin.'],
     [{ kind: 'member.role', subject: 'd', role: 'member' }, 'Claims “Dana” was made a member.'],
-    [{ kind: 'member.role', subject: 'c', role: 'unknown' }, 'Claims the role of “Carol” changed.'],
+    [{ kind: 'member.role', subject: 'c', role: 'unknown' }, 'Claims “Carol” was given a different role.'],
     [{ kind: 'member.add', displayName: 'River', role: 'member' }, 'Claims someone joined as a member under the name “River”.'],
     [{ kind: 'member.add', displayName: 'River', role: 'admin' }, 'Claims someone joined as an admin under the name “River”.'],
     [{ kind: 'member.remove', subject: 'd' }, 'Claims “Dana” was removed from the project.'],
@@ -240,7 +240,7 @@ test('the warning and claim distinguish identically named machines with the same
   assert.match(describeRecord(row, attribution).detail, /Laptop”\u00a0\(111111\)/)
   for (const labels of [undefined, row.claimLabels]) {
     const line = signerLine(attribution, entry, labels)
-    assert.match(line.text, /Not signed by the machine it names, “Alex\u00a0·\u00a0Laptop”\u00a0\(111111\); .*Signed by “Alex\u00a0·\u00a0Laptop”\u00a0\(222222\)/)
+    assert.match(line.text, /Not signed by the machine it names, “Alex\u00a0·\u00a0Laptop”\u00a0\(111111\); written to the board by “Alex\u00a0·\u00a0Laptop”\u00a0\(222222\)/)
     assert.equal(line.tone, 'flag')
   }
 })

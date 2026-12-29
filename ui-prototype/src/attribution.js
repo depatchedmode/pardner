@@ -124,13 +124,17 @@ function signerLineOf(attribution, entry, labels) {
     for (const change of changes) {
       if (!invalid && !['unattributed', 'removed'].includes(change.state)) continue
       const line = changeLine(attribution, change, device)
-      lines.push({ ...line, parts: ['written to the board by a change: ', ...line.parts] })
+      // Beside a signature that failed, "Signed by" would read as if the record were signed after all.
+      const [opening, ...rest] = line.parts
+      const wrote = invalid && change.state === 'signed' ? ['written to the board by ', ...rest] : ['written to the board by a change: ', opening, ...rest]
+      lines.push({ ...line, parts: wrote })
     }
   } else {
     lines = changes.length ? changes.map(change => changeLine(attribution, change)) : [{ parts: ['Signature pending'], tone: 'pending' }]
     if (changes.length > 1) lines = lines.map((line, index) => ({ ...line, parts: [...line.parts, ` (${changes[index].replicaId ? 'on another replica, ' : ''}${new Date(changes[index].timestamp).toLocaleString()})`] }))
   }
-  const flags = Object.entries(FLAGS).filter(([flag]) => entry.flags?.[flag]).map(([flag, text]) => ({
+  // A record's line already opens by saying its signature failed.
+  const flags = Object.entries(FLAGS).filter(([flag]) => entry.flags?.[flag] && !(flag === 'invalidRecord' && entry.kind === 'record')).map(([flag, text]) => ({
     text: flag === 'keyMismatch' && entry.kind === 'record' ? 'written under a key other than its own record ID' : text, tone: 'flag' }))
   // What the entry says and what its change wrote, each difference in words (lib/activity.js mismatchText).
   for (const change of changes) for (const item of Array.isArray(change.mismatch) ? change.mismatch : []) if (typeof item?.text === 'string') flags.push({ text: item.text, tone: 'flag' })
@@ -291,7 +295,7 @@ function membershipClaim(record, { person, device, short, directoryName }, name)
   switch (record.kind) {
     case 'profile':
       if (record.subject === undefined) return null
-      return sentence`Claims the name of ${person(record.subject)} changed${name ? sentence` to ${proposed(name)}` : ''}.`
+      return sentence`Claims ${person(record.subject)} was renamed${name ? sentence` to ${proposed(name)}` : ''}.`
     case 'agent.name': {
       const agent = isHarnessId(record.harness) ? `the ${harnessProduct(record.harness)} agent` : 'an agent'
       const id = record.subject === undefined ? ''
@@ -306,7 +310,7 @@ function membershipClaim(record, { person, device, short, directoryName }, name)
       const action = record.kind === 'project.genesis' ? 'started the project' : `joined${role ? ` as ${role}` : ''}`
       return sentence`Claims ${subject} ${action}${alias}${using}.`
     }
-    case 'member.role': return role ? sentence`Claims ${person(record.subject)} was made ${role}.` : sentence`Claims the role of ${person(record.subject)} changed.`
+    case 'member.role': return role ? sentence`Claims ${person(record.subject)} was made ${role}.` : sentence`Claims ${person(record.subject)} was given a different role.`
     case 'member.remove': return sentence`Claims ${person(record.subject)} was removed from the project.`
     case 'machine.add': return sentence`Claims ${device(record.subject)} was paired for ${person(record.personId)}${record.agentsOnly === true ? ', for agents only' : ''}.`
     case 'machine.remove': return sentence`Claims ${device(record.subject)} was removed.`

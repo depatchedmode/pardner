@@ -970,11 +970,17 @@ nav label {
 }
 /* A name only an unverified record states: highlighted as a quotation, never a link, since it belongs to nobody yet. */
 .proposed-name {
+  font-style: italic;
   background: color-mix(in srgb, currentColor 10%, transparent);
   border-radius: 3px;
   padding-inline: 0.15em;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
+}
+@media (forced-colors: active) {
+  .proposed-name {
+    outline: 1px solid;
+  }
 }
 .event-signer {
   line-height: 1.45;
