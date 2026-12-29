@@ -271,7 +271,7 @@ test('a caller timeout does not release Control capacity before the handler fini
   assert.equal(result.status, 200)
 })
 
-test('an immediate cancellation waits for its dispatch behind earlier local reads', { timeout: 30000 }, async t => {
+async function mappedControl(t) {
   const t3 = await new FakeT3().start()
   t.after(() => t3.stop())
   const threadId = 'thread-backlog'
@@ -286,13 +286,78 @@ test('an immediate cancellation waits for its dispatch behind earlier local read
   await call(`${control}/sessions`, { projectId: 'local', threadId, actorId: 'builder',
     allowedTaskIds: [taskId], allowedFromActorIds: [fromActorId] })
 
+  const dispatch = id => runtime.request('/pardner/control/executions', { id, threadId, taskId, fromActorId, actorId: 'builder', text: 'Do it' })
+  const save = () => runtime.request('/automerge/operations', { operationId: randomUUID(), actorId: fromActorId,
+    type: 'comment.add', payload: { taskId, text: 'During pairing' } })
+  return { t3, threadId, runtime, dispatch, save }
+}
+
+test('an immediate cancellation waits for its dispatch behind earlier local reads', { timeout: 30000 }, async t => {
+  const { t3, runtime, dispatch } = await mappedControl(t)
   const id = 'withdraw'
   const reads = Array.from({ length: 10 }, () => runtime.request('/pardner/control'))
-  const dispatch = runtime.request('/pardner/control/executions', { id, threadId, taskId, fromActorId, actorId: 'builder', text: 'Do it' })
-  const cancel = runtime.request('/pardner/control/executions/cancel', { id })
-  const [queued, cancelled] = await Promise.all([dispatch, cancel, ...reads])
+  const [queued, cancelled] = await Promise.all([dispatch(id), runtime.request('/pardner/control/executions/cancel', { id }), ...reads])
   assert.equal(queued.result.state, 'queued')
   assert.equal(cancelled.result.outcome, 'cancelled')
   await runtime.request('/pardner/control/poll', {})
+  assert.equal(t3.sends.length, 0)
+})
+
+for (const saturated of [false, true]) {
+  test(`orders dispatch after ${saturated ? 'eight stalled pairings followed by immediate cancellation' : 'a pending credential replacement'}`, { timeout: 30000 }, async t => {
+    const { t3, threadId, runtime, dispatch, save } = await mappedControl(t)
+    const other = await new FakeT3().start()
+    t.after(() => other.stop())
+    other.environmentId = 'replacement'
+    other.thread(threadId)
+    other.hold()
+    const count = saturated ? 8 : 1
+    const pairings = Promise.allSettled(Array.from({ length: count }, () => runtime.request('/pardner/control/credential',
+      { origin: other.origin, pairingCode: saturated ? 'invalid' : other.issueCode() })))
+    await eventually(() => other.held.length === count)
+    const id = 'ordered'
+    const requests = [dispatch(id)]
+    if (saturated) requests.push(runtime.request('/pardner/control/executions/cancel', { id }))
+    const results = Promise.allSettled(requests)
+    await save()
+    await delay(600)
+    const before = t3.sends.length
+    other.answer()
+    const paired = await pairings
+    const [queued, cancelled] = await results
+    await runtime.request('/pardner/control/poll', {})
+    assert.equal(before, 0, 'nothing reached the old server while pairing')
+    assert.equal(queued.value.result.state, 'queued')
+    assert.equal(t3.sends.length, 0)
+    if (saturated) {
+      assert.ok(paired.every(answer => answer.status === 'rejected'))
+      assert.equal(cancelled.value.result.outcome, 'cancelled')
+      assert.equal(other.sends.length, 0)
+    } else {
+      assert.equal(paired[0].status, 'fulfilled')
+      assert.equal(other.sends.length, 1)
+    }
+  })
+}
+
+test('a waiting cancellation keeps the background poller from sending queued work', { timeout: 30000 }, async t => {
+  const { t3, runtime, dispatch, save } = await mappedControl(t)
+  const other = await new FakeT3().start()
+  t.after(() => other.stop())
+  other.hold()
+  const id = 'queued'
+  const requests = Promise.allSettled([
+    dispatch(id),
+    runtime.request('/pardner/control/credential', { origin: other.origin, pairingCode: 'invalid' }),
+    runtime.request('/pardner/control/executions/cancel', { id })
+  ])
+  await eventually(() => other.held.length === 1)
+  await save()
+  await delay(600)
+  other.answer()
+  const [queued, pairing, cancelled] = await requests
+  assert.equal(queued.value.result.state, 'queued')
+  assert.equal(pairing.status, 'rejected')
+  assert.equal(cancelled.value.result.outcome, 'cancelled')
   assert.equal(t3.sends.length, 0)
 })
