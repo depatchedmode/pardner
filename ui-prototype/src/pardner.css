@@ -960,6 +960,12 @@ nav label {
   line-height: var(--leading-caption);
   color: var(--muted);
 }
+.review-name {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  border-radius: 3px;
+  padding-inline: 0.15em;
+  overflow-wrap: anywhere;
+}
 .event-signer {
   line-height: 1.45;
   color: var(--muted);

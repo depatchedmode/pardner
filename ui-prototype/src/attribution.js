@@ -182,6 +182,11 @@ export const describeRecord = safely(describeRecordOf, UNDESCRIBED)
 
 const isAgentId = id => typeof id === 'string' && /^actor-[a-f0-9]{64}$/.test(id)
 
+// Compare the same spacing the browser shows. Double embedded delimiters so
+// an entire supplied name stays inside a single pair of quotes.
+const visibleName = value => typeof value === 'string' ? value.trim().replace(/\s+/gu, ' ') : ''
+const quotedName = value => `“${value.replace(/[“”]/gu, '$&$&')}”`
+
 // Build once for the loaded Activity list. Include former members and unnamed
 // people in other claims so a later page can disambiguate an earlier row.
 function claimLabels(attribution, entries) {
@@ -194,19 +199,30 @@ function claimLabels(attribution, entries) {
   for (const entry of entries) {
     if (entry.kind !== 'record' || !entry.flags?.invalidRecord) continue
     const record = entry.record
-    if (record?.kind === 'agent.name') {
-      if (isAgentId(record.subject)) ids.add(record.subject)
-    } else if (record?.kind === 'machine.add' || record?.kind === 'machine.remove') {
-      includeMachine(record.subject)
-    } else if (!ids.has(record?.subject) && isPersonId(record?.subject)) ids.add(record.subject)
-    if (record?.kind === 'machine.add' && !ids.has(record.personId) && isPersonId(record.personId)) ids.add(record.personId)
-    includeMachine(record?.machineId)
+    switch (record?.kind) {
+      case 'agent.name':
+        if (isAgentId(record.subject)) ids.add(record.subject)
+        break
+      case 'machine.add':
+      case 'machine.remove':
+        includeMachine(record.subject)
+        if (record.kind === 'machine.add' && isPersonId(record.personId)) ids.add(record.personId)
+        break
+      case 'project.genesis':
+      case 'member.add':
+      case 'member.remove':
+      case 'member.role':
+      case 'profile':
+        if (!ids.has(record.subject) && isPersonId(record.subject)) ids.add(record.subject)
+        break
+    }
+    if (['agent.name', 'member.add', 'project.genesis'].includes(record?.kind)) includeMachine(record.machineId)
     includeMachine(record?.signer)
     if (!Array.isArray(entry.changes)) continue
     for (const change of entry.changes) {
-      includeMachine(change?.machineId)
-      includeMachine(change?.waitingFor)
-      includeMachine(change?.relayedBy)
+      if (change?.state === 'signed' || change?.state === 'removed') includeMachine(change.machineId)
+      else if (change?.state === 'unattributed') includeMachine(change.relayedBy)
+      else includeMachine(change?.waitingFor)
     }
   }
   const endings = new Map()
@@ -219,12 +235,17 @@ function claimLabels(attribution, entries) {
   for (const group of endings.values()) {
     let length = 6
     if (group.length === 1) continue
-    while (new Set(group.map(id => id.slice(-length))).size < group.length) length++
-    for (const id of group) suffixes.set(id, id.slice(-length))
+    while (length < 10 && new Set(group.map(id => id.slice(-length))).size < group.length) length++
+    // For unusually long shared endings use a list-local number, ordered by
+    // full ID so that sorting the rows never swaps the labels.
+    if (new Set(group.map(id => id.slice(-length))).size < group.length) {
+      group.sort().forEach((id, index) => suffixes.set(id, `${machineIdShortForm(id)}·${index + 1}`))
+    } else {
+      for (const id of group) suffixes.set(id, id.slice(-length))
+    }
   }
   const short = id => suffixes.get(id) ?? machineIdShortForm(id)
-  // Outside the directory, give reviewers more context even across separate pages.
-  const outside = id => id.slice(-Math.max(10, short(id).length))
+  const outside = id => suffixes.get(id) ?? id.slice(-10)
   function duplicates(labels) {
     const seen = new Set(), repeated = new Set()
     for (const label of labels) {
@@ -233,40 +254,42 @@ function claimLabels(attribution, entries) {
     }
     return repeated
   }
-  const repeatedPeople = duplicates(Object.values(people))
-  const repeatedMachines = duplicates(Object.keys(machines).map(id => machineLabel(attribution, id)))
+  const directoryName = id => visibleName(own(people, id))
+  const deviceName = id => visibleName(machineLabel(attribution, id))
+  const repeatedPeople = duplicates(Object.values(people).map(visibleName))
+  const repeatedMachines = duplicates(Object.keys(machines).map(deviceName))
   function person(id) {
-    const name = own(people, id)
-    if (name) return repeatedPeople.has(name) ? `${name} (${short(id)})` : name
+    const name = directoryName(id)
+    if (name) return quotedName(name) + (repeatedPeople.has(name) ? ` (${short(id)})` : '')
     if (id === undefined) return 'someone'
     return isPersonId(id) ? `an unknown person (${outside(id)})` : 'someone with an invalid person ID'
   }
   function device(id) {
     if (id === undefined) return 'an unknown machine'
     if (!own(machines, id)) return isMachineId(id) ? `a machine outside this project (${outside(id)})` : 'a machine with an invalid ID'
-    const label = machineLabel(attribution, id)
-    return repeatedMachines.has(label) ? `${label} (${short(id)})` : label
+    const label = deviceName(id)
+    return quotedName(label) + (repeatedMachines.has(label) ? ` (${short(id)})` : '')
   }
-  return { person, device, short, people }
+  return { person, device, short, directoryName }
 }
 
-function membershipClaim(record, { person, device, short, people }, name) {
+function membershipClaim(record, { person, device, short, directoryName }, name) {
   const role = own(ROLE, record.role)
   const machine = record.machineId !== undefined ? device(record.machineId) : null
   switch (record.kind) {
     case 'profile':
       if (record.subject === undefined) return null
-      return `Claims ${person(record.subject)}’s name changed${name ? ` to ${name}` : ''}.`
+      return `Claims ${person(record.subject)}’s name changed${name ? ` to ${quotedName(name)}` : ''}.`
     case 'agent.name': {
       const agent = isHarnessId(record.harness) ? `the ${harnessProduct(record.harness)} agent` : 'an agent'
       const id = record.subject === undefined ? ''
         : isAgentId(record.subject) ? ` (${short(record.subject)})` : ' (invalid agent ID)'
-      return `Claims ${agent}${id}${machine ? ` on ${machine}` : ''} was renamed${name ? ` to ${name}` : ''}.`
+      return `Claims ${agent}${id}${machine ? ` on ${machine}` : ''} was renamed${name ? ` to ${quotedName(name)}` : ''}.`
     }
     case 'project.genesis':
     case 'member.add': {
       const subject = person(record.subject)
-      const alias = name && name !== own(people, record.subject) ? ` under the name “${name}”` : ''
+      const alias = name && name !== directoryName(record.subject) ? ` under the name ${quotedName(name)}` : ''
       const using = machine ? ` using ${machine}` : ''
       const action = record.kind === 'project.genesis' ? 'started the project' : `joined${role ? ` as ${role}` : ''}`
       return `Claims ${subject} ${action}${alias}${using}.`
@@ -284,10 +307,10 @@ function describeRecordOf(row, attribution) {
   // Describe the claim without asserting that the action happened or that the board writer authored it.
   const label = own(RECORD_LABELS, record.kind)
   if (row.entry.flags?.invalidRecord && label) {
-    const name = typeof record.displayName === 'string' && record.displayName.trim()
+    const name = visibleName(record.displayName)
     const detail = membershipClaim(record, row.claimLabels ?? claimLabels(attribution, [row.entry]), name)
     return { actor: 'Unverified membership record', actorCurrent: false,
-      parts: [name && !detail ? ` · ${label}: ${name}` : ` · ${label}`], detail, excerpt: null }
+      parts: [name && !detail ? ` · ${label}: ${quotedName(name)}` : ` · ${label}`], detail, excerpt: null }
   }
   const person = id => own(attribution?.people, id) ?? 'someone'
   const signerPerson = own(attribution?.machines, record.signer)?.personId

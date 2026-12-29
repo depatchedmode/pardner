@@ -322,6 +322,13 @@ function AuthorshipNote({ attribution, changed, author, link }) {
   return note && <p className={changed ? 'comment-changed' : 'muted small'} role="note">{note}</p>
 }
 
+// Quoted names include doubled closing quotes. Keep their text direction
+// and styling separate from the surrounding claim and signer verdict.
+function reviewText(text) {
+  return text.split(/(“(?:[^”]|””)*”)/gu).map((part, i) =>
+    i % 2 ? <bdi key={i} className="review-name">{part}</bdi> : part)
+}
+
 // One Activity entry as a plain sentence, derived from the change that wrote it (lib/activity.js on the service):
 // what it shows is what that change wrote, and its signer line is that change's own verdict. Names and titles are
 // looked up now and marked so. Activity passes handlers so subjects become buttons; History passes none and stays
@@ -332,6 +339,7 @@ function EventRow({ event: row, lookups, within, onTask, onVein, onGoal, formatT
   const description = entry.kind === 'record' ? describeRecord(row, attribution) : entry.kind === 'unrecognised' ? describeChange(row, attribution)
     : describeEvent(entry.shows ?? {}, lookups, { within })
   const signer = signerLine(attribution, entry, row.claimLabels)
+  const unverified = entry.kind === 'record' && entry.flags?.invalidRecord
   const when = new Date(row.timestamp || 0)
   // A time a date cannot show is unknown, never a failure of the row.
   const timed = Boolean(row.timestamp) && Number.isFinite(when.getTime())
@@ -340,11 +348,11 @@ function EventRow({ event: row, lookups, within, onTask, onVein, onGoal, formatT
     <article className="event" {...articleProps}>
       <p className="event-line">
         <strong>{description.actorCurrent ? <Current>{description.actor}</Current> : description.actor}</strong>
-        {renderParts(description.parts, handlers)}
+        {unverified ? reviewText(description.parts.join('')) : renderParts(description.parts, handlers)}
       </p>
-      {description.detail && <p className="event-detail">{renderParts(description.detailParts ?? [description.detail])}</p>}
+      {description.detail && <p className="event-detail">{unverified ? reviewText(description.detail) : renderParts(description.detailParts ?? [description.detail])}</p>}
       {description.excerpt && <p className="event-detail">{description.excerpt}</p>}
-      {signer && <p className="event-signer" data-tone={signer.tone}>{signer.text}</p>}
+      {signer && <p className="event-signer" data-tone={signer.tone}>{unverified ? reviewText(signer.text) : signer.text}</p>}
       {/* A record's own signature covers the record, not this time: it is when a machine wrote it to the board. */}
       {timed ? <time dateTime={when.toISOString()} title={entry.kind === 'record' ? `${when.toLocaleString()}: when a machine wrote this record to the board. The record’s signer didn’t sign this time.` : when.toLocaleString()}>
         {entry.kind === 'record' ? `Written to the board ${formatTime(when)}` : formatTime(when)}</time> : <time className="muted">Time unknown</time>}

@@ -14,8 +14,10 @@ gate.
   IDs in the loaded list. Missing and malformed subjects are distinguished
   from known members. Invalid IDs cannot lengthen other labels. Claims and
   signer warnings distinguish machines with identical names, and proposed
-  names are compared with directory names (`entry-failures`).
-  Chromium and WebKit check the claimed profile and proposed member name. The
+  names are compared with directory names after whitespace normalization.
+  Only displayed fields affect short IDs, and long shared endings use compact
+  list-local numbers (`entry-failures`).
+  Chromium and WebKit check that proposed names stay visually distinct from signer text. The
   signer line still identifies the board writer (`signed-changes-ui`).
 - **Primitives.** A signature covers `pardner/change/v1`, the project ID's 32
   bytes and the raw change hash, verifies only under its key, project and change,
