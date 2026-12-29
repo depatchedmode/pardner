@@ -161,3 +161,34 @@ test('unverified membership claims show the affected person, role or machine wit
     assert.equal(description.detail, expected)
   }
 })
+
+test('matching proposed names do not hide the subject of an unverified claim', async () => {
+  const { describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const attribution = { people: { c: 'Carol', d: 'Dana' }, machines: { m: { name: 'Tablet' }, n: { name: 'Laptop' } } }
+  const detail = record => describeRecord({ entry: { record, flags: { invalidRecord: true } } }, attribution).detail
+  const agentId = 'actor-' + 'a'.repeat(64)
+  assert.match(detail({ kind: 'agent.name', subject: agentId }), /aaaaaa/)
+  for (const displayName of ['River', undefined]) {
+    for (const kind of ['profile', 'member.add', 'project.genesis']) {
+      const claim = (subject, machineId) => detail({ kind, subject, machineId, displayName })
+      assert.match(claim('c', 'm'), /Carol/)
+      assert.match(claim('d', 'm'), /Dana/)
+      if (kind !== 'profile') assert.notEqual(claim('c', 'm'), claim('c', 'n'))
+    }
+    const agent = (machineId, harness) => detail({ kind: 'agent.name', machineId, harness, displayName })
+    assert.match(agent('m', 'openai-codex'), /Codex.*Tablet/)
+    assert.match(agent('n', 'anthropic-claude-code'), /Claude Code.*Laptop/)
+  }
+})
+
+test('unverified claims distinguish people absent from the directory by short ID', async () => {
+  const { describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const { generateMachineKey } = await import('../lib/machine-key.js')
+  const { machineId: id } = generateMachineKey()
+  for (const kind of ['member.add', 'member.remove', 'member.role', 'profile', 'project.genesis', 'machine.add']) {
+    const record = kind === 'machine.add' ? { kind, personId: id } : { kind, subject: id }
+    const { detail } = describeRecord({ entry: { record, flags: { invalidRecord: true } } }, {})
+    assert.ok(detail?.includes(id.slice(-6)), kind)
+    assert.ok(!detail.includes(id), kind)
+  }
+})

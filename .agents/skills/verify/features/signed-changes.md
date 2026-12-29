@@ -9,7 +9,9 @@ Chromium and WebKit) and the `client review` test in `test/client-cli.test.js`
 gate.
 
 - **Unverified membership records.** Review shows the claimed person, role or
-  machine as a claim without crediting a performer (`entry-failures`). The
+  machine as a claim without crediting a performer. Matching proposed names
+  retain their subjects, and unknown people have short IDs (`entry-failures`).
+  Chromium and WebKit check the claimed profile name and person. The
   signer line still identifies the board writer (`signed-changes-ui`).
 - **Primitives.** A signature covers `pardner/change/v1`, the project ID's 32
   bytes and the raw change hash, verifies only under its key, project and change,

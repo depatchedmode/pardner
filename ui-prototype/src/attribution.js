@@ -1,4 +1,5 @@
-import { machineIdShortForm } from '../../shared/identity.js'
+import { harnessProduct, isHarnessId } from '../../shared/harness.js'
+import { isPersonId, machineIdShortForm } from '../../shared/identity.js'
 
 // Who made each change, as this computer's Pardner checked it (lib/activity.js on the service). Every Activity entry
 // is derived from one change, and its signer line is that change's own verdict: it means "this machine signed
@@ -172,10 +173,26 @@ const RECORD_LABELS = {
 export const describeRecord = safely(describeRecordOf, UNDESCRIBED)
 
 function membershipClaim(record, attribution, name) {
-  const person = id => own(attribution?.people, id) ?? 'someone'
+  const person = id => own(attribution?.people, id) ?? (isPersonId(id) ? `an unknown person (${machineIdShortForm(id)})` : 'someone')
   const role = own(ROLE, record.role)
+  const machine = typeof record.machineId === 'string' && record.machineId ? machineLabel(attribution, record.machineId) : null
   switch (record.kind) {
-    case 'member.add': return `Claims ${name || person(record.subject)} joined${role ? ` as ${role}` : ''}.`
+    case 'profile':
+      if (!record.subject) return null
+      return `Claims ${person(record.subject)}’s name changed${name ? ` to ${name}` : ''}.`
+    case 'agent.name': {
+      const agent = isHarnessId(record.harness) ? `the ${harnessProduct(record.harness)} agent` : 'an agent'
+      const id = typeof record.subject === 'string' && /^actor-[a-f0-9]{64}$/.test(record.subject) ? ` (${record.subject.slice(-6)})` : ''
+      return `Claims ${agent}${id}${machine ? ` on ${machine}` : ''} was renamed${name ? ` to ${name}` : ''}.`
+    }
+    case 'project.genesis':
+    case 'member.add': {
+      const subject = record.subject ? person(record.subject) : name || 'someone'
+      const alias = name && record.subject && name !== subject ? ` under the name “${name}”` : ''
+      const device = machine ? ` using ${machine}` : ''
+      const action = record.kind === 'project.genesis' ? 'started the project' : `joined${role ? ` as ${role}` : ''}`
+      return `Claims ${subject} ${action}${alias}${device}.`
+    }
     case 'member.role': return role ? `Claims ${person(record.subject)} was made ${role}.` : `Claims ${person(record.subject)}’s role changed.`
     case 'member.remove': return `Claims ${person(record.subject)} was removed from the project.`
     case 'machine.add': return `Claims ${machineLabel(attribution, record.subject)} was paired for ${person(record.personId)}${record.agentsOnly === true ? ', for agents only' : ''}.`

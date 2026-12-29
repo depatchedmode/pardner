@@ -209,14 +209,14 @@ for (const engine of [chromium, webkit]) it(`keeps an unverified profile in revi
     const { url: boardUrl } = await alice.call(`/projects/${project.id}/api/automerge/url`)
     const signer = alice.client.registry.machineKey.machineId
     const peer = await signedWrite({ key: bob.client.registry.machineKey, projectId: project.id, nativeUrl, boardUrl,
-      write: doc => { doc.membership.fixture = storageValue({ recordId: 'fixture', kind: 'profile', displayName: 'River', signer }) } })
+      write: doc => { doc.membership.fixture = storageValue({ recordId: 'fixture', kind: 'profile', subject: signer, displayName: 'River', signer }) } })
     try {
       const page = await newPage()
       await alice.open(page)
       await page.getByRole('button', { name: 'Review changes' }).click()
-      const profile = row(page, 'Profile name: River')
+      const profile = row(page, 'Claims Alice’s name changed to River.')
       await profile.waitFor()
-      assert.equal(await profile.locator('.event-line').innerText(), 'Unverified membership record · Profile name: River')
+      assert.equal(await profile.locator('.event-line').innerText(), 'Unverified membership record · Profile name')
       assert.match(await profile.locator('.event-signer').innerText(), /Not signed.*Alice.*Signed by Bob/)
       const filter = page.getByRole('combobox', { name: 'Performed by' })
       const labels = await filter.locator('option').allInnerTexts()
