@@ -789,3 +789,48 @@ for (const outage of ['unavailable', 'different environment', 'lookup failed', '
     assert.equal(t3.sends.length, 2)
   }))
 }
+
+for (const history of ['immediate', 'delayed', 'delayed across restart']) {
+  it(`recovers a lost retry reply for a previously known run (${history})`, () => withControl(async ({ t3, ok, poll, restart, setup, dispatch, execution, server, time }) => {
+    const task = await setup()
+    server().control.wake = () => {}
+    await poll()
+    await dispatch(task, 'original')
+    await poll()
+    const { runId } = await execution('original')
+    const thread = t3.threads.get(THREAD)
+    t3.threads.delete(THREAD)
+    await poll()
+    assert.equal((await execution('original')).state, 'unknown')
+    t3.threads.set(THREAD, thread)
+    t3.finish(runId)
+
+    // The owner sees no request, but T3 still deduplicates the retry against the completed run.
+    const items = thread.items
+    thread.items = []
+    await ok('/pardner/control/executions/resolve', { id: 'original', decision: 'retry', evidence: 'Reviewed missing request' })
+    if (history === 'immediate') thread.items = items
+    t3.loseNextSendReply = true
+    await poll()
+    assert.equal(thread.runs.length, 1)
+    assert.equal(t3.sends.length, 2)
+    if (history !== 'immediate') {
+      assert.equal((await execution('original')).state, 'unknown')
+      if (history === 'delayed across restart') {
+        await restart()
+        await poll()
+      }
+      thread.items = items
+      await poll()
+      assert.equal((await execution('original')).state, 'unknown', 'respect the retry delay')
+      time.offset += 120_000
+      await poll()
+    }
+    const recovered = await execution('original')
+    assert.deepEqual([recovered.runId, recovered.outcome], [runId, 'completed'])
+    await dispatch(task, 'next')
+    await poll()
+    assert.equal((await execution('next')).state, 'running')
+    assert.deepEqual(t3.sends.map(send => send.message), ['original', 'original', 'next'])
+  }))
+}
