@@ -12,7 +12,9 @@ gate.
   machine as a claim without crediting a performer. Matching proposed names
   retain their subjects. Duplicate labels and shared ID endings get distinct
   IDs in the loaded list. Missing and malformed subjects are distinguished
-  from known members (`entry-failures`).
+  from known members. Invalid IDs cannot lengthen other labels. Claims and
+  signer warnings distinguish machines with identical names, and proposed
+  names are compared with directory names (`entry-failures`).
   Chromium and WebKit check the claimed profile and proposed member name. The
   signer line still identifies the board writer (`signed-changes-ui`).
 - **Primitives.** A signature covers `pardner/change/v1`, the project ID's 32

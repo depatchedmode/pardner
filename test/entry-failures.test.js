@@ -228,3 +228,55 @@ test('unverified claims distinguish duplicate people, devices and overlapping ID
     }
   }
 })
+
+test('the warning and claim distinguish identically named machines with the same labels', async () => {
+  const { activityRows, describeRecord, signerLine } = await import('../ui-prototype/src/attribution.js')
+  const machines = { first111111: { name: 'Laptop', personName: 'Alex' }, other222222: { name: 'Laptop', personName: 'Alex' } }
+  const attribution = { machines }
+  const entry = { kind: 'record', flags: { invalidRecord: true },
+    record: { kind: 'machine.remove', subject: 'first111111', signer: 'first111111' },
+    changes: [{ state: 'signed', machineId: 'other222222' }] }
+  const [row] = activityRows({ activity: [entry], attribution })
+  assert.match(describeRecord(row, attribution).detail, /Laptop \(111111\)/)
+  for (const labels of [undefined, row.claimLabels]) {
+    const line = signerLine(attribution, entry, labels)
+    assert.match(line.text, /Not signed.*Laptop \(111111\).*Signed by Alex · Laptop \(222222\)/)
+    assert.equal(line.tone, 'flag')
+  }
+})
+
+test('malformed machine and agent IDs are distinct from missing IDs', async () => {
+  const { describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const detail = record => describeRecord({ entry: { record, flags: { invalidRecord: true } } }, {}).detail
+  for (const kind of ['machine.add', 'machine.remove', 'agent.name', 'member.add', 'project.genesis']) {
+    const field = kind.startsWith('machine.') ? 'subject' : 'machineId'
+    assert.doesNotMatch(detail({ kind }), /invalid/)
+    for (const value of [42, 0, null, '', {}, [], true, false, 'bad-id']) {
+      assert.match(detail({ kind, [field]: value }), /machine with an invalid ID/)
+      assert.match(detail({ kind: 'agent.name', subject: value }), /invalid agent ID/)
+    }
+  }
+})
+
+test('a malformed ID in another row cannot lengthen a displayed ID', async () => {
+  const { activityRows, describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const { generateMachineKey } = await import('../lib/machine-key.js')
+  for (const [kind, id] of [['member.remove', generateMachineKey().machineId], ['agent.name', 'actor-' + 'a'.repeat(64)]]) {
+    const activity = [id, id.slice(1)].map(subject => ({ kind: 'record', flags: { invalidRecord: true }, record: { kind, subject } }))
+    const first = entries => describeRecord(activityRows({ activity: entries, attribution: {} })[0], {}).detail
+    assert.equal(first(activity), first(activity.slice(0, 1)))
+    assert.ok(!first(activity).includes(id))
+  }
+})
+
+test('a proposed name is compared with the directory name before adding identity labels', async () => {
+  const { describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const attribution = { people: { first111111: 'Alex', other222222: 'Alex' } }
+  for (const kind of ['member.add', 'project.genesis']) {
+    const detail = (displayName, subject = 'first111111') =>
+      describeRecord({ entry: { flags: { invalidRecord: true }, record: { kind, displayName, subject } } }, attribution).detail
+    assert.doesNotMatch(detail('Alex'), /under the name/)
+    assert.match(detail('Alex (111111)'), /under the name “Alex \(111111\)”/)
+    assert.match(detail('someone with an invalid person ID', 'bad'), /under the name “someone with an invalid person ID”/)
+  }
+})
