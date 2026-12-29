@@ -335,7 +335,7 @@ function NameLink({ part, session }) {
   const machine = part.subject === 'machine'
   const state = presenceOf(session.index, actor.id)
   return <Tooltip delay={300}>
-    <TooltipTrigger type="button" className="subject current-label" onClick={event => session.onOpenProfile(actor, event.currentTarget)}><bdi>{part.label}</bdi></TooltipTrigger>
+    <TooltipTrigger type="button" className="subject name-link current-label" onClick={event => session.onOpenProfile(actor, event.currentTarget)}><bdi>{part.label}</bdi></TooltipTrigger>
     <TooltipContent className="avatar-preview" container={document.body} side="bottom" sideOffset={6} collisionPadding={12}>
       <strong><bdi>{part.label}</bdi></strong>
       {machine ? part.removed && <div className="muted small">Removed from the project</div>

@@ -23,7 +23,8 @@
   font-size: 87.5%;
   font-family: 'Monaspace Neon', ui-monospace, SFMono-Regular, Menlo, monospace;
   line-height: var(--leading-body);
-  color: #e5e5e5;
+  --text: #e5e5e5;
+  color: var(--text);
   background: #0a0a0a;
   --surface: #141414;
   --radius-control: 6px;
@@ -1032,7 +1033,11 @@ nav label {
   font: inherit;
   text-align: start;
 }
-/* The warning keeps its own color; the underline marks the link. */
+/* People and machines stand out from the muted sentence by brightness; the underline marks the link. */
+.event .name-link {
+  color: var(--text);
+}
+/* The warning keeps its own color. */
 .event-signer .subject {
   color: inherit;
 }
