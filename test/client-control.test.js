@@ -270,3 +270,29 @@ test('a caller timeout does not release Control capacity before the handler fini
   assert.equal(startedEarly, 0)
   assert.equal(result.status, 200)
 })
+
+test('an immediate cancellation waits for its dispatch behind earlier local reads', { timeout: 30000 }, async t => {
+  const t3 = await new FakeT3().start()
+  t.after(() => t3.stop())
+  const threadId = 'thread-backlog'
+  t3.thread(threadId)
+  const { project, call, control, runtime } = await controlClient(t)
+  const fromActorId = project.actorId
+  const { result: { taskId } } = await runtime.request('/automerge/operations', {
+    operationId: randomUUID(), actorId: fromActorId, type: 'task.create', payload: { title: 'Withdraw before submission' }
+  })
+  await call(`${control}/credential`, { origin: t3.origin, pairingCode: t3.issueCode() })
+  await call(`${control}/projects`, { id: 'local', name: 'Local' })
+  await call(`${control}/sessions`, { projectId: 'local', threadId, actorId: 'builder',
+    allowedTaskIds: [taskId], allowedFromActorIds: [fromActorId] })
+
+  const id = 'withdraw'
+  const reads = Array.from({ length: 10 }, () => runtime.request('/pardner/control'))
+  const dispatch = runtime.request('/pardner/control/executions', { id, threadId, taskId, fromActorId, actorId: 'builder', text: 'Do it' })
+  const cancel = runtime.request('/pardner/control/executions/cancel', { id })
+  const [queued, cancelled] = await Promise.all([dispatch, cancel, ...reads])
+  assert.equal(queued.result.state, 'queued')
+  assert.equal(cancelled.result.outcome, 'cancelled')
+  await runtime.request('/pardner/control/poll', {})
+  assert.equal(t3.sends.length, 0)
+})
