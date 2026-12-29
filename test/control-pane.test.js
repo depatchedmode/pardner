@@ -834,3 +834,47 @@ for (const history of ['immediate', 'delayed', 'delayed across restart']) {
     assert.deepEqual(t3.sends.map(send => send.message), ['original', 'original', 'next'])
   }))
 }
+
+for (const mode of ['original credential', 'replacement credential', 'rotation interrupted by restart']) {
+  const rotate = mode !== 'original credential'
+  it(`recovers an older ledger with ${mode}`, () => withControl(async ({ setup, dispatch, server, t3, poll, ok, api, execution, restart }) => {
+    const task = await setup()
+    await dispatch(task, 'old')
+    await poll()
+    const { runId } = await execution('old')
+    server().control.execution.database.exec('ALTER TABLE executions DROP COLUMN target')
+    await restart()
+    await poll()
+    assert.equal((await execution('old')).state, 'running')
+    if (mode === 'rotation interrupted by restart') {
+      // Simulate a stop after the replacement credential was saved but before the ledger was updated.
+      server().control.execution.reviewUnverifiableRuns = () => {}
+    }
+    if (rotate) await ok('/pardner/control/credential', { origin: t3.origin, pairingCode: t3.issueCode() })
+    if (mode === 'rotation interrupted by restart') await restart()
+    t3.finish(runId)
+    await dispatch(task, 'next')
+    await poll()
+    if (rotate) {
+      const old = await execution('old')
+      assert.equal(old.state, 'unknown')
+      assert.equal(old.runId, runId)
+      assert.match(old.reason, /original T3 environment/)
+      assert.equal((await execution('next')).state, 'queued')
+      const resolve = '/pardner/control/executions/resolve'
+      assert.equal((await api(resolve, { id: 'old', decision: 'retry', evidence: 'Changed credential' })).code, 'CREDENTIAL_CHANGED')
+      assert.notEqual((await api(resolve, { id: 'old', decision: 'abandon', evidence: '' })).httpStatus, 200)
+      await restart()
+      await poll()
+      assert.equal((await execution('old')).state, 'unknown')
+      const evidence = 'Checked the original T3 run and confirmed it finished'
+      await ok(resolve, { id: 'old', decision: 'abandon', evidence })
+      await poll()
+      assert.equal((await execution('old')).evidence, evidence)
+    }
+    assert.equal((await execution('old')).outcome, rotate ? 'abandoned' : 'completed')
+    assert.equal((await execution('next')).state, 'running')
+    assert.equal(t3.sends.length, 2)
+    assert.equal(t3.interrupts.length, 0)
+  }))
+}

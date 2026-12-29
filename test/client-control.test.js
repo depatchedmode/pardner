@@ -361,3 +361,40 @@ test('a waiting cancellation keeps the background poller from sending queued wor
   assert.equal(cancelled.value.result.outcome, 'cancelled')
   assert.equal(t3.sends.length, 0)
 })
+
+for (const saturated of [false, true]) {
+  test(`Cloud dispatch respects earlier revocation with ${saturated ? 'eight occupied slots' : 'free slots'}`, { timeout: 30000 }, async t => {
+    const cloud = { transportModule: new URL('../support/fake-cursor-cloud.js', import.meta.url).href, dispatchEnabled: true }
+    const { runtime, project } = await controlClient(t, { control: { pollMs: 50, cloud } })
+    const request = (path, body) => runtime.request(`/pardner/control/${path}`, body)
+    const fromActorId = project.actorId
+    const create = async title => (await runtime.request('/automerge/operations', {
+      operationId: randomUUID(), actorId: fromActorId, type: 'task.create', payload: { title }
+    })).result.taskId
+    const taskId = await create('Revoke this task')
+    const allowed = await create('Keep this task')
+    await request('projects', { id: 'local', name: 'Local' })
+    const route = { contextId: 'context', actorId: 'builder', allowedFromActorIds: [fromActorId] }
+    await request('cloud/contexts', { ...route, allowedTaskIds: [taskId], projectId: 'local',
+      repository: 'https://example.com/test', startingRef: 'main' })
+    const t3 = await new FakeT3().start()
+    t.after(() => t3.stop())
+    t3.hold()
+    const count = saturated ? 8 : 0
+    const pairings = Promise.allSettled(Array.from({ length: count }, () => request('credential', { origin: t3.origin, pairingCode: 'invalid' })))
+    await eventually(() => t3.held.length === count)
+    const revoke = request('cloud/contexts/authorize', { ...route, allowedTaskIds: [allowed] })
+    const dispatch = request('cloud/executions', { contextId: route.contextId, executionId: 'revoked',
+      actorId: route.actorId, fromActorId, taskId, text: 'Should never run' })
+    const results = Promise.allSettled([revoke, dispatch])
+    if (saturated) await delay(250)
+    const before = await runtime.request('/pardner/control')
+    t3.answer()
+    await pairings
+    const [revoked, rejected] = await results
+    assert.deepEqual(revoked.value.result.allowedTaskIds, [allowed])
+    assert.deepEqual(before.cloud.executions, [])
+    assert.equal(rejected.reason?.code, 'ROUTE_REJECTED')
+    assert.deepEqual((await runtime.request('/pardner/control')).cloud.executions, [])
+  })
+}
