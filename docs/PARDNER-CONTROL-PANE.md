@@ -189,14 +189,6 @@ qualified, so plan to pair again before expiry. T3 deduplicates `clientRequestId
 per credential, so after pairing again, work that may already be in T3 cannot be
 retried. Reconcile it, or abandon it with evidence.
 
-**A different T3 server.** Each run belongs to the T3 server that started it. If that
-server's address or environment ID no longer matches, or its environment descriptor cannot
-be read, Pardner marks the run `unverified` and stops updating it, since another server can
-use the same thread and run IDs. Pair with the original server at the same address to follow
-it again. If that server is gone, check what you can and abandon the run with evidence, which
-frees the thread for the next follow-up. Pardner reads the environment again first and refuses
-if the original server answers. Abandoning does not stop the run on its own server.
-
 **Stop.** Stopping the client does not wait for a T3 that hangs. A call still open after
 one second is ended and answered `T3_UNKNOWN`. A submission ended this way is a lost
 reply, which the next start looks for in T3 until T3 shows it, and never sends again.

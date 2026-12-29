@@ -1000,8 +1000,6 @@ it('never redirects a pending cancellation to a replacement pairing', () => fixt
   await assert.rejects(cancelling, { code: 'CREDENTIAL_CHANGED' })
   assert.equal(removals, 0)
   assert.equal(execution.row('first').state, 'cancel_requested')
-  await assert.rejects(execution.cancel('first'), { code: 'CREDENTIAL_CHANGED' })
-  assert.equal(replacement.interrupted, undefined)
 }))
 
 it('keeps an inconclusive queue cancellation pending across restart', () => fixture(async ({ t3, open }) => {

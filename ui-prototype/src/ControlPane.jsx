@@ -64,10 +64,6 @@ function ExecutionCard({ execution, state, actors, actor, act, busy }) {
       {actorName(actors, execution.intent.fromActorId)} → {actorName(actors, execution.intent.actorId)} · run {execution.runId ?? 'not established'}
       {execution.runId && execution.state !== 'terminal' && <>{' · '}<Freshness now={state.now} observedAt={execution.observedAt} stale={execution.stale} unreachable={state.unreachable} /></>}
     </p>
-    {execution.unverified && <p className="notice" role="status">
-      Pardner can’t confirm that the connected T3 is the one running this. Pair with the original T3 again to keep following it,
-      or check the run there and abandon it. Abandoning does not stop the run.
-    </p>}
     {execution.reason && !execution.approval && <p className="notice">{execution.reason}</p>}
     {execution.approval && <p className="notice" role="status">
       T3 is waiting for a decision on this run. {execution.approval.decideAt
@@ -89,10 +85,10 @@ function ExecutionCard({ execution, state, actors, actor, act, busy }) {
       </ActionButton>}
       {execution.state === 'unknown' && <ActionButton disabled={busy} onClick={() => act('/pardner/control/executions/reconcile', { id: execution.id })}>Look for this request in T3</ActionButton>}
     </div>
-    {(execution.state === 'unknown' || execution.unverified) && <ActionForm onSubmit={event => act('/pardner/control/executions/resolve', { id: execution.id, decision: event.nativeEvent.submitter.value, evidence })}>
+    {execution.state === 'unknown' && <ActionForm onSubmit={event => act('/pardner/control/executions/resolve', { id: execution.id, decision: event.nativeEvent.submitter.value, evidence })}>
       <label>Reconciliation evidence<textarea required value={evidence} onChange={event => setEvidence(event.target.value)} /></label>
-      {execution.state === 'unknown' && <button disabled={busy} value="retry">Retry with the same request</button>}
-      <button disabled={busy} value="abandon">{execution.unverified ? 'Abandon this run' : 'Abandon this outcome'}</button>
+      <button disabled={busy} value="retry">Retry with the same request</button>
+      <button disabled={busy} value="abandon">Abandon this outcome</button>
     </ActionForm>}
     {reviewable && <ActionForm onSubmit={async event => {
       await act('/pardner/control/executions/verdicts', { id: execution.id, kind: verdictKind, verdict: event.nativeEvent.submitter.value, actorId: actor, evidence })

@@ -40,8 +40,6 @@ submission must show no verdict or artifact form.
 The same suite submits rejected and unreachable T3 pairing requests, an invalid
 repository, and a thread mapping below the initial viewport. It checks inline
 errors across successful background reads, dismissal and corrected submissions.
-It also pairs with another T3 while a run is active. The card must say that the run cannot
-be confirmed and offer **Abandon this run** with evidence, and no retry.
 
 `node --test test/issue-links.test.js test/pardner-cli-issues.test.js` covers issue
 links through the API, two merged replicas and the CLI.
