@@ -11,8 +11,14 @@ import AutomergeSyncServer from '../automerge-sync-server.js'
 import { ACTORS } from '../support/workspace-test.js'
 import { FakeCursorCloud } from '../support/fake-cursor-cloud.js'
 import { FakeT3 } from '../support/fake-t3-server.js'
+import { T3Rejected, T3Unknown } from '../lib/t3-mcp-client.js'
 
 const THREAD = 'thread-pardner'
+
+/** Waits for a step in T3, and fails instead of waiting forever when it never comes. */
+async function until(ready, step) {
+  for (const deadline = performance.now() + 10_000; !ready(); await delay(5)) assert.ok(performance.now() < deadline, `Timed out waiting for ${step}`)
+}
 
 /**
  * A real service and control ledger driving the real MCP client over HTTP against
@@ -409,7 +415,7 @@ it('keeps the pairing asked for last when an earlier one is answered after it', 
   try {
     slow.hold()
     const earlier = api('/pardner/control/credential', { origin: slow.origin, pairingCode: slow.issueCode() })
-    while (!slow.held.length) await delay(5)
+    await until(() => slow.held.length, 'the earlier pairing to reach T3')
     assert.equal((await api('/pardner/control/credential', { origin: t3.origin, pairingCode: t3.issueCode() })).httpStatus, 200)
     slow.answer()
     const refused = await earlier
@@ -420,12 +426,61 @@ it('keeps the pairing asked for last when an earlier one is answered after it', 
   } finally { await slow.stop() }
 }))
 
+it('never repeats an answered cancellation on another T3 server paired meanwhile', () => withControl(async ({ t3, poll, setup, dispatch, execution, server, time }) => {
+  const taskId = await setup()
+  const other = await new FakeT3().start()
+  try {
+    other.thread(THREAD)
+    const unrelated = other.foreignRun(THREAD)
+    await poll()
+    await dispatch(taskId, 'run')
+    await poll()
+    const { control } = server(), original = control.execution.transport
+    // The owner's cancel loses its reply, so a later poll repeats it.
+    original.interrupt = async () => { throw new T3Unknown('Lost reply') }
+    await assert.rejects(control.cancel('run'), T3Unknown)
+    assert.equal((await execution('run')).state, 'cancel_requested')
+    const late = Promise.withResolvers()
+    let repeated = false
+    original.interrupt = () => { repeated = true; return late.promise }
+    time.offset = 60_000
+    const pass = control.poll()
+    await until(() => repeated, 'the cancellation to be repeated')
+    await control.pair({ origin: other.origin, pairingCode: other.issueCode() })
+    late.reject(new T3Rejected('auth_invalid', 'Revoked'))
+    await pass
+    await poll()
+    assert.deepEqual([unrelated.status, other.interrupts], ['running', []])
+    assert.equal((await execution('run')).state, 'running')
+  } finally { await other.stop() }
+}))
+
+it('finds how a cancelled run ended after pairing again with the same T3', () => withControl(async ({ t3, poll, setup, dispatch, execution, server }) => {
+  const taskId = await setup()
+  await poll()
+  await dispatch(taskId, 'run')
+  await poll()
+  const { control } = server(), original = control.execution.transport
+  const read = original.read.bind(original), late = Promise.withResolvers()
+  let reading = false
+  original.read = async threadId => { reading = true; await late.promise; return read(threadId) }
+  const cancelled = assert.rejects(control.cancel('run'), { code: 'CREDENTIAL_CHANGED' })
+  await until(() => reading && t3.interrupts.length, 'the read that follows the interrupt')
+  await control.pair({ origin: t3.origin, pairingCode: t3.issueCode() })
+  late.resolve()
+  await cancelled
+  await poll()
+  const ended = await execution('run')
+  assert.deepEqual([ended.state, ended.outcome], ['terminal', 'interrupted'])
+  assert.equal(t3.interrupts.length, 1)
+}))
+
 it('keeps mapping, cancelling and reconciling exact when two of each wait for T3 at once', t => withControl(async ({ t3, api, ok, poll, setup, dispatch, execution, server }) => {
   /** Sends every request while T3 is silent, then lets T3 answer them all. */
   const together = async (...requests) => {
     t3.hold()
     const answers = requests.map(([path, body]) => api(`/pardner/control${path}`, body))
-    while (t3.held.length < requests.length) await delay(5)
+    await until(() => t3.held.length === requests.length, 'every request to reach T3')
     t3.answer()
     return Promise.all(answers)
   }
@@ -468,11 +523,11 @@ it('keeps mapping, cancelling and reconciling exact when two of each wait for T3
 
 it('stops without waiting for a T3 that hangs, and recovers the submission it cut off', () => withControl(async ({ t3, api, poll, restart, setup, dispatch, execution, server }) => {
   const taskId = await setup()
-  await dispatch(taskId, 'cut')
-  // T3 accepts the submission and never says so.
+  // T3 accepts the submission and never says so. Dispatch wakes the poller, which can submit at once.
   t3.holdNextSendReply = true
+  await dispatch(taskId, 'cut')
   const pass = api('/pardner/control/poll', {})
-  while (!t3.held.length) await delay(5)
+  await until(() => t3.held.length, 'the submission to reach T3')
   const began = performance.now()
   const stopped = server().stop()
   server().control.end()
@@ -518,7 +573,7 @@ it('submits nothing once a stop has begun, so the work is still queued for the n
   const taskId = await setup()
   await poll()
   t3.hold()
-  const next = async () => { while (!t3.held.length) await delay(5); return t3.held.shift() }
+  const next = async () => { await until(() => t3.held.length, 'the next read to reach T3'); return t3.held.shift() }
   await dispatch(taskId, 'late')
   // The pass reads T3's version and the thread, and then reads the thread once more before it submits.
   for (let read = 0; read < 2; read++) (await next())()
@@ -527,6 +582,7 @@ it('submits nothing once a stop has begun, so the work is still queued for the n
   server().control.end()
   answer()
   await stopped
+  assert.equal(t3.sends.length, 0, 'nothing was submitted before the restart')
   t3.answer()
   await restart()
   await poll()
@@ -539,7 +595,7 @@ it('ends a pairing its caller gave up on when the service closes, and never save
   const ends = pairing => assert.rejects(Promise.race([pairing, delay(5000, null, { ref: false }).then(() => { throw new Error('still waiting') })]), { name: 'T3Unknown' })
   t3.hold()
   const waiting = ends(control.pair({ origin: t3.origin, pairingCode: t3.issueCode() }))
-  while (!t3.held.length) await delay(5)
+  await until(() => t3.held.length, 'the pairing to reach T3')
   let approve
   control.pairClient = () => new Promise(resolve => { approve = () => resolve({ token: 'late', expiresIn: 60 }) })
   const approvedLate = ends(control.pair({ origin: t3.origin, pairingCode: 'x' }))

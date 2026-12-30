@@ -983,24 +983,42 @@ it('classifies T3 replies without guessing about ambiguous outcomes', async () =
   assert.ok(lostCalls < 6, 'a server that keeps answering 404 is reopened only once')
 })
 
-it('never redirects a pending cancellation to a replacement pairing', () => fixture(async ({ t3, open }) => {
-  t3.credentialId = 'original'
-  const execution = open()
-  execution.enqueue(intent('first'))
-  await execution.pump(threadId)
-  const interrupt = Promise.withResolvers()
-  t3.interrupt = () => interrupt.promise
-  const cancelling = execution.cancel('first')
-  const replacement = new ScriptedT3()
-  replacement.credentialId = 'replacement'
-  let removals = 0
-  replacement.cancelQueued = async () => { removals++ }
-  execution.transport = replacement
-  interrupt.reject(new T3Rejected('thread_not_interruptible', 'Queued'))
-  await assert.rejects(cancelling, { code: 'CREDENTIAL_CHANGED' })
-  assert.equal(removals, 0)
-  assert.equal(execution.row('first').state, 'cancel_requested')
-}))
+const queued = () => { throw new T3Rejected('thread_not_interruptible', 'Queued') }
+const revoked = () => { throw new T3Rejected('auth_invalid', 'Revoked') }
+const accepted = () => ({})
+for (const [name, during, replies, state] of [
+  ['refuses the interrupt', 'interrupt', { interrupt: revoked }, 'running'],
+  ['is too busy to interrupt', 'interrupt', { interrupt: () => { throw new T3Busy(503) } }, 'running'],
+  ['says the run is still queued', 'interrupt', { interrupt: queued }, 'running'],
+  ['refuses to remove the queued run', 'cancelQueued', { interrupt: queued, cancelQueued: revoked }, 'running'],
+  ['loses the reply to removing the queued run', 'cancelQueued', { interrupt: queued, cancelQueued: () => { throw new T3Unknown('Lost reply') } }, 'running'],
+  ['refused before the read that follows', 'read', { interrupt: revoked }, 'running'],
+  ['accepts the interrupt', 'interrupt', { interrupt: accepted }, 'unknown'],
+  ['removes the queued run', 'cancelQueued', { interrupt: queued, cancelQueued: accepted }, 'unknown'],
+  ['accepted before the read that follows', 'read', { interrupt: accepted }, 'unknown'],
+  ['accepted before a read that fails', 'read', { interrupt: accepted, read: () => { throw new T3Unknown('Lost reply') } }, 'unknown'],
+]) {
+  it(`never redirects a pending cancellation to a replacement pairing when the original T3 ${name}`, () => fixture(async ({ t3, open }) => {
+    const execution = open()
+    execution.enqueue(intent('first'))
+    await execution.pump(threadId)
+    const replacement = new ScriptedT3()
+    // The same thread and run number there can be unrelated work.
+    const unrelated = replacement.start()
+    const read = t3.read.bind(t3)
+    for (const [method, reply] of Object.entries({ read, ...replies })) {
+      t3[method] = async (...input) => {
+        if (method === during) execution.transport = replacement
+        return reply(...input)
+      }
+    }
+    await assert.rejects(execution.cancel('first'), { code: 'CREDENTIAL_CHANGED' })
+    // Only a run left in `cancel_requested` has its interrupt repeated.
+    assert.equal(execution.row('first').state, state)
+    assert.equal(unrelated.status, 'running')
+    assert.equal(replacement.interrupted, undefined)
+  }))
+}
 
 it('keeps an inconclusive queue cancellation pending across restart', () => fixture(async ({ t3, open }) => {
   const execution = open()
