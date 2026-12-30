@@ -23,9 +23,9 @@ and MCP client over HTTP against `support/fake-t3-server.js`, polling manually
 through `POST /pardner/control/poll`. It restarts the same data directory and
 patches the ledger to simulate crashes. Expected: zero T3 sends for wrong or
 revoked routes, one send per intent across lost replies and restarts, exact-run
-interrupts without `stop`, no repeat on a newly paired T3 of a cancellation that has
-settled or that the earlier T3 answered before the next poll, and unchanged
-identity, output and verdicts after restart.
+interrupts without `stop`, no repeat on a newly paired T3 of a settled cancellation,
+a run's end and output kept from the T3 that ran it when another is paired meanwhile,
+and unchanged identity, output and verdicts after restart.
 
 `node --test test/client-control.test.js` runs the same routes through a client. With
 `t3.hold()` T3 takes requests and answers none until `t3.answer()`: saves and reads

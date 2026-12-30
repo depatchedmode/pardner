@@ -489,29 +489,86 @@ for (const removed of [true, false]) {
   }))
 }
 
-it('finds how a cancelled run ended after pairing again with the same T3', () => withControl(async ({ t3, poll, setup, dispatch, execution, server }) => {
-  const taskId = await setup()
-  await poll()
-  await dispatch(taskId, 'run')
-  await poll()
-  const { control } = server(), original = control.execution.transport
-  const read = original.read.bind(original), late = Promise.withResolvers()
-  let reading = false
-  original.read = async threadId => { reading = true; await late.promise; return read(threadId) }
-  // Looking the run up by its message finds nothing, so only the outstanding read can tell.
-  const tool = t3.tool.bind(t3)
-  t3.tool = (client, name, input) => ({ ...tool(client, name, input), ...(input.view === 'messages' ? { items: [] } : {}) })
-  const cancelled = assert.rejects(control.cancel('run'), { code: 'CREDENTIAL_CHANGED' })
-  try {
-    await until(() => reading && t3.interrupts.length, 'the read that follows the interrupt')
-    await control.pair({ origin: t3.origin, pairingCode: t3.issueCode() })
-  } finally { late.resolve() }
-  await cancelled
-  await poll()
-  const ended = await execution('run')
-  assert.deepEqual([ended.state, ended.outcome], ['terminal', 'interrupted'])
-  assert.equal(t3.interrupts.length, 1)
-}))
+for (const phase of ['interrupt', 'read of a run still active', 'read of a run that ended']) {
+  it(`finds how a cancelled run ended after pairing again with the same T3 during the ${phase}`, () => withControl(async ({ t3, poll, setup, dispatch, execution, server, time }) => {
+    const taskId = await setup()
+    await poll()
+    await dispatch(taskId, 'run')
+    await poll()
+    const { control } = server(), original = control.execution.transport, late = Promise.withResolvers()
+    const { runId } = await execution('run')
+    // Looking the run up by its message finds nothing, as when T3 is slow to show it.
+    const tool = t3.tool.bind(t3)
+    t3.tool = (client, name, input) => ({ ...tool(client, name, input), ...(input.view === 'messages' ? { items: [] } : {}) })
+    t3.slowInterrupt = phase === 'read of a run still active'
+    const method = phase === 'interrupt' ? 'interrupt' : 'read', ask = original[method].bind(original)
+    let answered = false
+    original[method] = async (...input) => {
+      const reply = await ask(...input)
+      answered = true
+      await late.promise
+      return reply
+    }
+    const cancelled = control.cancel('run')
+    try {
+      await until(() => answered, `the ${phase}`)
+      await control.pair({ origin: t3.origin, pairingCode: t3.issueCode() })
+    } finally { late.resolve() }
+    await cancelled
+    if (t3.slowInterrupt) t3.finish(runId, 'interrupted')
+    time.offset = 60_000
+    await poll()
+    await poll()
+    const ended = await execution('run')
+    assert.deepEqual([ended.state, ended.outcome], ['terminal', 'interrupted'])
+  }))
+}
+
+for (const method of ['read', 'output']) {
+  it(`keeps the ${method === 'read' ? 'end' : 'output'} of a run that its T3 reports while another T3 is paired`, () => withControl(async ({ t3, api, poll, setup, dispatch, execution, server }) => {
+    const taskId = await setup()
+    const other = await new FakeT3().start(), late = Promise.withResolvers()
+    try {
+      await poll()
+      await dispatch(taskId, 'run')
+      await poll()
+      const { control } = server(), original = control.execution.transport, { runId } = await execution('run')
+      other.thread(THREAD)
+      const unrelated = other.foreignRun(THREAD)
+      assert.equal(runId, unrelated.runId, 'both servers name their run the same')
+      other.say(runId, 'Unrelated')
+      t3.say(runId, 'Original')
+      t3.finish(runId)
+      if (method === 'output') {
+        await poll()
+        assert.equal((await execution('run')).output.settled, false, 'output is read once more after the run ends')
+      }
+      const ask = original[method].bind(original)
+      let answered = false
+      original[method] = async (...input) => {
+        const reply = await ask(...input)
+        answered = true
+        await late.promise
+        return reply
+      }
+      const pass = control.poll()
+      await until(() => answered, `the ${method}`)
+      await control.pair({ origin: other.origin, pairingCode: other.issueCode() })
+      late.resolve()
+      await pass
+      await poll()
+      await poll()
+      const ended = await execution('run')
+      assert.deepEqual([ended.state, ended.outcome], ['terminal', 'completed'])
+      if (method === 'output') assert.deepEqual([ended.output.text, ended.output.settled], ['Original', true])
+      assert.equal((await api('/pardner/control/executions/cancel', { id: 'run' })).code, 'INVALID_EXECUTION_STATE')
+      assert.deepEqual([unrelated.status, other.interrupts], ['running', []])
+    } finally {
+      late.resolve()
+      await other.stop()
+    }
+  }))
+}
 
 it('keeps mapping, cancelling and reconciling exact when two of each wait for T3 at once', t => withControl(async ({ t3, api, ok, poll, setup, dispatch, execution, server }) => {
   /** Sends every request while T3 is silent, then lets T3 answer them all. */

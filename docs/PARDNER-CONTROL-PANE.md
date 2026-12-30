@@ -189,10 +189,13 @@ qualified, so plan to pair again before expiry. T3 deduplicates `clientRequestId
 per credential, so after pairing again, work that may already be in T3 cannot be
 retried. Reconcile it, or abandon it with evidence.
 
-**Stop.** Stopping the client does not wait for a T3 that hangs. A call still open after
-one second is ended and answered `T3_UNKNOWN`. A submission ended this way is a lost
-reply, which the next start looks for in T3 until T3 shows it, and never sends again.
-Work that was not submitted yet stays queued.
+**Stop.** Stopping the client does not wait for a T3 that hangs. Exchanges with T3 still
+open after one second are ended. A request that cannot be decided without one is
+answered `T3_UNKNOWN`; the others return what is already saved. A submission ended this
+way is a lost reply, which the next start looks for in T3 until T3 shows it, and never
+sends again. A cancellation not yet seen to end the run is requested again for that run.
+If T3 had not confirmed removing a queued run, the run returns to its prior state and
+the next read shows what became of it. Work that was not submitted yet stays queued.
 
 **Restart.** Restarting the service reconstructs projects, routes, the credential,
 intent, queue, run identity, holds, reviews, output and verdicts from disk. The first
