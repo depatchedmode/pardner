@@ -21,6 +21,10 @@ gate.
   a name only the record proposes is italic and highlighted, is announced as
   proposed and opens nothing (Chromium and WebKit). The
   signer line still identifies the board writer (`signed-changes-ui`).
+- **Names as links.** In Activity, people, agents and machines in an entry's
+  sentence and detail link to a profile, by keyboard as well, with a hover card
+  that tells people from agents. Linked names are as they are now. An
+  ordinary signer line and task history stay plain text (`event-copy`, `entry-failures`, `signed-changes-ui` in Chromium and WebKit).
 - **Primitives.** A signature covers `pardner/change/v1`, the project ID's 32
   bytes and the raw change hash, verifies only under its key, project and change,
   and is deterministic. A machine actor is the machine ID's 16-byte digest and 8

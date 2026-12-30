@@ -221,9 +221,11 @@ an event naming an Actor its machine is not certified for, is its own entry,
 flagged. An entry a later change altered or replaced stays shown as its own change
 wrote it. Until every change has been derived, for a while after a new replica first
 syncs, Activity says how many changes it is still reading. Inside an entry, Actor
-names and task, goal and vein titles are as they are now, marked with a dotted
-underline; times, words, values and IDs are as signed. A membership record's signer
-line is the record's own signature.
+names and task, goal and vein titles are as they are now, shown as links or
+marked with a dotted underline; times, words, values and IDs are as signed. In
+Activity, the people, agents and machines in an entry's sentence link to a profile
+(a machine to its owner's); in task history they are plain text. A membership
+record's signer line is the record's own signature.
 
 **What has no signer line.** The board, a task's fields, a comment's current text
 and the alternatives of a conflicted field or comment are the board as it is now.
