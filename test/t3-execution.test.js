@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createServer } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
 import { T3Execution } from '../lib/t3-execution.js'
-import { T3Busy, T3McpClient, T3Rejected, T3Unknown } from '../lib/t3-mcp-client.js'
+import { T3Busy, T3McpClient, T3Rejected, T3Unknown, pairT3Client } from '../lib/t3-mcp-client.js'
 
 const threadId = 'thread-one'
 const route = { actorId: 'builder', threadId, allowedTaskIds: ['task'], allowedFromActorIds: ['alice'] }
@@ -890,6 +892,69 @@ it('sends the arguments the contract depends on', async () => {
   assert.ok(!client.credentialId.includes('secret'))
 })
 
+it('opens one session for calls made side by side, and one more after T3 forgets it', async () => {
+  let opened = 0, live = null
+  const client = new T3McpClient({ origin: 'http://127.0.0.1:1', token: 't', fetch: async (_url, init) => {
+    const { method, params } = JSON.parse(init.body), session = init.headers['mcp-session-id'] ?? null
+    if (method === 'initialize') {
+      assert.equal(session, null, 'a session is opened without naming an old one')
+      live = `session-${++opened}`
+      return new Response('{"result":{}}', { headers: { 'mcp-session-id': live } })
+    }
+    // Later calls answer later, so one finds its session forgotten after another has opened the next.
+    if (method === 'tools/call') await new Promise(resolve => setTimeout(resolve, params.arguments.threadId.length * 10))
+    return session === live ? new Response(JSON.stringify({ result: { structuredContent: { ok: true } } })) : new Response('', { status: 404 })
+  } })
+  const calls = () => Promise.all(['a', 'bb', 'cccc'].map(threadId => client.interrupt(threadId, 'run', 'c')))
+  assert.deepEqual(await calls(), [{ ok: true }, { ok: true }, { ok: true }])
+  assert.equal(opened, 1)
+  live = 'restarted'
+  assert.deepEqual(await calls(), [{ ok: true }, { ok: true }, { ok: true }])
+  assert.equal(opened, 2)
+})
+
+it('recovers from an opening that failed half way before T3 forgot its session', async () => {
+  let opened = 0, live = null, starting = true
+  const client = new T3McpClient({ origin: 'http://127.0.0.1:1', token: 't', fetch: async (_url, init) => {
+    const { method } = JSON.parse(init.body), session = init.headers['mcp-session-id'] ?? null
+    if (session && session !== live) return new Response('', { status: 404 })
+    if (method === 'initialize') {
+      live = `session-${++opened}`
+      return new Response('{"result":{}}', { headers: { 'mcp-session-id': live } })
+    }
+    if (method === 'notifications/initialized' && starting) return new Response('', { status: 503 })
+    return new Response(JSON.stringify({ result: { structuredContent: { ok: true } } }))
+  } })
+  await assert.rejects(client.interrupt('t', 'run', 'c'), T3Busy)
+  starting = false
+  live = 'restarted'
+  assert.deepEqual(await client.interrupt('t', 'run', 'c'), { ok: true })
+  assert.equal(opened, 2)
+})
+
+it('gives up on a T3 that never answers, and at once when its owner stops', async () => {
+  const silent = createServer(request => request.resume())
+  await new Promise(resolve => silent.listen(0, '127.0.0.1', resolve))
+  const origin = `http://127.0.0.1:${silent.address().port}`
+  try {
+    const client = options => new T3McpClient({ origin, token: 't', ...options })
+    /** An unbounded call would wait for minutes; five seconds is long enough to tell. */
+    const givesUp = call => assert.rejects(Promise.race([call, delay(5000, null, { ref: false }).then(() => { throw new Error('still waiting') })]), T3Unknown)
+    await givesUp(pairT3Client({ origin, pairingCode: 'x', timeoutMs: 50 }))
+    await givesUp(client({ timeoutMs: 50 }).read('t'))
+    await givesUp(client({ timeoutMs: 50 }).environment())
+    const owner = new AbortController(), { signal } = owner
+    const waiting = [pairT3Client({ origin, pairingCode: 'x', signal }), client({ signal }).read('t'), client({ signal }).environment()]
+    const ended = Promise.all(waiting.map(givesUp))
+    owner.abort()
+    await ended
+    await givesUp(client({ signal }).environment())
+  } finally {
+    silent.closeAllConnections()
+    await new Promise(resolve => silent.close(resolve))
+  }
+})
+
 it('classifies T3 replies without guessing about ambiguous outcomes', async () => {
   const reply = (status, body) => async () => new Response(body, { status, headers: { 'content-type': 'application/json' } })
   const failing = code => reply(200, JSON.stringify({ result: { isError: true, content: [{ text: JSON.stringify({ code, message: code }) }] } }))
@@ -917,3 +982,208 @@ it('classifies T3 replies without guessing about ambiguous outcomes', async () =
   await assert.rejects(lost.tool('t', {}), T3Unknown)
   assert.ok(lostCalls < 6, 'a server that keeps answering 404 is reopened only once')
 })
+
+const queued = () => { throw new T3Rejected('thread_not_interruptible', 'Queued') }
+const revoked = () => { throw new T3Rejected('auth_invalid', 'Revoked') }
+const lost = () => { throw new T3Unknown('Lost reply') }
+const ends = status => t3 => t3.finish(1, status)
+for (const [name, during, replies, state, outcome = null] of [
+  ['refuses the interrupt', 'interrupt', { interrupt: revoked }, 'running'],
+  ['is too busy to interrupt', 'interrupt', { interrupt: () => { throw new T3Busy(503) } }, 'running'],
+  ['refused before the read that follows', 'read', { interrupt: revoked }, 'running'],
+  ['says the run is still queued', 'interrupt', { interrupt: queued, cancelQueued: ends('cancelled') }, 'terminal', 'cancelled'],
+  ['refuses to remove the queued run', 'cancelQueued', { interrupt: queued, cancelQueued: revoked }, 'running'],
+  ['removes the queued run', 'cancelQueued', { interrupt: queued, cancelQueued: ends('cancelled') }, 'terminal', 'cancelled'],
+  ['loses the reply to a removal that worked', 'cancelQueued', { interrupt: queued, cancelQueued: t3 => { t3.finish(1, 'cancelled'); lost() } }, 'terminal', 'cancelled'],
+  ['loses the reply to a removal that failed', 'cancelQueued', { interrupt: queued, cancelQueued: lost }, 'running'],
+  ['lost the reply to a removal before the read that follows', 'read', { interrupt: queued, cancelQueued: t3 => { t3.finish(1, 'cancelled'); lost() } }, 'terminal', 'cancelled'],
+  ['ends the run', 'interrupt', { interrupt: ends('interrupted') }, 'terminal', 'interrupted'],
+  ['ended the run before the read that follows', 'read', { interrupt: ends('interrupted') }, 'terminal', 'interrupted'],
+  ['accepts the interrupt but has not ended the run', 'read', { interrupt: () => ({}) }, 'cancel_requested'],
+]) {
+  it(`settles a cancellation with the T3 it was sent to when another is paired as that T3 ${name}`, () => fixture(async ({ t3, open }) => {
+    const execution = open()
+    execution.enqueue(intent('first'))
+    await execution.pump(threadId)
+    const replacement = new ScriptedT3()
+    // The same thread and run number there can be unrelated work.
+    replacement.start()
+    for (const method of ['interrupt', 'cancelQueued', 'read']) replacement[method] = async () => assert.fail(`asked the replacement to ${method}`)
+    const read = t3.read.bind(t3)
+    for (const [method, reply] of Object.entries({ read, ...replies })) {
+      t3[method] = async () => {
+        if (method === during) execution.transport = replacement
+        return reply(t3)
+      }
+    }
+    const row = await execution.cancel('first')
+    assert.equal(execution.transport, replacement)
+    assert.deepEqual([row.state, row.outcome], [state, outcome])
+  }))
+}
+
+it('holds queued work after an unconfirmed queue removal, which can be repeated after a restart', () => fixture(async ({ t3, open }) => {
+  const execution = open()
+  execution.enqueue(intent('first'))
+  await execution.pump(threadId)
+  const read = t3.read
+  t3.interrupt = async () => { throw new T3Rejected('thread_not_interruptible', 'Queued') }
+  t3.cancelQueued = t3.read = async () => { throw new T3Unknown('shutdown') }
+  const unconfirmed = await execution.cancel('first')
+  assert.deepEqual([unconfirmed.state, unconfirmed.reason], ['running', 'T3 did not confirm cancellation: shutdown'])
+  execution.close()
+  const reopened = open()
+  assert.equal(reopened.row('first').state, 'running')
+  assert.match(reopened.holds(threadId).join(), /Cancellation of/)
+  t3.read = read
+  t3.cancelQueued = async () => t3.finish(1, 'cancelled')
+  assert.equal((await reopened.cancel('first')).outcome, 'cancelled')
+}))
+
+it('ignores a missing thread reported by a read started before acceptance', () => fixture(async ({ t3, open }) => {
+  const execution = open()
+  execution.enqueue(intent('first'))
+  const late = Promise.withResolvers()
+  let earlier
+  t3.onSend = () => {
+    t3.read = () => late.promise
+    earlier = execution.release(threadId, 'Review')
+  }
+  await execution.pump(threadId)
+  late.reject(new T3Rejected('thread_not_found', 'Gone'))
+  await assert.rejects(earlier, { code: 'thread_not_found' })
+  assert.equal(execution.row('first').state, 'running')
+  await assert.rejects(execution.observe(threadId), { code: 'thread_not_found' })
+  assert.equal(execution.row('first').state, 'unknown')
+}))
+
+it('does not requeue a cancelled retry when an older lookup returns empty', () => fixture(async ({ t3, open }) => {
+  const execution = open()
+  execution.enqueue(intent('first'))
+  const send = t3.send
+  t3.send = async () => { throw new T3Unknown('Lost reply') }
+  await execution.pump(threadId)
+  t3.send = send
+  const lookup = Promise.withResolvers()
+  t3.findRequest = () => lookup.promise
+  const older = execution.resolve('first', 'retry', 'Earlier decision')
+  t3.findRequest = async () => null
+  await execution.resolve('first', 'retry', 'Later decision')
+  await execution.cancel('first')
+  lookup.resolve(null)
+  assert.equal((await older).state, 'unknown')
+  await execution.pump(threadId)
+  assert.equal(t3.submissions.length, 0)
+}))
+
+it('shares a pending cancellation whose queue reply is lost', () => fixture(async ({ t3, open }) => {
+  const execution = open()
+  execution.enqueue(intent('first'))
+  await execution.pump(threadId)
+  t3.runs[0].status = 'queued'
+  const interrupt = Promise.withResolvers()
+  let calls = 0
+  t3.interrupt = () => ++calls === 1 ? interrupt.promise : Promise.reject(new T3Busy(503))
+  t3.cancelQueued = async () => { throw new T3Unknown('Lost reply') }
+  const first = execution.cancel('first')
+  const second = execution.cancel('first')
+  interrupt.reject(new T3Rejected('thread_not_interruptible', 'Queued'))
+  for (const row of await Promise.all([first, second])) assert.deepEqual([row.state, row.reason], ['running', 'T3 did not confirm cancellation: Lost reply'])
+  assert.equal(calls, 1)
+}))
+
+for (const failure of [new T3Unknown('Lost reply'), new T3Busy(503), new T3Rejected('thread_not_interruptible', 'Queued')]) {
+  it(`protects a new cancellation after reconciliation when the old interrupt fails with ${failure.message}`, () => fixture(async ({ t3, open }) => {
+    const execution = open()
+    execution.enqueue(intent('first'))
+    await execution.pump(threadId)
+    const old = Promise.withResolvers()
+    const replacement = Promise.withResolvers()
+    let interrupts = 0
+    let removals = 0
+    t3.interrupt = () => ++interrupts === 1 ? old.promise : replacement.promise
+    t3.cancelQueued = async () => { removals++ }
+    const first = execution.cancel('first').catch(error => assert.equal(error, failure))
+    const read = t3.read.bind(t3)
+    t3.read = async () => { throw new T3Rejected('thread_not_found', 'Missing') }
+    await assert.rejects(execution.observe(threadId), { code: 'thread_not_found' })
+    t3.read = read
+    await execution.reconcile('first')
+    const second = execution.cancel('first')
+    old.reject(failure)
+    await first
+    assert.equal(interrupts, 2, 'reconciliation ended the earlier cancellation')
+    assert.equal(execution.row('first').state, 'cancel_requested')
+    const duplicate = execution.cancel('first')
+    replacement.resolve()
+    await Promise.all([second, duplicate])
+    assert.equal(interrupts, 2, 'the duplicate still shares the replacement attempt')
+    assert.equal(removals, 0)
+    execution.close()
+    assert.equal(open().row('first').state, 'cancel_requested')
+  }))
+}
+
+for (const missing of ['thread', 'run']) {
+  it(`still removes a queued run it was asked to cancel when a read meanwhile misses the ${missing}`, () => fixture(async ({ t3, open }) => {
+    const execution = open()
+    execution.enqueue(intent('first'))
+    await execution.pump(threadId)
+    const interrupt = Promise.withResolvers(), read = t3.read.bind(t3), removed = []
+    t3.interrupt = () => interrupt.promise
+    t3.cancelQueued = async (_thread, id) => { removed.push(id); t3.finish(1, 'cancelled') }
+    const cancelled = execution.cancel('first')
+    t3.read = async () => {
+      if (missing === 'thread') throw new T3Rejected('thread_not_found', 'Missing')
+      return { ...await read(), runs: [] }
+    }
+    await execution.observe(threadId).catch(error => assert.equal(error.code, 'thread_not_found'))
+    assert.equal(execution.row('first').state, 'unknown')
+    t3.read = read
+    // A cancellation refused meanwhile takes nothing over.
+    await assert.rejects(execution.cancel('first'), { code: 'INVALID_EXECUTION_STATE' })
+    interrupt.reject(new T3Rejected('thread_not_interruptible', 'Queued'))
+    await cancelled
+    assert.deepEqual(removed, [runId(1)])
+  }))
+}
+
+it('withdraws a queued retry while an earlier interrupt is still outstanding', () => fixture(async ({ t3, open }) => {
+  const execution = open()
+  execution.enqueue(intent('first'))
+  await execution.pump(threadId)
+  const old = Promise.withResolvers()
+  t3.interrupt = () => old.promise
+  const first = execution.cancel('first')
+  t3.runs = []
+  t3.byRequest.clear()
+  await execution.observe(threadId)
+  await execution.release(threadId, 'Reviewed missing run')
+  await execution.resolve('first', 'retry', 'Retry authorized')
+  const second = execution.cancel('first')
+  old.resolve()
+  await Promise.all([first, second])
+  assert.equal(execution.row('first').state, 'unknown')
+  await execution.pump(threadId)
+  assert.equal(t3.submissions.length, 1)
+}))
+
+it('preserves abandonment evidence when a retry finishes its follow-up read late', () => fixture(async ({ t3, open }) => {
+  const execution = open()
+  execution.enqueue(intent('first'))
+  t3.loseReply = true
+  await execution.pump(threadId)
+  const started = Promise.withResolvers()
+  const pending = Promise.withResolvers()
+  const read = t3.read.bind(t3)
+  t3.read = () => { started.resolve(); return pending.promise }
+  const retry = execution.resolve('first', 'retry', 'Earlier retry')
+  await started.promise
+  t3.runs = []
+  t3.read = read
+  await execution.observe(threadId)
+  await execution.resolve('first', 'abandon', 'Later abandonment')
+  pending.resolve(await read())
+  await retry
+  assert.equal(execution.row('first').evidence, 'Later abandonment')
+}))

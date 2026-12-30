@@ -78,7 +78,8 @@ and immediately after a follow-up is queued or held work is released. For each
 mapped thread it:
 
 1. On the first pass after startup, looks for the exact request of every `unknown`
-   execution. It never resubmits to find out.
+   execution. It never resubmits to find out. While T3 does not show a request that got
+   no reply, later passes look again, each time after twice the wait.
 2. Repeats cancellation for any execution left in `cancel_requested`, because a crash
    can land after the hold is saved and before the interrupt is sent. It repeats at
    startup and then at most every 10 seconds. The interrupt names the exact run and
@@ -88,8 +89,8 @@ mapped thread it:
 4. Captures output from runs that ended, including the partial output of a cancelled
    run. A failed capture is retried, and a successful one is read once more on a later
    pass, because T3 can report the end before its last message is written.
-5. Submits the oldest queued intent if a fresh read allows it. After a lost reply, it
-   looks for the request immediately.
+5. Submits the oldest queued intent if a fresh read allows it and still shows
+   `approval-required`. After a lost reply, it looks for the request immediately.
 
 Reads request T3's 50 most recent runs, and an owned run older than that reads as
 absent and becomes `unknown`. With one Pardner submission in T3 at a time and a
@@ -152,6 +153,9 @@ The client serves these routes under
 `GET /pardner/control` returns the full view. Each
 `POST` below returns `{ success, result }` or `{ success: false, code, error }`.
 T3 failures use `T3_REJECTED` (502, with `t3Code`), `T3_BUSY` (503) or `T3_UNKNOWN` (504).
+In a client, requests that wait for T3 run beside the project's saves and reads, at most
+eight at a time. The next ones wait in line, and one that gets no place within 8 seconds
+is refused with `CONTROL_BUSY` (429) before it reaches T3.
 Unlisted control paths are refused with `FORBIDDEN`.
 
 | Path | Body |
@@ -184,6 +188,14 @@ Unlisted control paths are refused with `FORBIDDEN`.
 qualified, so plan to pair again before expiry. T3 deduplicates `clientRequestId`
 per credential, so after pairing again, work that may already be in T3 cannot be
 retried. Reconcile it, or abandon it with evidence.
+
+**Stop.** Stopping the client does not wait for a T3 that hangs. Exchanges with T3 still
+open after one second are ended. A request that cannot be decided without one is
+answered `T3_UNKNOWN`; the others return what is already saved. A submission ended this
+way is a lost reply, which the next start looks for in T3 until T3 shows it, and never
+sends again. A cancellation not yet seen to end the run is requested again for that run.
+If T3 had not confirmed removing a queued run, the run returns to its prior state and
+the next read shows what became of it. Work that was not submitted yet stays queued.
 
 **Restart.** Restarting the service reconstructs projects, routes, the credential,
 intent, queue, run identity, holds, reviews, output and verdicts from disk. The first

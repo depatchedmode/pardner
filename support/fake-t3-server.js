@@ -20,6 +20,9 @@ export class FakeT3 {
     this.sends = []
     this.interrupts = []
     this.dedupe = new Map()
+    this.grants = new Map()
+    this.held = []
+    this.holding = false
     this.server = createServer((req, res) => { void this.handle(req, res) })
   }
 
@@ -32,6 +35,13 @@ export class FakeT3 {
   async stop() {
     this.server.closeAllConnections()
     await new Promise(resolve => this.server.close(resolve))
+  }
+
+  /** Until `answer()`, requests arrive and get no answer, as from a T3 that hangs. */
+  hold() { this.holding = true }
+  answer() {
+    this.holding = false
+    for (const proceed of this.held.splice(0)) proceed()
   }
 
   issueCode() {
@@ -142,6 +152,7 @@ export class FakeT3 {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     const raw = Buffer.concat(chunks).toString('utf8')
+    if (this.holding) await new Promise(proceed => this.held.push(proceed))
     const json = (status, value, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(value)) }
     if (req.url === '/.well-known/t3/environment') return json(200, { environmentId: this.environmentId, serverVersion: this.version, orchestrationProtocolVersion: 2 })
     if (req.url === '/oauth/mcp/register') return json(200, { client_id: `client-${randomBytes(4).toString('hex')}` })
@@ -149,14 +160,16 @@ export class FakeT3 {
       const { authorization, decision } = JSON.parse(raw)
       if (!this.codes.delete(decision.code)) { res.writeHead(400, { 'content-type': 'text/html' }); return res.end('<html>Pairing code expired</html>') }
       const code = randomBytes(8).toString('hex')
-      this.pending = { code, clientId: authorization.client_id, access: decision.access }
+      this.grants.set(code, { client: authorization.client_id, access: decision.access })
       return json(200, { redirectTo: `${authorization.redirect_uri}?code=${code}&state=${authorization.state}` })
     }
     if (req.url === '/oauth/mcp/token') {
       const form = new URLSearchParams(raw)
-      if (form.get('code') !== this.pending?.code) return json(400, { message: 'Invalid code' })
+      const grant = this.grants.get(form.get('code'))
+      if (!grant) return json(400, { message: 'Invalid code' })
+      this.grants.delete(form.get('code'))
       const token = randomBytes(16).toString('hex')
-      this.tokens.set(token, { client: this.pending.clientId, access: this.pending.access })
+      this.tokens.set(token, grant)
       return json(200, { access_token: token, expires_in: 30 * 24 * 60 * 60 })
     }
     if (req.url !== '/mcp') return json(404, {})
@@ -174,6 +187,7 @@ export class FakeT3 {
     }
     // The operation has taken effect; dropping the reply leaves the caller unable to know.
     if (name === 't3_thread_send' && this.loseNextSendReply) { this.loseNextSendReply = false; return req.socket.destroy() }
+    if (name === 't3_thread_send' && this.holdNextSendReply) { this.holdNextSendReply = false; await new Promise(proceed => this.held.push(proceed)) }
     json(200, { jsonrpc: '2.0', id: message.id, result }, session)
   }
 }
