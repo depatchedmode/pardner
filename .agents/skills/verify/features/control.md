@@ -23,7 +23,8 @@ and MCP client over HTTP against `support/fake-t3-server.js`, polling manually
 through `POST /pardner/control/poll`. It restarts the same data directory and
 patches the ledger to simulate crashes. Expected: zero T3 sends for wrong or
 revoked routes, one send per intent across lost replies and restarts, exact-run
-interrupts without `stop`, no repeat on a newly paired T3 of a settled cancellation,
+interrupts without `stop`, nothing applied to or asked about a run on a newly paired T3
+until that T3 shows the run's request,
 a run's end and final output read kept from the T3 that ran it when another is paired
 meanwhile, and unchanged identity, output and verdicts after restart.
 
@@ -37,7 +38,7 @@ same flow in Chromium and WebKit. Selectors: **Control**, **T3 address**, **T3
 pairing code**, **Pair T3**, **Project ID**, **Map thread**, the thread region
 `T3 thread <title>`, **Follow-up for <agent>**, **Queue follow-up**, **Cancel this
 run**, **Withdraw follow-up**, **Verdict evidence**, the **Verdict history** list,
-**Release held work** and **Link GitHub issue**. A follow-up withdrawn before
+**Release held work**, **Abandon this run** and **Link GitHub issue**. A follow-up withdrawn before
 submission must show no verdict or artifact form.
 The same suite submits rejected and unreachable T3 pairing requests, an invalid
 repository, and a thread mapping below the initial viewport. It checks inline

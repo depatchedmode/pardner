@@ -80,16 +80,19 @@ mapped thread it:
 1. On the first pass after startup, looks for the exact request of every `unknown`
    execution. It never resubmits to find out. While T3 does not show a request that got
    no reply, later passes look again, each time after twice the wait.
-2. Repeats cancellation for any execution left in `cancel_requested`, because a crash
+2. After a new pairing, looks for the exact request of every run started under an earlier
+   one, and follows the run again once the connected T3 shows it. See
+   [a different T3 server](#services-outages-and-recovery).
+3. Repeats cancellation for any execution left in `cancel_requested`, because a crash
    can land after the hold is saved and before the interrupt is sent. It repeats at
    startup and then at most every 10 seconds. The interrupt names the exact run and
    never sends `stop`.
-3. Reads the thread. The read updates the recorded identity, holds the thread if its
+4. Reads the thread. The read updates the recorded identity, holds the thread if its
    runtime mode is no longer `approval-required`, and marks owned runs.
-4. Captures output from runs that ended, including the partial output of a cancelled
+5. Captures output from runs that ended, including the partial output of a cancelled
    run. A failed capture is retried, and a successful one is read once more on a later
    pass, because T3 can report the end before its last message is written.
-5. Submits the oldest queued intent if a fresh read allows it and still shows
+6. Submits the oldest queued intent if a fresh read allows it and still shows
    `approval-required`. After a lost reply, it looks for the request immediately.
 
 Reads request T3's 50 most recent runs, and an owned run older than that reads as
@@ -188,6 +191,16 @@ Unlisted control paths are refused with `FORBIDDEN`.
 qualified, so plan to pair again before expiry. T3 deduplicates `clientRequestId`
 per credential, so after pairing again, work that may already be in T3 cannot be
 retried. Reconcile it, or abandon it with evidence.
+
+**A different T3 server.** Two T3 servers can use the same thread and run IDs. After a new
+pairing, Pardner leaves an earlier run alone until the connected T3 shows the request that
+started it, which has a unique ID. The same T3 shows it, even at another address. Until
+then the run is `unverified`: nothing the connected T3 says changes it, and it cannot be
+cancelled there. Pair with the T3 that started the run to follow it again. If that T3 is
+gone, check what you can and abandon the run with evidence. Pardner looks once more first,
+and refuses if T3 shows the run. Abandoning frees the thread for the next follow-up, unless
+you had asked to cancel the run: that hold stays until you release the thread. It does not
+stop the run on its own server.
 
 **Stop.** Stopping the client does not wait for a T3 that hangs. Exchanges with T3 still
 open after one second are ended. A request that cannot be decided without one is

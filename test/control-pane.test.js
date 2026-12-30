@@ -509,9 +509,10 @@ for (const phase of ['interrupt', 'read of a run still active', 'read of a run t
     await dispatch(taskId, 'run')
     await poll()
     const { control } = server(), { runId } = await execution('run')
-    // Looking the run up by its message finds nothing, as when T3 is slow to show it.
+    // Looking the run up by its message finds nothing at first, as when T3 is slow to show it.
     const tool = t3.tool.bind(t3)
-    t3.tool = (client, name, input) => ({ ...tool(client, name, input), ...(input.view === 'messages' ? { items: [] } : {}) })
+    let shown = false
+    t3.tool = (client, name, input) => ({ ...tool(client, name, input), ...(input.view === 'messages' && !shown ? { items: [] } : {}) })
     t3.slowInterrupt = phase === 'read of a run still active'
     const answer = holdAnswer(control.execution.transport, phase === 'interrupt' ? 'interrupt' : 'read')
     const cancelled = control.cancel('run')
@@ -521,13 +522,186 @@ for (const phase of ['interrupt', 'read of a run still active', 'read of a run t
     } finally { answer.release() }
     await cancelled
     if (t3.slowInterrupt) t3.finish(runId, 'interrupted')
-    time.offset = 60_000
     await poll()
+    shown = true
+    time.offset = 60_000
     await poll()
     const ended = await execution('run')
     assert.deepEqual([ended.state, ended.outcome], ['terminal', 'interrupted'])
   }))
 }
+
+/** A run started by the paired T3, and another T3 whose thread and run have the same IDs. */
+async function withOtherT3({ t3, setup, poll, dispatch, execution, server }, run) {
+  const taskId = await setup()
+  const other = await new FakeT3().start()
+  try {
+    other.thread(THREAD)
+    const unrelated = other.foreignRun(THREAD)
+    await poll()
+    await dispatch(taskId, 'run')
+    await poll()
+    const { runId } = await execution('run')
+    assert.equal(runId, unrelated.runId, 'both servers name their run the same')
+    await run({ taskId, other, unrelated, runId, pair: to => server().control.pair({ origin: to.origin, pairingCode: to.issueCode() }) })
+  } finally { await other.stop() }
+}
+const abandon = { id: 'run', decision: 'abandon', evidence: 'Checked the run on its own server' }
+
+for (const moved of [false, true]) {
+  it(`follows and cancels a run after pairing again with the same T3${moved ? ' at another address' : ''}`, () => withControl(async f => withOtherT3(f, async ({ taskId, runId, pair }) => {
+    const { t3, poll, ok, dispatch, execution, restart } = f
+    const again = moved ? await new FakeT3().start() : t3
+    try {
+      // The same T3 keeps its threads when its address changes.
+      again.threads = t3.threads
+      await pair(again)
+      await poll()
+      const followed = await execution('run')
+      assert.deepEqual([followed.state, followed.unverified], ['running', false])
+      await restart()
+      await ok('/pardner/control/executions/cancel', { id: 'run' })
+      const ended = await execution('run')
+      assert.deepEqual([ended.state, ended.outcome, ended.unverified], ['terminal', 'interrupted', false])
+      assert.deepEqual(again.interrupts.map(call => call.runId), [runId])
+      await ok('/pardner/control/sessions/release', { threadId: THREAD, evidence: 'Reviewed' })
+      await dispatch(taskId, 'next')
+      await poll()
+      assert.equal((await execution('next')).state, 'running')
+      assert.equal(t3.sends.length + (moved ? again.sends.length : 0), 2, 'nothing was sent twice')
+    } finally { if (moved) await again.stop() }
+  })))
+}
+
+for (const state of ['running', 'blocked', 'cancel_requested']) {
+  for (const answer of ['the same run completed', 'the same run active', 'no such run', 'no such thread']) {
+    it(`leaves a ${state} run alone when another T3 shows ${answer}`, () => withControl(async f => withOtherT3(f, async ({ taskId, other, unrelated, runId, pair }) => {
+      const { t3, poll, ok, api, dispatch, execution, restart, time } = f
+      if (state === 'blocked') t3.block(runId)
+      if (state === 'cancel_requested') {
+        t3.slowInterrupt = true
+        await ok('/pardner/control/executions/cancel', { id: 'run' })
+      }
+      await poll()
+      assert.equal((await execution('run')).state, state)
+      if (answer === 'the same run completed') other.finish(runId)
+      if (answer === 'no such run') other.threads.get(THREAD).runs = []
+      if (answer === 'no such thread') other.threads.clear()
+      const asked = t3.interrupts.length
+      await pair(other)
+      for (const step of ['pairing', 'restart']) {
+        if (step === 'restart') await restart()
+        time.offset += 60_000
+        await poll()
+        const left = await execution('run')
+        assert.deepEqual([left.state, left.runId, left.unverified, left.approval], [state, runId, true, null], step)
+      }
+      assert.equal((await api('/pardner/control/executions/cancel', { id: 'run' })).code, 'CREDENTIAL_CHANGED')
+      assert.equal((await execution('run')).state, state)
+      assert.equal((await api('/pardner/control/executions/resolve', { ...abandon, decision: 'retry' })).code, 'INVALID_EXECUTION_STATE')
+      assert.notEqual((await api('/pardner/control/executions/resolve', { ...abandon, evidence: ' ' })).httpStatus, 200)
+      await ok('/pardner/control/executions/resolve', abandon)
+      const abandoned = await execution('run')
+      assert.deepEqual([abandoned.state, abandoned.outcome, abandoned.unverified], ['terminal', 'abandoned', false])
+      assert.deepEqual([t3.interrupts.length, other.interrupts.length], [asked, 0], 'neither T3 was asked to stop anything more')
+
+      // Abandoning frees the thread, except for a hold that a cancellation left for its owner.
+      if (answer === 'no such thread') other.thread(THREAD)
+      else if (answer === 'the same run active') other.finish(runId)
+      await dispatch(taskId, 'next')
+      await poll()
+      assert.equal((await execution('next')).state, state === 'cancel_requested' ? 'queued' : 'running')
+    })))
+  }
+}
+
+it('follows a run again once its own T3 is back, and only then reads its output', () => withControl(async f => withOtherT3(f, async ({ other, runId, pair }) => {
+  const { t3, poll, execution, server, time } = f
+  t3.say(runId, 'Original')
+  other.say(runId, 'Unrelated')
+  await pair(other)
+  await poll()
+  t3.finish(runId)
+  await pair(t3)
+  server().control.execution.transport.output = async () => { throw new T3Unknown('Lost reply') }
+  await poll()
+  const ended = await execution('run')
+  assert.deepEqual([ended.state, ended.outcome, ended.output.text], ['terminal', 'completed', null])
+  await pair(other)
+  for (let pass = 0; pass < 3; pass++) { time.offset += 60_000; await poll() }
+  assert.equal((await execution('run')).output.text, null)
+  await pair(t3)
+  await poll()
+  assert.equal((await execution('run')).output.text, 'Original')
+})))
+
+it('looks again, ever less often, for a run that a newly paired T3 does not show yet', () => withControl(async f => withOtherT3(f, async ({ pair }) => {
+  const { t3, poll, execution, time } = f, tool = t3.tool.bind(t3)
+  let looks = 0, shown = false
+  t3.tool = (client, name, input) => {
+    if (input.view !== 'messages') return tool(client, name, input)
+    looks++
+    return { ...tool(client, name, input), ...(shown ? {} : { items: [] }) }
+  }
+  await pair(t3)
+  for (const [after, expected] of [[0, 1], [59_000, 1], [2_000, 2], [100_000, 2], [30_000, 3]]) {
+    time.offset += after
+    await poll()
+    assert.equal(looks, expected)
+    assert.deepEqual([(await execution('run')).state, (await execution('run')).unverified], ['running', true])
+  }
+  shown = true
+  time.offset += 240_000
+  await poll()
+  assert.equal((await execution('run')).unverified, false)
+}), { pollMs: 60_000 }))
+
+it('keeps a run that the connected T3 turns out to hold when its owner tries to abandon it', () => withControl(async f => withOtherT3(f, async ({ pair }) => {
+  const { t3, poll, api, execution } = f, tool = t3.tool.bind(t3)
+  let shown = false
+  t3.tool = (client, name, input) => ({ ...tool(client, name, input), ...(input.view === 'messages' && !shown ? { items: [] } : {}) })
+  await pair(t3)
+  await poll()
+  assert.equal((await execution('run')).unverified, true)
+  shown = true
+  assert.equal((await api('/pardner/control/executions/resolve', abandon)).code, 'INVALID_EXECUTION_STATE')
+  assert.deepEqual([(await execution('run')).state, (await execution('run')).unverified], ['running', false])
+})))
+
+for (const change of ['the service stops', 'another T3 is paired']) {
+  it(`does not abandon a run when ${change} while T3 is asked about it`, () => withControl(async f => withOtherT3(f, async ({ other, pair }) => {
+    const { t3, poll, execution, restart, server } = f
+    await pair(other)
+    await poll()
+    const { control } = server(), asked = Promise.withResolvers(), late = Promise.withResolvers()
+    control.execution.transport.findRequest = () => { asked.resolve(); return late.promise }
+    const resolving = assert.rejects(control.resolve('run', 'abandon', abandon.evidence), change === 'the service stops' ? /was not abandoned/ : { code: 'CREDENTIAL_CHANGED' })
+    await Promise.race([asked.promise, resolving])
+    if (change === 'the service stops') control.end()
+    else await pair(t3)
+    late.reject(new T3Unknown('Cut short'))
+    await resolving
+    if (change === 'the service stops') await restart()
+    assert.equal((await execution('run')).state, 'running')
+  })))
+}
+
+it('opens a ledger from before runs were looked up again, and follows its run after a new pairing', () => withControl(async f => withOtherT3(f, async ({ other, runId, pair }) => {
+  const { directory, t3, poll, execution, restart, server } = f
+  await server().stop()
+  const ledger = new DatabaseSync(join(directory, 'control.sqlite'))
+  ledger.exec('ALTER TABLE executions DROP COLUMN confirmed')
+  ledger.close()
+  await restart()
+  other.finish(runId)
+  await pair(other)
+  await poll()
+  assert.deepEqual([(await execution('run')).state, (await execution('run')).unverified], ['running', true])
+  await pair(t3)
+  t3.finish(runId)
+  await poll()
+  assert.deepEqual([(await execution('run')).state, (await execution('run')).outcome], ['terminal', 'completed'])
+})))
 
 for (const method of ['read', 'output']) {
   it(`keeps the ${method === 'read' ? 'end' : 'output'} of a run that its T3 reports while another T3 is paired`, () => withControl(async ({ t3, api, poll, setup, dispatch, execution, server }) => {
