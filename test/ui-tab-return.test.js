@@ -2,7 +2,8 @@ import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, webkit } from 'playwright'
-import { eventually, withClientReplicas, withClientWorkspace } from '../support/client-workspace.js'
+import { eventually, showTaskActions, withClientReplicas, withClientWorkspace } from '../support/client-workspace.js'
+import { joinApproved } from '../support/enrollment.js'
 
 const SOCKET = /\/projects\/[^/]+\/ws\?/
 const projectRequest = url => /^\/pardner\/client\/v1\/projects\/[^/]+$/.test(url.pathname)
@@ -20,11 +21,12 @@ const comeBack = page => page.evaluate(() => {
 /**
  * Counts what `page` asks for: connections opened, questions asked over them and whole boards read over HTTP.
  * `silence()` makes the open connection carry nothing either way without closing it; `drop('doc')` or `drop('status')` loses
- * only the messages with a board or a status.
+ * only the messages with a board or a status. `hold()` keeps everything the service sends on the wire, in order, until `release()`.
  */
 async function watch(page) {
   const seen = { connections: 0, questions: 0, boards: 0 }
-  let silenced = 0, delivered = 0
+  let silenced = 0, delivered = 0, holding = false
+  const wire = []
   const dropped = { doc: 0, status: 0 }
   await page.routeWebSocket(SOCKET, socket => {
     const number = ++seen.connections
@@ -32,8 +34,9 @@ async function watch(page) {
     server.onMessage(message => {
       const content = JSON.parse(message)
       if (number <= silenced || Object.keys(dropped).some(part => number <= dropped[part] && content[part])) return
-      socket.send(message)
-      delivered = number
+      const deliver = () => { socket.send(message); delivered = number }
+      if (holding) wire.push({ content, deliver })
+      else deliver()
     })
     socket.onMessage(message => {
       if (JSON.parse(message).type === 'ping') seen.questions++
@@ -48,6 +51,10 @@ async function watch(page) {
     live: () => eventually(() => delivered === seen.connections && delivered > 0, 'the live connection did not open'),
     silence() { silenced = seen.connections },
     drop(part) { dropped[part] = seen.connections },
+    keep(part) { dropped[part] = 0 },
+    hold() { holding = true },
+    held: matches => eventually(() => wire.some(({ content }) => matches(content)), 'the service did not send it'),
+    release() { holding = false; for (const { deliver } of wire.splice(0)) deliver() },
   }
 }
 
@@ -259,17 +266,212 @@ it('refreshes the status line and the names of machines when the connection stay
     await page.getByRole('button', { name: /^Project status, 1 connected computer/ }).waitFor({ timeout: 5000 })
     assert.equal(connection.seen.boards, counted.boards)
 
-    // The service writes machine names into the board, so new names need the board, once, over the same connection.
+    // The service writes machine names into the board, and boards with the old names may still be on their way: new names
+    // take one new connection, and the next return keeps that one.
     renamed = true
     await comeBack(page)
-    await eventually(() => connection.seen.boards === counted.boards + 1, 'the board was not read again for the new name')
-    await delay(500)
+    await eventually(() => connection.seen.connections === counted.connections + 1, 'new names did not take a new connection')
+    await connection.live()
+    const after = connection.counts()
     const answered = smallRequests(page)
     await comeBack(page)
     await answered
     await delay(500)
-    assert.equal(connection.seen.boards, counted.boards + 1)
+    assert.deepEqual(connection.counts(), { ...after, questions: after.questions + 1 })
+  })
+})
+
+it('shows the name of a new machine when a board without it arrives during the return', { timeout: 120000 }, async () => {
+  await withClientReplicas(chromium, { humans: ['Alice', 'Bob'] }, async ({ people: [alice, bob], project, newPage, newcomer }) => {
+    const page = await newPage()
+    const connection = await watch(page)
+    await stopPolling(page)
+    let polling = true
+    await page.route(projectRequest, async route => { if (polling) await route.continue() })
+    await bob.open(page)
+    await connection.live()
+    await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+    polling = false
+    connection.hold()
+    const carol = await newcomer('Carol')
+    const invite = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite-carol' })
+    await joinApproved({ join: body => carol.call('/join', body), approver: alice.call, invitation: invite.invitation, operationId: 'join' })
+    await carol.call(`/projects/${project.id}/api/automerge/operations`, { operationId: 'by-carol', type: 'task.create', payload: { title: 'By Carol' } })
+    await connection.held(({ doc }) => doc && Object.values(doc.tasks).some(task => task.title === 'By Carol'))
+    await eventually(async () => (await bob.call(`/projects/${project.id}`)).actors.some(actor => actor.devices?.some(device => device.name === 'Carol’s laptop')), 'the machine did not reach Bob')
+    polling = true
+    const answered = page.waitForResponse(response => projectRequest(new URL(response.url())))
+    await comeBack(page)
+    await answered
+    connection.release()
+    await page.locator('.event', { hasText: 'By Carol' }).getByText('Carol’s laptop').first().waitFor({ timeout: 8000 })
+    await delay(1500)
+    assert.equal(await page.locator('.event', { hasText: 'By Carol' }).getByText(/· machine /).count(), 0)
+  })
+})
+
+it('gives a missing board its time once, however often the person returns', { timeout: 60000 }, async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
+    const connection = await watch(page)
+    await open()
+    await connection.live()
+    connection.drop('doc')
+    await operate('task.create', { title: 'Never sent' })
+    const missing = page.getByRole('button', { name: 'Never sent', exact: true })
+    const began = Date.now()
+    while (Date.now() - began < 16000 && !await missing.count()) {
+      await comeBack(page)
+      await delay(3000)
+    }
+    assert.equal(await missing.count(), 1, 'returns kept putting off the new connection')
+  })
+})
+
+for (const [moment, wait] of [['while the return asks', 0], ['after the return has asked', 1000]]) it(`notices a missing board when an older one arrives ${moment}`, { timeout: 60000 }, async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
+    const connection = await watch(page)
+    await open()
+    await connection.live()
+    connection.hold()
+    await operate('task.create', { title: 'On its way' })
+    await connection.held(({ doc }) => doc && Object.values(doc.tasks).some(task => task.title === 'On its way'))
+    connection.drop('doc')
+    await operate('task.create', { title: 'Lost' })
+    let answer
+    if (!wait) await page.route('**/automerge/status', async route => { const response = await route.fetch(); await new Promise(resolve => { answer = resolve }); await route.fulfill({ response }) }, { times: 1 })
+    const status = page.waitForResponse(response => response.url().endsWith('/automerge/status'))
+    await comeBack(page)
+    if (wait) { await status; await delay(wait) } else await eventually(() => answer, 'the return did not ask for the status')
+    connection.release()
+    await page.getByRole('button', { name: 'On its way', exact: true }).waitFor()
+    answer?.()
+    await page.getByRole('button', { name: 'Lost', exact: true }).waitFor({ timeout: 15000 })
+  })
+})
+
+it('keeps the connection when newer boards arrive after the one a return waits for', { timeout: 60000 }, async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
+    const connection = await watch(page)
+    await open()
+    await connection.live()
+    const counted = connection.counts()
+    connection.drop('doc')
+    await operate('task.create', { title: 'Skipped' })
+    const status = page.waitForResponse(response => response.url().endsWith('/automerge/status'))
+    await comeBack(page)
+    await status
+    await delay(500)
+    connection.keep('doc')
+    await operate('task.create', { title: 'Next' })
+    await page.getByRole('button', { name: 'Skipped', exact: true }).waitFor()
+    await operate('task.create', { title: 'Last' })
+    await delay(11000)
     assert.equal(connection.seen.connections, counted.connections)
+    assert.equal(connection.seen.boards, counted.boards)
+  })
+})
+
+it('uses the status of a return whose project request runs out of time', { timeout: 60000 }, async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
+    const connection = await watch(page)
+    await stopPolling(page)
+    let peers = 0
+    await page.route('**/automerge/status', async route => {
+      const response = await route.fetch(), status = await response.json()
+      if (peers) status.syncPeers = { other: { connected: true, lastSeenAt: 1 } }
+      await route.fulfill({ response, json: status })
+    })
+    await open()
+    await connection.live()
+    connection.drop('status')
+    connection.drop('doc')
+    peers = 1
+    await operate('task.create', { title: 'Never sent' })
+    await page.route(projectRequest, async route => { await delay(300); await route.abort('timedout') }, { times: 1 })
+    await delay(500)
+    await comeBack(page)
+    await page.getByRole('button', { name: /^Project status, 1 connected computer/ }).waitFor({ timeout: 5000 })
+    await page.getByRole('button', { name: 'Never sent', exact: true }).waitFor({ timeout: 15000 })
+  })
+})
+
+it('asks again when the network returns just after the page took focus', { timeout: 60000 }, async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
+    const connection = await watch(page)
+    await open()
+    await connection.live()
+    const report = type => page.evaluate(name => window.dispatchEvent(new Event(name)), type)
+    const status = page.waitForResponse(response => response.url().endsWith('/automerge/status'))
+    await report('focus')
+    await status
+    await delay(100)
+    connection.silence()
+    await operate('task.create', { title: 'Missed just after' })
+    await report('online')
+    await page.getByRole('button', { name: 'Missed just after', exact: true }).waitFor({ timeout: 6000 })
+  })
+})
+
+it('shows the status a return asked for when an older one arrives meanwhile', { timeout: 60000 }, async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
+    const connection = await watch(page)
+    await stopPolling(page)
+    let peers = 0
+    await page.route('**/automerge/status', async route => {
+      const response = await route.fetch(), status = await response.json()
+      if (peers) { status.syncPeers = { other: { connected: true, lastSeenAt: 1 } }; await delay(500) }
+      await route.fulfill({ response, json: status })
+    })
+    await open()
+    await connection.live()
+    connection.hold()
+    await operate('task.create', { title: 'On its way' })
+    await connection.held(({ doc }) => doc && Object.values(doc.tasks).some(task => task.title === 'On its way'))
+    // Any status the service sends after this one is as new as the answer, and here it would not hold the other computer.
+    connection.drop('status')
+    peers = 1
+    const asked = page.waitForRequest(request => request.url().endsWith('/automerge/status'))
+    await comeBack(page)
+    await asked
+    connection.release()
+    await page.getByRole('button', { name: /^Project status, 1 connected computer/ }).waitFor({ timeout: 5000 })
+    await delay(500)
+    assert.equal(await page.getByRole('button', { name: /^Project status, 1 connected computer/ }).count(), 1)
+  })
+})
+
+it('does not put the status of a return over a newer one that a refused write read', { timeout: 60000 }, async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open, operate, task }) => {
+    const connection = await watch(page)
+    await stopPolling(page)
+    let peers = 0, holding = false, held, first = true
+    await page.route('**/automerge/status', async route => {
+      const response = await route.fetch(), status = await response.json()
+      if (peers) status.syncPeers = { other: { connected: true, lastSeenAt: 1 } }
+      if (holding && first) { first = false; await new Promise(resolve => { held = resolve }) }
+      await route.fulfill({ response, json: status })
+    })
+    const { result: { taskId } } = await operate('task.create', { title: 'Race' })
+    await open()
+    await connection.live()
+    connection.drop('status')
+    await page.getByRole('button', { name: 'Race', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Task details' })
+    await showTaskActions(dialog)
+    await dialog.getByRole('button', { name: 'Edit task', exact: true }).click()
+    await dialog.getByLabel('Title', { exact: true }).fill('From this page')
+    const { revisions } = await task(taskId)
+    await operate('task.update', { taskId, updates: { title: 'From elsewhere' }, expectedRevisions: { title: revisions.title } })
+    holding = true
+    await comeBack(page)
+    await eventually(() => held, 'the return did not ask for the status')
+    peers = 1
+    await dialog.getByRole('button', { name: 'Save changes', exact: true }).click()
+    const newer = page.getByRole('button', { name: /^Project status, 1 connected computer/ })
+    await newer.waitFor({ timeout: 5000 })
+    held()
+    await delay(1000)
+    assert.equal(await newer.count(), 1)
   })
 })
 
