@@ -619,6 +619,38 @@ for (const [method, reason] of [['read', /runtime mode is full-access/], ['envir
   }))
 }
 
+for (const lost of [false, true]) {
+  it(`holds a follow-up when the runtime mode changes just before it is sent${lost ? ', after recovering a lost reply' : ''}`, () => withControl(async ({ t3, poll, setup, dispatch, execution, session, server, time }) => {
+    const taskId = await setup()
+    await poll()
+    server().control.wake = () => {}
+    const tool = t3.tool.bind(t3)
+    let hidden = lost, change = false
+    t3.tool = (client, name, input) => {
+      const reply = tool(client, name, input)
+      if (change && name === 't3_thread_read' && !input.view) {
+        change = false
+        t3.threads.get(THREAD).runtimeMode = 'full-access'
+      }
+      return hidden && input.view === 'messages' ? { ...reply, items: [] } : reply
+    }
+    t3.loseNextSendReply = lost
+    await dispatch(taskId, 'first')
+    await dispatch(taskId, 'next')
+    await poll()
+    assert.equal((await execution('first')).state, lost ? 'unknown' : 'running')
+    t3.finish(t3.threads.get(THREAD).runs[0].runId)
+    hidden = false
+    change = true
+    time.offset = 300_000
+    await poll()
+    assert.equal((await execution('first')).state, 'terminal')
+    assert.equal((await execution('next')).state, 'queued')
+    assert.match((await session()).holds.join(), /runtime mode is full-access/)
+    assert.equal(t3.sends.length, 1)
+  }))
+}
+
 it('keeps mapping, cancelling and reconciling exact when two of each wait for T3 at once', t => withControl(async ({ t3, api, ok, poll, setup, dispatch, execution, server }) => {
   /** Sends every request while T3 is silent, then lets T3 answer them all. */
   const together = async (...requests) => {

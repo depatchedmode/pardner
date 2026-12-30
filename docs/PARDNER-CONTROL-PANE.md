@@ -89,8 +89,8 @@ mapped thread it:
 4. Captures output from runs that ended, including the partial output of a cancelled
    run. A failed capture is retried, and a successful one is read once more on a later
    pass, because T3 can report the end before its last message is written.
-5. Submits the oldest queued intent if a fresh read allows it. After a lost reply, it
-   looks for the request immediately.
+5. Submits the oldest queued intent if a fresh read allows it and still shows
+   `approval-required`. After a lost reply, it looks for the request immediately.
 
 Reads request T3's 50 most recent runs, and an owned run older than that reads as
 absent and becomes `unknown`. With one Pardner submission in T3 at a time and a
