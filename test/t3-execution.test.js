@@ -986,16 +986,21 @@ it('classifies T3 replies without guessing about ambiguous outcomes', async () =
 const queued = () => { throw new T3Rejected('thread_not_interruptible', 'Queued') }
 const revoked = () => { throw new T3Rejected('auth_invalid', 'Revoked') }
 const accepted = () => ({})
-for (const [name, during, replies, state] of [
+for (const [name, during, replies, state, outcome = null] of [
   ['refuses the interrupt', 'interrupt', { interrupt: revoked }, 'running'],
   ['is too busy to interrupt', 'interrupt', { interrupt: () => { throw new T3Busy(503) } }, 'running'],
   ['says the run is still queued', 'interrupt', { interrupt: queued }, 'running'],
   ['refuses to remove the queued run', 'cancelQueued', { interrupt: queued, cancelQueued: revoked }, 'running'],
   ['loses the reply to removing the queued run', 'cancelQueued', { interrupt: queued, cancelQueued: () => { throw new T3Unknown('Lost reply') } }, 'running'],
   ['refused before the read that follows', 'read', { interrupt: revoked }, 'running'],
+  ['loses the reply to a removal that worked, before the read that follows', 'read', { interrupt: queued,
+    cancelQueued: t3 => { t3.finish(1, 'cancelled'); throw new T3Unknown('Lost reply') } }, 'terminal', 'cancelled'],
+  ['loses the reply to a removal that failed, before the read that follows', 'read', { interrupt: queued,
+    cancelQueued: () => { throw new T3Unknown('Lost reply') } }, 'running'],
   ['accepts the interrupt', 'interrupt', { interrupt: accepted }, 'unknown'],
   ['removes the queued run', 'cancelQueued', { interrupt: queued, cancelQueued: accepted }, 'unknown'],
   ['accepted before the read that follows', 'read', { interrupt: accepted }, 'unknown'],
+  ['ended the run before the read that follows', 'read', { interrupt: t3 => t3.finish(1, 'interrupted') }, 'terminal', 'interrupted'],
   ['accepted before a read that fails', 'read', { interrupt: accepted, read: () => { throw new T3Unknown('Lost reply') } }, 'unknown'],
 ]) {
   it(`never redirects a pending cancellation to a replacement pairing when the original T3 ${name}`, () => fixture(async ({ t3, open }) => {
@@ -1007,30 +1012,32 @@ for (const [name, during, replies, state] of [
     const unrelated = replacement.start()
     const read = t3.read.bind(t3)
     for (const [method, reply] of Object.entries({ read, ...replies })) {
-      t3[method] = async (...input) => {
+      t3[method] = async () => {
         if (method === during) execution.transport = replacement
-        return reply(...input)
+        return reply(t3)
       }
     }
     await assert.rejects(execution.cancel('first'), { code: 'CREDENTIAL_CHANGED' })
     // Only a run left in `cancel_requested` has its interrupt repeated.
-    assert.equal(execution.row('first').state, state)
+    assert.deepEqual([execution.row('first').state, execution.row('first').outcome], [state, outcome])
     assert.equal(unrelated.status, 'running')
     assert.equal(replacement.interrupted, undefined)
   }))
 }
 
-it('keeps an inconclusive queue cancellation pending across restart', () => fixture(async ({ t3, open }) => {
+it('holds queued work after an unconfirmed queue removal, which can be repeated after a restart', () => fixture(async ({ t3, open }) => {
   const execution = open()
   execution.enqueue(intent('first'))
   await execution.pump(threadId)
   const read = t3.read
   t3.interrupt = async () => { throw new T3Rejected('thread_not_interruptible', 'Queued') }
   t3.cancelQueued = t3.read = async () => { throw new T3Unknown('shutdown') }
-  await execution.cancel('first')
+  const unconfirmed = await execution.cancel('first')
+  assert.deepEqual([unconfirmed.state, unconfirmed.reason], ['running', 'T3 did not confirm cancellation: shutdown'])
   execution.close()
   const reopened = open()
-  assert.equal(reopened.row('first').state, 'cancel_requested')
+  assert.equal(reopened.row('first').state, 'running')
+  assert.match(reopened.holds(threadId).join(), /Cancellation of/)
   t3.read = read
   t3.cancelQueued = async () => t3.finish(1, 'cancelled')
   assert.equal((await reopened.cancel('first')).outcome, 'cancelled')
@@ -1072,7 +1079,7 @@ it('does not requeue a cancelled retry when an older lookup returns empty', () =
   assert.equal(t3.submissions.length, 0)
 }))
 
-it('shares a pending cancellation and preserves a lost queue reply across restart', () => fixture(async ({ t3, open }) => {
+it('shares a pending cancellation whose queue reply is lost', () => fixture(async ({ t3, open }) => {
   const execution = open()
   execution.enqueue(intent('first'))
   await execution.pump(threadId)
@@ -1084,10 +1091,8 @@ it('shares a pending cancellation and preserves a lost queue reply across restar
   const first = execution.cancel('first')
   const second = execution.cancel('first')
   interrupt.reject(new T3Rejected('thread_not_interruptible', 'Queued'))
-  await Promise.all([first, second])
+  for (const row of await Promise.all([first, second])) assert.deepEqual([row.state, row.reason], ['running', 'T3 did not confirm cancellation: Lost reply'])
   assert.equal(calls, 1)
-  execution.close()
-  assert.equal(open().row('first').state, 'cancel_requested')
 }))
 
 for (const failure of [new T3Unknown('Lost reply'), new T3Busy(503), new T3Rejected('thread_not_interruptible', 'Queued')]) {

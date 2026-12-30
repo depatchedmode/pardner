@@ -428,7 +428,7 @@ it('keeps the pairing asked for last when an earlier one is answered after it', 
 
 it('never repeats an answered cancellation on another T3 server paired meanwhile', () => withControl(async ({ t3, poll, setup, dispatch, execution, server, time }) => {
   const taskId = await setup()
-  const other = await new FakeT3().start()
+  const other = await new FakeT3().start(), late = Promise.withResolvers()
   try {
     other.thread(THREAD)
     const unrelated = other.foreignRun(THREAD)
@@ -440,7 +440,6 @@ it('never repeats an answered cancellation on another T3 server paired meanwhile
     original.interrupt = async () => { throw new T3Unknown('Lost reply') }
     await assert.rejects(control.cancel('run'), T3Unknown)
     assert.equal((await execution('run')).state, 'cancel_requested')
-    const late = Promise.withResolvers()
     let repeated = false
     original.interrupt = () => { repeated = true; return late.promise }
     time.offset = 60_000
@@ -452,8 +451,43 @@ it('never repeats an answered cancellation on another T3 server paired meanwhile
     await poll()
     assert.deepEqual([unrelated.status, other.interrupts], ['running', []])
     assert.equal((await execution('run')).state, 'running')
-  } finally { await other.stop() }
+  } finally {
+    // A failure above must not leave the poll waiting, or the service could not stop.
+    late.resolve()
+    await other.stop()
+  }
 }))
+
+for (const removed of [true, false]) {
+  it(`never repeats on another T3 server a queue removal that ${removed ? 'worked' : 'failed'} before its reply was lost`, () => withControl(async ({ t3, poll, restart, setup, dispatch, execution, server, time }) => {
+    const taskId = await setup()
+    const other = await new FakeT3().start()
+    try {
+      other.thread(THREAD)
+      const unrelated = other.foreignRun(THREAD)
+      await poll()
+      await dispatch(taskId, 'run')
+      await poll()
+      const { control } = server(), original = control.execution.transport
+      const { runId } = await execution('run'), remove = original.cancelQueued.bind(original)
+      assert.equal(runId, unrelated.runId, 'both servers name their run the same')
+      t3.runById(runId).status = 'queued'
+      original.cancelQueued = async (...input) => {
+        if (removed) await remove(...input)
+        throw new T3Unknown('Lost reply')
+      }
+      await control.cancel('run')
+      const cancelled = await execution('run')
+      assert.deepEqual([cancelled.state, cancelled.outcome], removed ? ['terminal', 'cancelled'] : ['running', null])
+      await control.pair({ origin: other.origin, pairingCode: other.issueCode() })
+      time.offset = 60_000
+      await poll()
+      await restart()
+      await poll()
+      assert.deepEqual([unrelated.status, other.interrupts], ['running', []])
+    } finally { await other.stop() }
+  }))
+}
 
 it('finds how a cancelled run ended after pairing again with the same T3', () => withControl(async ({ t3, poll, setup, dispatch, execution, server }) => {
   const taskId = await setup()
@@ -464,10 +498,14 @@ it('finds how a cancelled run ended after pairing again with the same T3', () =>
   const read = original.read.bind(original), late = Promise.withResolvers()
   let reading = false
   original.read = async threadId => { reading = true; await late.promise; return read(threadId) }
+  // Looking the run up by its message finds nothing, so only the outstanding read can tell.
+  const tool = t3.tool.bind(t3)
+  t3.tool = (client, name, input) => ({ ...tool(client, name, input), ...(input.view === 'messages' ? { items: [] } : {}) })
   const cancelled = assert.rejects(control.cancel('run'), { code: 'CREDENTIAL_CHANGED' })
-  await until(() => reading && t3.interrupts.length, 'the read that follows the interrupt')
-  await control.pair({ origin: t3.origin, pairingCode: t3.issueCode() })
-  late.resolve()
+  try {
+    await until(() => reading && t3.interrupts.length, 'the read that follows the interrupt')
+    await control.pair({ origin: t3.origin, pairingCode: t3.issueCode() })
+  } finally { late.resolve() }
   await cancelled
   await poll()
   const ended = await execution('run')
@@ -492,11 +530,11 @@ it('keeps mapping, cancelling and reconciling exact when two of each wait for T3
   assert.equal(mapped.find(answer => answer.httpStatus === 409).code, 'AMBIGUOUS_ROUTE')
   assert.equal((await api('/pardner/control')).sessions.length, 2)
 
+  // Dispatch wakes the poller, which reconciles a lost reply at once, so hide the message until both requests look for it.
+  const send = t3.tool.bind(t3)
+  t3.tool = (client, name, input) => name === 't3_thread_read' && input.view === 'messages' ? { ...send(client, name, input), items: [] } : send(client, name, input)
   t3.loseNextSendReply = true
   await dispatch(taskId, 'run')
-  const send = t3.tool.bind(t3)
-  // The poll reconciles a lost reply at once, so hide the message until both requests look for it.
-  t3.tool = (client, name, input) => name === 't3_thread_read' && input.view === 'messages' ? { ...send(client, name, input), items: [] } : send(client, name, input)
   await poll()
   assert.equal((await execution('run')).state, 'unknown')
   t3.tool = send
