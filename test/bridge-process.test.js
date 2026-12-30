@@ -14,7 +14,7 @@ import { withWorkspaceServer } from '../support/workspace-test.js'
 
 const execFileAsync = promisify(execFile)
 
-it('SIGKILL during a real CLI dispatch reports a stale bridge, even while a maintenance command holds the inbox, preserves intake and reconciles without another turn/start', { timeout: 15000 }, () => withWorkspaceServer(async ({ directory, server, create, context, operation }) => {
+it('SIGKILL during a real CLI dispatch reports a stale bridge, even while a maintenance command holds the inbox, preserves intake and reconciles without another turn/start', { timeout: 90000 }, () => withWorkspaceServer(async ({ directory, server, create, context, operation }) => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-bridge-process-'))
   const harness = new WebSocketServer({ host: '127.0.0.1', port: 0 })
   await once(harness, 'listening')
@@ -46,7 +46,8 @@ it('SIGKILL during a real CLI dispatch reports a stale bridge, even while a main
     const exited = once(child, 'exit'); child.kill(signal); await exited
   }
   async function eventually(check) {
-    const deadline = Date.now() + 5000
+    // Only finds a hang: the bridge saves to disk several times before it dispatches, which took over five seconds on a slow disk.
+    const deadline = Date.now() + 30000
     while (!check()) { assert.ok(Date.now() < deadline, 'CLI bridge did not reach expected state'); await delay(10) }
   }
   try {

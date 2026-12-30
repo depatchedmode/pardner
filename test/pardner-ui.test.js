@@ -78,6 +78,26 @@ async function eventuallyStatus(host, veinId, status) {
   }
 }
 
+for (const engine of [chromium, webkit]) it(`opens a board view when a notice moves the tabs during the click in ${engine.name()}`,
+  { timeout: 30000 }, async () => {
+    await withClientWorkspace(engine, {}, async ({ page, open }) => {
+      await open()
+      const activity = page.getByRole('tab', { name: 'Activity', exact: true })
+      const { x, y, width, height } = await activity.boundingBox()
+      await page.mouse.move(x + width / 2, y + height / 2)
+      await page.mouse.down()
+      // Stands in for a notice that arrives between press and release: the release then lands outside the tab.
+      await page.locator('nav[aria-label="Workspace views"]').evaluate((nav, offset) => { nav.style.marginTop = `${offset}px` }, height * 2)
+      await page.mouse.up()
+      await page.getByRole('tab', { name: 'Activity', selected: true }).waitFor({ timeout: 5000 })
+      await page.getByRole('tabpanel', { name: 'Activity' }).getByRole('heading', { name: 'Activity' }).waitFor()
+
+      // Only the primary button opens a view.
+      await page.getByRole('tab', { name: 'Goals', exact: true }).click({ button: 'right' })
+      assert.equal(await activity.getAttribute('aria-selected'), 'true')
+    })
+  })
+
 for (const uuidAvailable of [true, false]) it(
   `uses shared browser operations with crypto.randomUUID ${uuidAvailable ? 'available' : 'unavailable'}`,
   { timeout: 120000 },

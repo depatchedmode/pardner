@@ -1043,9 +1043,9 @@ export function Workspace({ config, reloadConfiguration, session }) {
       {(doc.attribution?.summary?.activityRefreshing || doc.attribution?.summary?.review === null) && <p className="muted" role="status">Checking changes for review…</p>}
       <nav aria-label="Workspace views" data-view={view} ref={viewNav}>
         <TabsList className="workspace-tabs" aria-label="Workspace views">
-          <TabsTab value="board">Tasks</TabsTab>
-          <TabsTab value="goals">Goals</TabsTab>
-          <TabsTab value="activity">Activity</TabsTab>
+          {[['board', 'Tasks'], ['goals', 'Goals'], ['activity', 'Activity']].map(([value, label]) =>
+            // Opens on press: a notice arriving above the tabs before release moves them, and the browser then sends no click.
+            <TabsTab key={value} value={value} onMouseDown={event => { if (event.button === 0 && !event.ctrlKey) setView(value) }}>{label}</TabsTab>)}
         </TabsList>
         {view === 'board' && <>
           {actor && <button type="button" className="quiet-button my-todos" aria-pressed={todoFilter === actor}
