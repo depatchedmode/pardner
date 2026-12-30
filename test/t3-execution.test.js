@@ -1124,6 +1124,30 @@ for (const failure of [new T3Unknown('Lost reply'), new T3Busy(503), new T3Rejec
   }))
 }
 
+for (const missing of ['thread', 'run']) {
+  it(`still removes a queued run it was asked to cancel when a read meanwhile misses the ${missing}`, () => fixture(async ({ t3, open }) => {
+    const execution = open()
+    execution.enqueue(intent('first'))
+    await execution.pump(threadId)
+    const interrupt = Promise.withResolvers(), read = t3.read.bind(t3), removed = []
+    t3.interrupt = () => interrupt.promise
+    t3.cancelQueued = async (_thread, id) => { removed.push(id); t3.finish(1, 'cancelled') }
+    const cancelled = execution.cancel('first')
+    t3.read = async () => {
+      if (missing === 'thread') throw new T3Rejected('thread_not_found', 'Missing')
+      return { ...await read(), runs: [] }
+    }
+    await execution.observe(threadId).catch(error => assert.equal(error.code, 'thread_not_found'))
+    assert.equal(execution.row('first').state, 'unknown')
+    t3.read = read
+    // A cancellation refused meanwhile takes nothing over.
+    await assert.rejects(execution.cancel('first'), { code: 'INVALID_EXECUTION_STATE' })
+    interrupt.reject(new T3Rejected('thread_not_interruptible', 'Queued'))
+    await cancelled
+    assert.deepEqual(removed, [runId(1)])
+  }))
+}
+
 it('withdraws a queued retry while an earlier interrupt is still outstanding', () => fixture(async ({ t3, open }) => {
   const execution = open()
   execution.enqueue(intent('first'))
