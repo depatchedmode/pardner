@@ -20,6 +20,19 @@ async function until(ready, step) {
   for (const deadline = performance.now() + 10_000; !ready(); await delay(5)) assert.ok(performance.now() < deadline, `Timed out waiting for ${step}`)
 }
 
+/** Holds the next answer of one T3 call until `release()`; `asked()` waits for T3 to have given it. */
+function holdAnswer(transport, method) {
+  const ask = transport[method].bind(transport), late = Promise.withResolvers()
+  let answered = false
+  transport[method] = async (...input) => {
+    const reply = await ask(...input)
+    answered = true
+    await late.promise
+    return reply
+  }
+  return { asked: () => until(() => answered, `the ${method}`), release: () => late.resolve() }
+}
+
 /**
  * A real service and control ledger driving the real MCP client over HTTP against
  * a scripted T3. Polling is manual (`/pardner/control/poll`) so each step is
@@ -495,25 +508,17 @@ for (const phase of ['interrupt', 'read of a run still active', 'read of a run t
     await poll()
     await dispatch(taskId, 'run')
     await poll()
-    const { control } = server(), original = control.execution.transport, late = Promise.withResolvers()
-    const { runId } = await execution('run')
+    const { control } = server(), { runId } = await execution('run')
     // Looking the run up by its message finds nothing, as when T3 is slow to show it.
     const tool = t3.tool.bind(t3)
     t3.tool = (client, name, input) => ({ ...tool(client, name, input), ...(input.view === 'messages' ? { items: [] } : {}) })
     t3.slowInterrupt = phase === 'read of a run still active'
-    const method = phase === 'interrupt' ? 'interrupt' : 'read', ask = original[method].bind(original)
-    let answered = false
-    original[method] = async (...input) => {
-      const reply = await ask(...input)
-      answered = true
-      await late.promise
-      return reply
-    }
+    const answer = holdAnswer(control.execution.transport, phase === 'interrupt' ? 'interrupt' : 'read')
     const cancelled = control.cancel('run')
     try {
-      await until(() => answered, `the ${phase}`)
+      await answer.asked()
       await control.pair({ origin: t3.origin, pairingCode: t3.issueCode() })
-    } finally { late.resolve() }
+    } finally { answer.release() }
     await cancelled
     if (t3.slowInterrupt) t3.finish(runId, 'interrupted')
     time.offset = 60_000
@@ -527,12 +532,13 @@ for (const phase of ['interrupt', 'read of a run still active', 'read of a run t
 for (const method of ['read', 'output']) {
   it(`keeps the ${method === 'read' ? 'end' : 'output'} of a run that its T3 reports while another T3 is paired`, () => withControl(async ({ t3, api, poll, setup, dispatch, execution, server }) => {
     const taskId = await setup()
-    const other = await new FakeT3().start(), late = Promise.withResolvers()
+    const other = await new FakeT3().start()
+    let answer
     try {
       await poll()
       await dispatch(taskId, 'run')
       await poll()
-      const { control } = server(), original = control.execution.transport, { runId } = await execution('run')
+      const { control } = server(), { runId } = await execution('run')
       other.thread(THREAD)
       const unrelated = other.foreignRun(THREAD)
       assert.equal(runId, unrelated.runId, 'both servers name their run the same')
@@ -543,18 +549,11 @@ for (const method of ['read', 'output']) {
         await poll()
         assert.equal((await execution('run')).output.settled, false, 'output is read once more after the run ends')
       }
-      const ask = original[method].bind(original)
-      let answered = false
-      original[method] = async (...input) => {
-        const reply = await ask(...input)
-        answered = true
-        await late.promise
-        return reply
-      }
+      answer = holdAnswer(control.execution.transport, method)
       const pass = control.poll()
-      await until(() => answered, `the ${method}`)
+      await answer.asked()
       await control.pair({ origin: other.origin, pairingCode: other.issueCode() })
-      late.resolve()
+      answer.release()
       await pass
       await poll()
       await poll()
@@ -564,9 +563,59 @@ for (const method of ['read', 'output']) {
       assert.equal((await api('/pardner/control/executions/cancel', { id: 'run' })).code, 'INVALID_EXECUTION_STATE')
       assert.deepEqual([unrelated.status, other.interrupts], ['running', []])
     } finally {
-      late.resolve()
+      answer?.release()
       await other.stop()
     }
+  }))
+}
+
+it('keeps a submission that its T3 finds while another T3 is paired', () => withControl(async ({ t3, poll, setup, dispatch, execution, server }) => {
+  const taskId = await setup()
+  const other = await new FakeT3().start()
+  other.thread(THREAD)
+  await poll()
+  const { control } = server(), lookup = holdAnswer(control.execution.transport, 'findRequest')
+  try {
+    t3.loseNextSendReply = true
+    await dispatch(taskId, 'run')
+    const pass = control.poll()
+    await lookup.asked()
+    t3.finish(t3.threads.get(THREAD).runs[0].runId)
+    await control.pair({ origin: other.origin, pairingCode: other.issueCode() })
+    lookup.release()
+    await pass
+    await poll()
+    const found = await execution('run')
+    assert.deepEqual([found.state, found.outcome], ['terminal', 'completed'])
+    assert.deepEqual([t3.sends.length, other.sends.length], [1, 0])
+  } finally {
+    lookup.release()
+    await other.stop()
+  }
+}))
+
+for (const [method, reason] of [['read', /runtime mode is full-access/], ['environment', /T3 9\.9\.9 is not qualified/]]) {
+  it(`keeps the review that T3's ${method} reply calls for when T3 is paired again meanwhile`, () => withControl(async ({ t3, poll, setup, dispatch, execution, session, server }) => {
+    const taskId = await setup()
+    await poll()
+    const { control } = server(), answer = holdAnswer(control.execution.transport, method), { version } = t3
+    try {
+      if (method === 'read') t3.threads.get(THREAD).runtimeMode = 'full-access'
+      else t3.version = '9.9.9'
+      const pass = control.poll()
+      await answer.asked()
+      t3.threads.get(THREAD).runtimeMode = 'approval-required'
+      t3.version = version
+      await control.pair({ origin: t3.origin, pairingCode: t3.issueCode() })
+      answer.release()
+      await pass
+      await dispatch(taskId, 'held')
+      await poll()
+      assert.equal(control.environment.serverVersion, version, 'the version shown is the paired T3\'s')
+      assert.match((await session()).holds.join(), reason)
+      assert.equal((await execution('held')).state, 'queued')
+      assert.equal(t3.sends.length, 0)
+    } finally { answer.release() }
   }))
 }
 
