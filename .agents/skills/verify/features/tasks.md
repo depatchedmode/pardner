@@ -189,6 +189,8 @@ Inspect the resulting UI for presentation changes.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to
 move between Tasks, Goals and Activity. It verifies selection, focus and which
 content and filters are available.
+Another test in both browsers moves the tabs between press and release, as an
+arriving notice does, and checks that the pressed view still opens.
 It also checks the single empty-board message, the filtered empty state and
 keyboard recovery through Clear filters, and compact defaults on task cards.
 At 320px the keyboard path opens Filters from the Tasks toolbar, reaches the
