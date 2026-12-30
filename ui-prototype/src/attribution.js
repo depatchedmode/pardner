@@ -40,6 +40,13 @@ export function machineLabel(attribution, machineId) {
   return machine.personName ? `${machine.personName} · ${name}` : name
 }
 
+/** A machine in an entry's sentence, named as it is now, as a part that opens its owner's profile when that is known. */
+export function machinePart(attribution, machineId) {
+  const machine = own(attribution?.machines, machineId)
+  return { label: machineLabel(attribution, machineId), current: true, subject: 'machine', actorId: own(attribution?.personActors, machine?.personId),
+    owner: machine?.personName, removed: Boolean(machine?.removed) }
+}
+
 /**
  * The machine that relayed an unattributed change, as words: a change no machine is known to have delivered (found in
  * storage after a restart) names none, since the machine its actor names may be the one impersonated.
@@ -79,7 +86,7 @@ export function activityRows(doc) {
 }
 
 /** A sentence for an entry that cannot be put into words: one entry fails, never the list. */
-const UNDESCRIBED = { actor: 'Someone', actorCurrent: false, parts: [' made a change whose content can’t be put into words'], detail: null, excerpt: null }
+const UNDESCRIBED = { actor: 'Someone', actorLink: null, parts: [' made a change whose content can’t be put into words'], detail: null, excerpt: null }
 const safely = (describe, fallback) => (...args) => { try { return describe(...args) } catch { return fallback } }
 
 /** One change's verdict as parts (see `sentence`) and a tone: `signed`, `pending` or `flag`. */
@@ -325,34 +332,37 @@ function describeRecordOf(row, attribution) {
   if (row.entry.flags?.invalidRecord && label) {
     const name = visibleName(record.displayName)
     const detailParts = membershipClaim(record, row.claimLabels ?? claimLabels(attribution, [row.entry]), name)
-    return { actor: 'Unverified membership record', actorCurrent: false,
+    return { actor: 'Unverified membership record', actorLink: null,
       parts: name && !detailParts ? [` · ${label}: `, proposed(name)] : [` · ${label}`],
       detail: detailParts && plainText(detailParts), detailParts, excerpt: null }
   }
-  const person = id => own(attribution?.people, id) ?? 'someone'
+  const personActor = id => own(attribution?.personActors, id)
+  const person = id => ({ label: own(attribution?.people, id) ?? 'someone', current: true, subject: 'person', actorId: personActor(id) })
   const signerPerson = own(attribution?.machines, record.signer)?.personId
-  const actor = signerPerson ? person(signerPerson) : machineLabel(attribution, record.signer)
-  let parts, detail = null
+  const actorLink = signerPerson ? person(signerPerson) : null
+  const actor = actorLink?.label ?? machineLabel(attribution, record.signer)
+  let parts, detailParts = null
   switch (record.kind) {
     case 'project.genesis': parts = [' started the project']; break
-    case 'member.add': parts = [` let ${record.displayName ?? 'someone'} in as ${own(ROLE, record.role) ?? 'a member'}`]; break
-    case 'member.role': parts = [' made ', { label: person(record.subject), current: true }, ` ${own(ROLE, record.role) ?? 'a member'}`]; break
+    case 'member.add': parts = [' let ', own(attribution?.people, record.subject) ? person(record.subject) : record.displayName ?? 'someone', ` in as ${own(ROLE, record.role) ?? 'a member'}`]; break
+    case 'member.role': parts = [' made ', person(record.subject), ` ${own(ROLE, record.role) ?? 'a member'}`]; break
     case 'member.remove':
-      parts = record.subject === signerPerson ? [' left the project'] : [' removed ', { label: person(record.subject), current: true }, ' from the project']
+      parts = record.subject === signerPerson ? [' left the project'] : [' removed ', person(record.subject), ' from the project']
       break
     case 'machine.add':
       parts = record.personId === signerPerson ? [` paired a new machine${record.agentsOnly ? ' for agents only' : ''}`]
-        : [' paired a machine for ', { label: person(record.personId), current: true }, record.agentsOnly ? ', for agents only' : '']
-      detail = machineLabel(attribution, record.subject)
+        : [' paired a machine for ', person(record.personId), record.agentsOnly ? ', for agents only' : '']
+      detailParts = [machinePart(attribution, record.subject)]
       break
-    case 'machine.remove': parts = [' removed the machine ', { label: machineLabel(attribution, record.subject), current: true }]; break
-    case 'agent.name': parts = [` named an agent “${record.displayName ?? ''}”`]; break
+    case 'machine.remove': parts = [' removed the machine ', machinePart(attribution, record.subject)]; break
+    // Only its record names it here, so it isn't marked as looked up; agents keep the name they joined with.
+    case 'agent.name': parts = [' named an agent ', { label: record.displayName ?? '', current: false, subject: 'person', actorId: record.subject }]; break
     case 'profile': parts = [` updated their name to ${record.displayName ?? ''}`]; break
     // Its signer is only what the record claims, so nobody is named as its writer; the signer line names who wrote it.
-    default: return { actor: 'Someone', actorCurrent: false, parts: [' wrote a membership record Pardner doesn’t recognise'],
+    default: return { actor: 'Someone', actorLink: null, parts: [' wrote a membership record Pardner doesn’t recognise'],
       detail: typeof record.kind === 'string' && record.kind.trim() ? `Type: ${record.kind}` : null, excerpt: null }
   }
-  return { actor, actorCurrent: Boolean(signerPerson), parts, detail, excerpt: null }
+  return { actor, actorLink, parts, detail: detailParts && detailParts.map(part => part.label).join(''), detailParts, excerpt: null }
 }
 
 /** A change that wrote neither one Activity entry nor a record, as a sentence: what it altered or wrote. */
@@ -362,19 +372,20 @@ function describeChangeOf(row, attribution) {
   const { entry } = row
   const [change] = entry.changes
   const claimed = change?.claimed ?? change?.machineId
-  const actor = claimed ? machineLabel(attribution, claimed) : 'A machine'
-  if (entry.oversized) return { actor, actorCurrent: true, parts: [` made a change too large to read (${entry.ops} operations)`], detail: null, excerpt: null }
+  const actorLink = claimed ? machinePart(attribution, claimed) : null
+  const actor = actorLink?.label ?? 'A machine'
+  if (entry.oversized) return { actor, actorLink, parts: [` made a change too large to read (${entry.ops} operations)`], detail: null, excerpt: null }
   if (entry.altered?.length) {
     const others = entry.altered.length - 1
-    return { actor, actorCurrent: true, parts: [' altered an Activity entry another change signed'], detail: others > 0 ? `and ${others} more` : null, excerpt: null }
+    return { actor, actorLink, parts: [' altered an Activity entry another change signed'], detail: others > 0 ? `and ${others} more` : null, excerpt: null }
   }
-  if (entry.wrote?.unreadable?.length) return { actor, actorCurrent: true, parts: [' wrote content that can’t be read exactly as plain data'], detail: entry.wrote.unreadable.map(item => String(item?.reason ?? '')).filter(Boolean).slice(0, 3).join('; ') || null, excerpt: null }
+  if (entry.wrote?.unreadable?.length) return { actor, actorLink, parts: [' wrote content that can’t be read exactly as plain data'], detail: entry.wrote.unreadable.map(item => String(item?.reason ?? '')).filter(Boolean).slice(0, 3).join('; ') || null, excerpt: null }
   const events = entry.wrote?.events?.length ?? 0
-  if (events) return { actor, actorCurrent: true, parts: [events === 1 ? ' wrote an Activity entry that isn’t well formed' : ` wrote ${events} Activity entries in one change`], detail: null, excerpt: null }
-  if (entry.alteredContent?.length) return { actor, actorCurrent: true, parts: [' changed content another change wrote'], detail: null, excerpt: null }
-  if (change?.unusual?.deleted?.length) return { actor, actorCurrent: true, parts: [' deleted content another change wrote'], detail: null, excerpt: null }
-  if (entry.wrote?.empty) return { actor, actorCurrent: true, parts: [' made a change that wrote nothing'], detail: null, excerpt: null }
-  return { actor, actorCurrent: true, parts: [' made a change that left no Activity entry'], detail: null, excerpt: null }
+  if (events) return { actor, actorLink, parts: [events === 1 ? ' wrote an Activity entry that isn’t well formed' : ` wrote ${events} Activity entries in one change`], detail: null, excerpt: null }
+  if (entry.alteredContent?.length) return { actor, actorLink, parts: [' changed content another change wrote'], detail: null, excerpt: null }
+  if (change?.unusual?.deleted?.length) return { actor, actorLink, parts: [' deleted content another change wrote'], detail: null, excerpt: null }
+  if (entry.wrote?.empty) return { actor, actorLink, parts: [' made a change that wrote nothing'], detail: null, excerpt: null }
+  return { actor, actorLink, parts: [' made a change that left no Activity entry'], detail: null, excerpt: null }
 }
 
 const priorCheck = earlier => earlier ? 'At an earlier check' : 'At the last check'

@@ -5,6 +5,7 @@ import { chromium, webkit } from 'playwright'
 import { collectPageErrors, withClientReplicas, showTaskActions } from '../support/client-workspace.js'
 import * as A from '@automerge/automerge'
 import { alterEntry, signedWrite, unsignedWrite } from '../support/unsigned-peer.js'
+import { enrollAgentHere } from '../lib/client-projects.js'
 
 // Who made each change, on real clients in Chromium and WebKit (#197): Activity names the signing person and
 // machine, membership records appear with their signer, and a change without a valid signature is announced on
@@ -250,5 +251,58 @@ for (const engine of [chromium, webkit]) it(`keeps an unverified profile in revi
         await profile.waitFor()
       }
     } finally { await peer.repo.shutdown() }
+  })
+})
+
+for (const engine of [chromium, webkit]) it(`opens profiles from the names in ordinary Activity entries, and leaves task history plain, in ${engine.name()}`, { timeout: 120000 }, async () => {
+  await withClientReplicas(engine, { humans: ['Alice', 'Bob'] }, async ({ people: [alice, bob], newPage, eventually, project }) => {
+    await enrollAgentHere(alice.client, alice.client.project(project.id), { harnessId: 'cursor', name: 'Quill' })
+    const agent = Object.values((await alice.doc()).actors).find(actor => actor.displayName === 'Quill')
+    // An Actor only the board knows, with no person, agent or profile behind it in this project.
+    await alice.register({ id: 'helper', displayName: 'Helper' })
+    const { result } = await alice.operate('task.create', { title: 'Fix login', assignee: agent.id })
+    const { revisions } = await alice.task(result.taskId)
+    await alice.operate('task.update', { taskId: result.taskId, updates: { assignee: bob.actorId }, expectedRevisions: { assignee: revisions.assignee } })
+    await eventually(async () => (await alice.doc()).tasks[result.taskId]?.assignee === bob.actorId, 'the assignment was never saved')
+    const page = await newPage()
+    await alice.open(page)
+    await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+    const names = async entry => {
+      await entry.waitFor({ timeout: 30000 })
+      return entry.locator('.name-link').allTextContents()
+    }
+    const created = row(page, 'Alice created Fix login')
+    assert.deepEqual(await names(created), ['Alice', 'Quill'])
+    assert.deepEqual(await names(row(page, 'Alice registered Helper as an agent')), ['Alice'], 'an Actor without a profile is not a link')
+    const assigned = row(page, 'Alice assigned Fix login to Bob')
+    assert.deepEqual(await names(assigned), ['Alice', 'Bob'], 'the signer line stays plain')
+
+    // The card says who it is; a press opens that Actor's profile, and closing it returns to the name.
+    const card = page.locator('.avatar-preview:visible')
+    await created.getByRole('button', { name: 'Quill', exact: true }).hover()
+    await card.getByText(/^Agent ·/).waitFor()
+    await page.mouse.move(0, 0)
+    for (const [entry, name] of [[created, 'Quill'], [assigned, 'Bob'], [assigned, 'Alice']]) {
+      const link = entry.getByRole('button', { name, exact: true })
+      await link.focus()
+      await page.keyboard.press('Enter')
+      const dialog = page.getByRole('dialog', { name })
+      await dialog.waitFor()
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+      await dialog.waitFor({ state: 'hidden' })
+      assert.equal(await link.evaluate(node => node === document.activeElement), true, `focus returns to ${name}`)
+    }
+
+    await page.getByRole('combobox', { name: 'Show' }).selectOption('members')
+    assert.deepEqual(await names(row(page, 'Alice let Bob in as a member')), ['Alice', 'Bob'])
+    assert.deepEqual(await names(row(page, 'Alice named an agent Quill')), ['Alice', 'Quill'])
+    await page.getByRole('combobox', { name: 'Show' }).selectOption('changes')
+
+    // The task still opens from its title. Its History names people without offering a second dialog over the panel.
+    await assigned.getByRole('button', { name: 'Fix login', exact: true }).click()
+    const history = page.locator('.side-panel article.event').filter({ hasText: 'to Bob' })
+    await history.waitFor({ timeout: 30000 })
+    assert.equal(await history.locator('.event-line').innerText(), 'Alice assigned this task to Bob')
+    assert.equal(await history.getByRole('button').count(), 0)
   })
 })

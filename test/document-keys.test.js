@@ -106,7 +106,7 @@ it('an entry naming a field, status, role or type like an inherited property is 
     const moved = eventText(describeEvent({ ...event, type: 'task.update', payload: {}, changes: [{ field: 'outcome', old: null, new: name }] }, { actors: {}, tasks: {} }))
     assert.doesNotMatch(moved, /function|\[object|native code/, moved)
     const record = describeRecord({ entry: { kind: 'record', record: { kind: 'member.add', role: name, displayName: 'Dee' } } }, { machines: {} })
-    assert.doesNotMatch(record.parts.join(''), /function|\[object|native code/)
+    assert.doesNotMatch(record.parts.map(part => part.label ?? part).join(''), /function|\[object|native code/)
   }
 })
 

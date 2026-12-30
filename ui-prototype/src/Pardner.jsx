@@ -327,20 +327,22 @@ function AuthorshipNote({ attribution, changed, author, link }) {
   return note && <p className={changed ? 'comment-changed' : 'muted small'} role="note">{note}</p>
 }
 
-// A person or machine in an unverified entry: hover or focus says who it is, a press opens the profile. The name is
-// styled rather than quoted, and only a real one is a control, so a name can't pass for Pardner's own words.
+// A person, agent or machine in an entry: hover or focus says who it is, a press opens the profile. The name is
+// styled rather than quoted, and only a real one is a control, so a name can't pass for Pardner's own words. Without a
+// session (History) or an Actor it opens nothing. An agent's name read from its record is not marked as looked up now.
 function NameLink({ part, session }) {
   const actor = session?.actorsById?.[part.actorId]
-  if (!actor) return <span className="current-label" title={CURRENT_TITLE}><bdi>{part.label}</bdi></span>
+  const written = part.current === false
+  if (!actor) return written ? <bdi>{part.label}</bdi> : <span className="current-label" title={CURRENT_TITLE}><bdi>{part.label}</bdi></span>
   const machine = part.subject === 'machine'
   const state = presenceOf(session.index, actor.id)
   return <Tooltip delay={300}>
-    <TooltipTrigger type="button" className="subject name-link current-label" onClick={event => session.onOpenProfile(actor, event.currentTarget)}><bdi>{part.label}</bdi></TooltipTrigger>
+    <TooltipTrigger type="button" className={written ? 'subject name-link' : 'subject name-link current-label'} onClick={event => session.onOpenProfile(actor, event.currentTarget)}><bdi>{part.label}</bdi></TooltipTrigger>
     <TooltipContent className="avatar-preview" container={document.body} side="bottom" sideOffset={6} collisionPadding={12}>
-      <strong><bdi>{part.label}</bdi></strong>
+      <strong><bdi>{written ? actor.displayName || actor.handle || part.label : part.label}</bdi></strong>
       {machine ? part.removed && <div className="muted small">Removed from the project</div>
-        : <div className="muted small">Human · {actor.removed ? 'Removed from the project' : <span className="presence-text" data-presence={state}>{PRESENCE_LABELS[state]}</span>}</div>}
-      <div className="muted small">{machine ? 'Machine' : 'Person'} ID ending {part.shortId}</div>
+        : <div className="muted small">{actor.kind === 'agent' ? 'Agent' : 'Human'} · {actor.removed ? 'Removed from the project' : <span className="presence-text" data-presence={state}>{PRESENCE_LABELS[state]}</span>}</div>}
+      {part.shortId && <div className="muted small">{machine ? 'Machine' : 'Person'} ID ending {part.shortId}</div>}
       {machine && <div className="muted small">Opens {part.owner ? <><bdi>{part.owner}</bdi>’s</> : 'its owner’s'} profile</div>}
     </TooltipContent>
   </Tooltip>
@@ -363,7 +365,7 @@ function EventRow({ event: row, lookups, within, onTask, onVein, onGoal, session
   return (
     <article className="event" {...articleProps}>
       <p className="event-line">
-        <strong>{description.actorCurrent ? <Current>{description.actor}</Current> : description.actor}</strong>
+        <strong>{description.actorLink ? renderParts([description.actorLink], handlers) : description.actor}</strong>
         {renderParts(description.parts, handlers)}
       </p>
       {description.detail && <p className="event-detail">{renderParts(description.detailParts ?? [description.detail], handlers)}</p>}
@@ -377,7 +379,7 @@ function EventRow({ event: row, lookups, within, onTask, onVein, onGoal, session
 }
 
 /** The note Activity and History carry: what is verified, what is the author's description, and what is looked up now. */
-const CurrentLegend = () => <p className="muted current-legend">Only the signer line is verified. What an entry says is its author’s description, checked against what the change wrote where Pardner can. Names and titles marked <Current>like this</Current> are as they are now.</p>
+const CurrentLegend = ({ linked = false }) => <p className="muted current-legend">Only the signer line is verified. What an entry says is its author’s description, checked against what the change wrote where Pardner can. Names and titles {linked ? 'that are links, or marked' : 'marked'} <Current>like this</Current>{linked ? ',' : ''} are as they are now.</p>
 
 export default function Pardner() {
   const [config, setConfig] = useState(null)
@@ -1216,7 +1218,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
               <h2>Activity</h2>
               <span className="muted">Showing {visibleCount.toLocaleString()} of {feed.total.toLocaleString()}</span>
             </div>
-            {visibleCount > 0 && <CurrentLegend />}
+            {visibleCount > 0 && <CurrentLegend linked />}
             {(feed.loading || feed.refreshing || doc.activityPage?.refreshing) && <p role="status">Reading Activity…</p>}
             {feed.failure && <div role="alert"><p>{feed.failure.message}</p><button type="button" onClick={feed.retry}>Reload Activity</button></div>}
             {doc.attribution?.summary?.notDerived > 0 && <p className="muted" role="status">Reading {doc.attribution.summary.notDerived.toLocaleString()} more changes…</p>}

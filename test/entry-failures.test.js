@@ -100,7 +100,7 @@ test('a membership record of no recognised type names no writer and shows no raw
     const text = [described.actor, ...described.parts, described.detail ?? ''].join('')
     assert.equal([described.actor, ...described.parts].join(''), 'Someone wrote a membership record Pardner doesn’t recognise')
     assert.doesNotMatch(text, /Alice|undefined|null|\[object/)
-    assert.equal(described.actorCurrent, false)
+    assert.equal(described.actorLink, null)
     assert.equal(described.detail, kind === 'member.badge' ? 'Type: member.badge' : null)
   }
 })
@@ -126,7 +126,7 @@ test('invalid membership records have no performer and never name the claimed si
     const [row] = activityRows({ attribution, activity: [entry] })
     assert.equal(row.actorId, null, kind)
     const description = describeRecord(row, attribution)
-    assert.equal(description.actorCurrent, false)
+    assert.equal(description.actorLink, null)
     assert.doesNotMatch(JSON.stringify(description), /Alice|Bob/)
     if (kind !== 'member.badge') assert.equal(description.actor, 'Unverified membership record')
     if (kind === 'profile') assert.deepEqual(description.parts.at(-1), { label: 'River', proposed: true })
@@ -307,6 +307,30 @@ test('a claim links the people and machines it concerns, and never a name it onl
   assert.deepEqual(names(signerLine(attribution, entry, row.claimLabels).parts).map(part => [part.subject, part.actorId]), [['machine', 'actor-a'], ['machine', 'actor-a']])
   entry.record = { kind: 'member.role', subject: 'nobody', role: 'admin' }
   assert.deepEqual(names(describeRecord({ entry }, attribution).detailParts), [])
+})
+
+test('a valid record links the people, agents and machines it concerns', async () => {
+  const { describeChange, describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const attribution = { people: { a: 'Alice', b: 'Bobby' }, personActors: { a: 'actor-a', b: 'actor-b' },
+    machines: { laptop: { personId: 'a', personName: 'Alice', name: 'Laptop' }, desk: { personId: 'b', personName: 'Bobby', name: 'Desk', removed: true } } }
+  const links = record => {
+    const { actorLink, parts, detailParts } = describeRecord({ entry: { kind: 'record', record: { signer: 'laptop', ...record } } }, attribution)
+    return [actorLink, ...parts, ...(detailParts ?? [])].filter(part => part && typeof part !== 'string').map(part => [part.label, part.subject, part.actorId, part.current])
+  }
+  const alice = ['Alice', 'person', 'actor-a', true]
+  // Someone let in is named as they are now, or, when nobody knows them, as the record wrote it.
+  assert.deepEqual(links({ kind: 'member.add', subject: 'b', displayName: 'Bob' }), [alice, ['Bobby', 'person', 'actor-b', true]])
+  assert.deepEqual(links({ kind: 'member.add', subject: 'gone', displayName: 'Bob' }), [alice])
+  assert.deepEqual(links({ kind: 'member.role', subject: 'b', role: 'admin' }), [alice, ['Bobby', 'person', 'actor-b', true]])
+  assert.deepEqual(links({ kind: 'agent.name', subject: 'actor-agent', displayName: 'Helper' }), [alice, ['Helper', 'person', 'actor-agent', false]])
+  assert.deepEqual(links({ kind: 'machine.add', subject: 'desk', personId: 'b' }), [alice, ['Bobby', 'person', 'actor-b', true], ['Bobby · Desk', 'machine', 'actor-b', true]])
+  assert.deepEqual(links({ kind: 'machine.remove', subject: 'desk' }), [alice, ['Bobby · Desk', 'machine', 'actor-b', true]])
+  // A person nobody knows now is still described, and opens nothing.
+  assert.deepEqual(links({ kind: 'member.remove', subject: 'gone' }), [alice, ['someone', 'person', null, true]])
+  const change = machineId => describeChange({ entry: { changes: [{ machineId }] } }, attribution).actorLink
+  assert.equal(change('desk').actorId, 'actor-b')
+  assert.equal(change('outside').actorId, null)
+  assert.equal(change(undefined), null)
 })
 
 test('profile and agent proposals keep sentence-like text and embedded quotes inside the name', async () => {

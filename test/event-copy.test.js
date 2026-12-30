@@ -235,14 +235,15 @@ describe('comments and reads', () => {
   })
   it('names and titles looked up now are marked current; the time, words and values are the entry’s own', () => {
     const d = describe1(ev('task.handoff', { payload: { to: 'builder' }, comment: { commentId: 'c1', text: 'Over to you' }, changes: [ch('assignee', null, 'builder')], result: { commentId: 'c1' } }))
-    assert.equal(d.actorCurrent, true)
+    assert.deepEqual(d.actorLink, { label: 'Alice Moreno', current: true, subject: 'person', actorId: 'alice' })
     assert.deepEqual(d.parts.filter(part => typeof part !== 'string').map(part => [part.label, Boolean(part.current)]), [['Fix login', true], ['Builder', true]])
     const edited = describe1(ev('task.update', { changes: [ch('assignee', 'alice', 'builder'), ch('priority', 'p2', 'p1')] }))
     assert.equal(edited.detail, 'Assignee: Alice Moreno → Builder · Priority: P2 → P1')
-    assert.deepEqual(edited.detailParts.filter(part => typeof part !== 'string'), [{ label: 'Alice Moreno', current: true }, { label: 'Builder', current: true }])
+    assert.deepEqual(edited.detailParts.filter(part => typeof part !== 'string'), [
+      { label: 'Alice Moreno', current: true, subject: 'person', actorId: 'alice' }, { label: 'Builder', current: true, subject: 'person', actorId: 'builder' }])
     // An ID nothing names is shown as written, not as a current label.
     const unknown = describeEvent(ev('task.update', { actorId: 'ghost', taskId: 'nowhere', changes: [ch('outcome', 'a', 'abandoned')] }), lookups)
-    assert.equal(unknown.actorCurrent, false)
+    assert.equal(unknown.actorLink, null)
     assert.equal(unknown.parts.find(part => part.subject).current, undefined)
   })
   it('truncates long excerpts at 140 characters with curly quotes', () => {
@@ -320,7 +321,7 @@ describe('actors, fallbacks and lookups', () => {
     const other = ev('actor.register', { actorId: 'alice', taskId: undefined, payload: { id: 'builder', handle: 'builder', kind: 'agent' }, result: { actorId: 'builder' } })
     const d = describe1(other)
     assert.equal(sentence(d), 'Alice Moreno registered Builder as an agent')
-    assert.deepEqual(d.parts.filter(part => typeof part !== 'string'), [{ label: 'Builder', current: true }], 'the registered Actor is named as it is now, and says so')
+    assert.deepEqual(d.parts.filter(part => typeof part !== 'string'), [{ label: 'Builder', current: true, subject: 'person', actorId: 'builder' }], 'the registered Actor is named as it is now, and says so')
     assert.equal(say(ev('actor.register', { taskId: undefined, payload: { id: 'zed', handle: 'zed', displayName: 'Zed', kind: 'human' }, result: { actorId: 'zed' } })), 'Alice Moreno registered Zed as a human')
   })
   it('actor name falls back to the handle, then the id', () => {
