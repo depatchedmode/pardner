@@ -259,7 +259,12 @@ same entries.
 Membership records appear in Activity under **People and machines**: admissions,
 pairings, removals, role changes, agent names and profiles, each with the machine
 that signed it and the time a machine wrote it to the board (labelled so: the
-record's signer did not sign that time). Every CLI item carries its entry's flags,
+record's signer did not sign that time). A record whose own signature fails is
+shown as an **Unverified membership record**: it says what the record claims,
+credits nobody with it, names the machine that wrote it to the board, and is
+listed under **Any Actor** only. Known people and machines in it link to a
+profile; a name only the record proposes is highlighted and opens nothing.
+Every CLI item carries its entry's flags,
 its review state and each signer as data. When changes need review, the
 board shows a notice with **Review changes**, which opens Activity's **Needs
 review** filter. `pardner client review --project ID` lists the same changes as
