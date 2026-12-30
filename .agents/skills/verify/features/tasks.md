@@ -190,9 +190,11 @@ kept: no board is read, and focus, scroll and a half-typed comment stay as they 
 A silent connection is replaced, also when an earlier return still waits for a request.
 A return during a retry reconnects at once, and an ended session, a removal, a changed
 status or a renamed machine still shows.
-New machine names take one new connection, because boards with the old names may still
-be on their way. A board that never arrives shows after about 10 seconds, however often
-the person returns and whatever older board arrives meanwhile. An older status never
+New machine names take one new connection, also when the first project request ran out
+of time, because boards with the old names may still
+be on their way. A board that never arrives shows after about 12 seconds, however often
+the person returns and whatever older board arrives meanwhile, and an edit saved as
+that wait ends keeps the connection. An older status never
 replaces a newer one.
 Inspect the resulting UI for presentation changes.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to

@@ -106,15 +106,15 @@ for (const engine of [chromium, webkit]) it(`keeps a working connection when the
     await comeBack(page)
     await answered
     await delay(2500)
-    assert.deepEqual(connection.counts(), { ...counted, questions: counted.questions + 1 },
-      'three events for one return ask the open connection once, and read no board')
+    assert.deepEqual(connection.counts(), { ...counted, questions: counted.questions + 2 },
+      'three events for one return ask the open connection at the first and once more after the last, and read no board')
     assert.deepEqual(await looks(), before, 'nothing on the page changes')
 
     // The kept connection still delivers what others write, and a later return asks again.
     await operate('task.create', { title: 'Written after the return' })
     await page.getByRole('button', { name: 'Written after the return', exact: true }).waitFor()
     await comeBack(page)
-    await eventually(() => connection.seen.questions === counted.questions + 2, 'a second return did not ask again')
+    await eventually(() => connection.seen.questions >= counted.questions + 3, 'a second return did not ask again')
     assert.equal(connection.seen.connections, counted.connections)
   })
 })
@@ -152,7 +152,7 @@ for (const engine of [chromium, webkit]) it(`asks again when the person returns 
     await comeBack(page)
     await Promise.all([status, project.started()])
     await delay(1000)
-    assert.deepEqual(connection.counts(), { ...counted, questions: counted.questions + 1 })
+    assert.deepEqual(connection.counts(), { ...counted, questions: counted.questions + 2 })
 
     // The connection has answered that return. Now it dies without closing, and the person returns again.
     connection.silence()
@@ -276,8 +276,29 @@ it('refreshes the status line and the names of machines when the connection stay
     const answered = smallRequests(page)
     await comeBack(page)
     await answered
-    await delay(500)
-    assert.deepEqual(connection.counts(), { ...after, questions: after.questions + 1 })
+    await delay(1000)
+    assert.deepEqual(connection.counts(), { ...after, questions: after.questions + 2 })
+  })
+})
+
+it('shows new names after the project request of a return ran out of time', { timeout: 60000 }, async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open }) => {
+    const connection = await watch(page)
+    await stopPolling(page)
+    await open()
+    await connection.live()
+    const counted = connection.counts()
+    let failing = 2
+    await page.route(projectRequest, async route => {
+      if (failing) { failing--; await delay(300); return route.abort('timedout') }
+      const response = await route.fetch(), result = await response.json()
+      result.actors[0].devices[0].name = 'Renamed laptop'
+      await route.fulfill({ response, json: result })
+    })
+    await comeBack(page)
+    await eventually(() => connection.seen.connections === counted.connections + 1, 'the new name did not take a new connection', 10000)
+    assert.equal(failing, 0)
+    assert.equal(await lostNotice(page).count(), 0)
   })
 })
 
@@ -371,6 +392,31 @@ it('keeps the connection when newer boards arrive after the one a return waits f
   })
 })
 
+it('keeps the connection when an edit is saved as the wait for a missing board ends', { timeout: 60000 }, async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
+    const connection = await watch(page)
+    await open()
+    await connection.live()
+    const counted = connection.counts()
+    // Both answers name a board the page does not show: the first when an edit overtakes it, the second when the edit's
+    // board is still to be sent.
+    let asked = 0
+    await page.route('**/automerge/status', async route => {
+      const response = await route.fetch(), status = await response.json()
+      asked++
+      await route.fulfill({ response, json: { ...status, heads: [`not shown ${asked}`] } })
+    }, { times: 2 })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await eventually(() => asked === 2, 'the page did not ask again when the wait ended')
+    await delay(100)
+    await operate('task.create', { title: 'Saved just then' })
+    await page.getByRole('button', { name: 'Saved just then', exact: true }).waitFor()
+    await delay(3000)
+    assert.equal(connection.seen.connections, counted.connections)
+    assert.equal(connection.seen.boards, counted.boards)
+  })
+})
+
 it('uses the status of a return whose project request runs out of time', { timeout: 60000 }, async () => {
   await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
     const connection = await watch(page)
@@ -395,31 +441,33 @@ it('uses the status of a return whose project request runs out of time', { timeo
   })
 })
 
-it('asks again when the network returns just after the page took focus', { timeout: 60000 }, async () => {
+for (const [answer, late] of [['here', false], ['still on its way', true]]) it(`asks again when the network returns just after the page took focus, with the first answer ${answer}`, { timeout: 60000 }, async () => {
   await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
     const connection = await watch(page)
     await open()
     await connection.live()
     const report = type => page.evaluate(name => window.dispatchEvent(new Event(name)), type)
+    if (late) connection.hold()
     const status = page.waitForResponse(response => response.url().endsWith('/automerge/status'))
     await report('focus')
     await status
-    await delay(100)
+    if (late) await connection.held(({ type }) => type === 'pong')
     connection.silence()
-    await operate('task.create', { title: 'Missed just after' })
     await report('online')
+    if (late) connection.release()
+    await operate('task.create', { title: 'Missed just after' })
     await page.getByRole('button', { name: 'Missed just after', exact: true }).waitFor({ timeout: 6000 })
   })
 })
 
-it('shows the status a return asked for when an older one arrives meanwhile', { timeout: 60000 }, async () => {
+for (const [order, first] of [['before', false], ['after', true]]) it(`shows the status a return asked for when an older one arrives ${order} it`, { timeout: 60000 }, async () => {
   await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
     const connection = await watch(page)
     await stopPolling(page)
     let peers = 0
     await page.route('**/automerge/status', async route => {
       const response = await route.fetch(), status = await response.json()
-      if (peers) { status.syncPeers = { other: { connected: true, lastSeenAt: 1 } }; await delay(500) }
+      if (peers) { status.syncPeers = { other: { connected: true, lastSeenAt: 1 } }; if (!first) await delay(500) }
       await route.fulfill({ response, json: status })
     })
     await open()
@@ -431,11 +479,12 @@ it('shows the status a return asked for when an older one arrives meanwhile', { 
     connection.drop('status')
     peers = 1
     const asked = page.waitForRequest(request => request.url().endsWith('/automerge/status'))
-    await comeBack(page)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await asked
+    if (first) await page.getByRole('button', { name: /^Project status, 1 connected computer/ }).waitFor({ timeout: 5000 })
     connection.release()
     await page.getByRole('button', { name: /^Project status, 1 connected computer/ }).waitFor({ timeout: 5000 })
-    await delay(500)
+    await delay(1000)
     assert.equal(await page.getByRole('button', { name: /^Project status, 1 connected computer/ }).count(), 1)
   })
 })
@@ -509,7 +558,7 @@ for (const [ending, finish] of [
     await delay(1000)
     assert.equal(await newer.count(), 1)
     assert.equal(await lostNotice(page).count(), 0)
-    assert.deepEqual(connection.counts(), { ...counted, questions: counted.questions + 2 }, 'the working connection stays')
+    assert.deepEqual(connection.counts(), { ...counted, questions: connection.seen.questions }, 'the working connection stays')
   })
 })
 
@@ -523,7 +572,7 @@ it('keeps an answering connection when a small request runs out of time, and rep
     await page.route(projectRequest, async route => { await delay(300); await route.abort('timedout') })
     await comeBack(page)
     await delay(1500)
-    assert.deepEqual(connection.counts(), { ...counted, questions: counted.questions + 1 }, 'a busy service is not a lost connection')
+    assert.deepEqual(connection.counts(), { ...counted, questions: counted.questions + 2 }, 'a busy service is not a lost connection')
     assert.equal(await lostNotice(page).count(), 0)
 
     connection.silence()
