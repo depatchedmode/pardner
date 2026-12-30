@@ -63,7 +63,7 @@ test('one entry whose payload cannot be turned into words is shown as such, and 
   const line = signerLine({ machines }, forged)
   assert.ok(!/^Signed by/.test(line.text), line.text)
   assert.match(line.text, /^Not signed by the machine it names/)
-  assert.match(line.text, /written to the board by a change: Signed by .*machine-mallory|written to the board by a change: Signed by .*Mallory/)
+  assert.match(line.text, /; written to the board by .*(machine-mallory|Mallory)/)
   assert.equal(line.tone, 'flag')
 })
 
@@ -114,4 +114,219 @@ test('a record written under another key is said to differ from its record ID, a
   assert.doesNotMatch(record.text, /operation ID/)
   assert.equal(record.tone, 'flag')
   assert.match(line('operation').text, /written under a key other than its own operation ID/)
+})
+
+test('invalid membership records have no performer and never name the claimed signer as author', async () => {
+  const { activityRows, describeRecord, signerLine } = await import('../ui-prototype/src/attribution.js')
+  const attribution = { people: { a: 'Alice' }, personActors: { a: 'actor-a' },
+    machines: { laptop: { personId: 'a', personName: 'Alice' }, other: { personName: 'Bob' } } }
+  for (const kind of ['profile', 'member.add', 'member.role', 'member.remove', 'machine.add', 'machine.remove', 'agent.name', 'project.genesis', 'member.badge']) {
+    const entry = { kind: 'record', record: { kind, signer: 'laptop', displayName: 'River' },
+      flags: { invalidRecord: true }, changes: [{ state: 'signed', machineId: 'other' }] }
+    const [row] = activityRows({ attribution, activity: [entry] })
+    assert.equal(row.actorId, null, kind)
+    const description = describeRecord(row, attribution)
+    assert.equal(description.actorCurrent, false)
+    assert.doesNotMatch(JSON.stringify(description), /Alice|Bob/)
+    if (kind !== 'member.badge') assert.equal(description.actor, 'Unverified membership record')
+    if (kind === 'profile') assert.deepEqual(description.parts.at(-1), { label: 'River', proposed: true })
+    assert.match(signerLine(attribution, entry).text, /^Not signed by the machine it names, “Alice.*; written to the board by “Bob/)
+    if (kind === 'profile') {
+      entry.flags = {}
+      const [valid] = activityRows({ attribution, activity: [entry] })
+      assert.equal(valid.actorId, 'actor-a')
+      assert.equal(describeRecord(valid, attribution).actor, 'Alice')
+    }
+  }
+})
+
+test('unverified membership claims show the affected person, role or machine without crediting a performer', async () => {
+  const { activityRows, describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const attribution = { people: { c: 'Carol', d: 'Dana' }, machines: { m: { name: 'Tablet' } } }
+  for (const [record, expected] of [
+    [{ kind: 'member.role', subject: 'c', role: 'admin' }, 'Claims “Carol” was made an admin.'],
+    [{ kind: 'member.role', subject: 'd', role: 'member' }, 'Claims “Dana” was made a member.'],
+    [{ kind: 'member.role', subject: 'c', role: 'unknown' }, 'Claims “Carol” was given a different role.'],
+    [{ kind: 'member.add', displayName: 'River', role: 'member' }, 'Claims someone joined as a member under the name “River”.'],
+    [{ kind: 'member.add', displayName: 'River', role: 'admin' }, 'Claims someone joined as an admin under the name “River”.'],
+    [{ kind: 'member.remove', subject: 'd' }, 'Claims “Dana” was removed from the project.'],
+    [{ kind: 'machine.add', subject: 'm', personId: 'c', agentsOnly: true }, 'Claims “Tablet” was paired for “Carol”, for agents only.'],
+    [{ kind: 'machine.remove', subject: 'm' }, 'Claims “Tablet” was removed.'],
+  ]) {
+    const entry = { kind: 'record', record, flags: { invalidRecord: true }, changes: [] }
+    const [row] = activityRows({ attribution, activity: [entry] })
+    const description = describeRecord(row, attribution)
+    assert.equal(row.actorId, null)
+    assert.equal(description.actor, 'Unverified membership record')
+    assert.equal(description.detail, expected)
+  }
+})
+
+test('matching proposed names do not hide the subject of an unverified claim', async () => {
+  const { describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const attribution = { people: { c: 'Carol', d: 'Dana' }, machines: { m: { name: 'Tablet' }, n: { name: 'Laptop' } } }
+  const detail = record => describeRecord({ entry: { record, flags: { invalidRecord: true } } }, attribution).detail
+  const agentId = 'actor-' + 'a'.repeat(64)
+  assert.match(detail({ kind: 'agent.name', subject: agentId }), /aaaaaa/)
+  for (const displayName of ['River', undefined]) {
+    for (const kind of ['profile', 'member.add', 'project.genesis']) {
+      const claim = (subject, machineId) => detail({ kind, subject, machineId, displayName })
+      assert.match(claim('c', 'm'), /Carol/)
+      assert.match(claim('d', 'm'), /Dana/)
+      if (kind !== 'profile') assert.notEqual(claim('c', 'm'), claim('c', 'n'))
+    }
+    const agent = (machineId, harness) => detail({ kind: 'agent.name', machineId, harness, displayName })
+    assert.match(agent('m', 'openai-codex'), /Codex.*Tablet/)
+    assert.match(agent('n', 'anthropic-claude-code'), /Claude Code.*Laptop/)
+  }
+})
+
+test('unverified claims distinguish people absent from the directory by short ID', async () => {
+  const { describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const { generateMachineKey } = await import('../lib/machine-key.js')
+  const { machineId: id } = generateMachineKey()
+  for (const kind of ['member.add', 'member.remove', 'member.role', 'profile', 'project.genesis', 'machine.add']) {
+    const record = kind === 'machine.add' ? { kind, personId: id } : { kind, subject: id }
+    const { detail } = describeRecord({ entry: { record, flags: { invalidRecord: true } } }, {})
+    assert.ok(detail?.includes(id.slice(-6)), kind)
+    assert.ok(!detail.includes(id), kind)
+  }
+})
+
+test('unverified claims separate proposed names, missing IDs and malformed IDs from known people', async () => {
+  const { describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const detail = record => describeRecord({ entry: { record, flags: { invalidRecord: true } } }, { people: { c: 'Carol' } }).detail
+  for (const kind of ['member.add', 'project.genesis']) {
+    const record = { kind, displayName: 'Carol' }
+    assert.match(detail(record), /someone .*under the name “Carol”/)
+    assert.match(detail({ ...record, subject: 'c' }), /Claims “Carol” /)
+    for (const subject of ['bad-id', 0, {}, [], null]) {
+      assert.match(detail({ ...record, subject }), /invalid person ID.*under the name “Carol”/)
+    }
+  }
+  assert.match(detail({ kind: 'machine.add', personId: 42 }), /invalid person ID/)
+})
+
+test('unverified claims distinguish duplicate people, devices and overlapping ID endings', async () => {
+  const { activityRows, describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const ids = ['did:key:z6MkjkfFEX7NCnmPEhBUxEVHgLdZXZyyZ7vGfbNm52mConj6',
+    'did:key:z6MkjkfFEX7NCnmPEhBUxEVHgLdZXZyyZ7vGfbNm53mConj6']
+  const machines = Object.fromEntries(ids.map(id => [id, { personName: 'Alex', name: 'Laptop' }]))
+  const people = Object.fromEntries(ids.map(id => [id, 'Alex']))
+  for (const attribution of [{}, { people, machines }]) {
+    for (const kind of ['member.role', 'machine.remove', 'agent.name']) {
+      const activity = ids.map(id => ({ kind: 'record', flags: { invalidRecord: true },
+        record: { kind, subject: kind === 'agent.name' ? undefined : id, machineId: id, role: 'admin' } }))
+      const rows = activityRows({ attribution, activity })
+      const details = rows.map(row => describeRecord(row, attribution).detail)
+      assert.notEqual(details[0], details[1], kind)
+      for (const [i, id] of ids.entries()) {
+        assert.ok(details[i].includes(id.slice(-7)))
+        assert.ok(!details[i].includes(id))
+        assert.equal(rows[i].actorId, null)
+      }
+    }
+  }
+})
+
+test('the warning and claim distinguish identically named machines with the same labels', async () => {
+  const { activityRows, describeRecord, signerLine } = await import('../ui-prototype/src/attribution.js')
+  const machines = { first111111: { name: 'Laptop', personName: 'Alex' }, other222222: { name: 'Laptop', personName: 'Alex' } }
+  const attribution = { machines }
+  const entry = { kind: 'record', flags: { invalidRecord: true },
+    record: { kind: 'machine.remove', subject: 'first111111', signer: 'first111111' },
+    changes: [{ state: 'signed', machineId: 'other222222' }] }
+  const [row] = activityRows({ activity: [entry], attribution })
+  assert.match(describeRecord(row, attribution).detail, /Laptop”\u00a0\(111111\)/)
+  for (const labels of [undefined, row.claimLabels]) {
+    const line = signerLine(attribution, entry, labels)
+    assert.match(line.text, /Not signed by the machine it names, “Alex\u00a0·\u00a0Laptop”\u00a0\(111111\); written to the board by “Alex\u00a0·\u00a0Laptop”\u00a0\(222222\)/)
+    assert.equal(line.tone, 'flag')
+  }
+})
+
+test('malformed machine and agent IDs are distinct from missing IDs', async () => {
+  const { describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const detail = record => describeRecord({ entry: { record, flags: { invalidRecord: true } } }, {}).detail
+  for (const kind of ['machine.add', 'machine.remove', 'agent.name', 'member.add', 'project.genesis']) {
+    const field = kind.startsWith('machine.') ? 'subject' : 'machineId'
+    assert.doesNotMatch(detail({ kind }), /invalid/)
+    for (const value of [42, 0, null, '', {}, [], true, false, 'bad-id']) {
+      assert.match(detail({ kind, [field]: value }), /machine with an invalid ID/)
+      assert.match(detail({ kind: 'agent.name', subject: value }), /invalid agent ID/)
+    }
+  }
+})
+
+test('a malformed ID in another row cannot lengthen a displayed ID', async () => {
+  const { activityRows, describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const { generateMachineKey } = await import('../lib/machine-key.js')
+  for (const [kind, id] of [['member.remove', generateMachineKey().machineId], ['agent.name', 'actor-' + 'a'.repeat(64)]]) {
+    const activity = [id, id.slice(1)].map(subject => ({ kind: 'record', flags: { invalidRecord: true }, record: { kind, subject } }))
+    const first = entries => describeRecord(activityRows({ activity: entries, attribution: {} })[0], {}).detail
+    assert.equal(first(activity), first(activity.slice(0, 1)))
+    assert.ok(!first(activity).includes(id))
+  }
+})
+
+test('a proposed name is compared with the directory name before adding identity labels', async () => {
+  const { describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const attribution = { people: { first111111: 'Alex', other222222: 'Alex' } }
+  for (const kind of ['member.add', 'project.genesis']) {
+    const detail = (displayName, subject = 'first111111') =>
+      describeRecord({ entry: { flags: { invalidRecord: true }, record: { kind, displayName, subject } } }, attribution).detail
+    assert.doesNotMatch(detail('Alex'), /under the name/)
+    assert.match(detail('Alex (111111)'), /under the name “Alex \(111111\)”/)
+    assert.match(detail('someone with an invalid person ID', 'bad'), /under the name “someone with an invalid person ID”/)
+  }
+})
+
+test('directory names cannot be mistaken for generated labels or missing people', async () => {
+  const { describeRecord, signerLine } = await import('../ui-prototype/src/attribution.js')
+  const people = { first111111: ' Alex  Lee ', second222222: 'Alex Lee', third: 'Alex Lee (111111)', fourth: 'someone' }
+  const machines = Object.fromEntries(Object.entries(people).map(([id, name]) => [id, { name }]))
+  const directory = { people, machines }
+  const entry = subject => ({ kind: 'record', record: { kind: 'member.add', subject, signer: subject, displayName: 'Alex Lee' },
+    flags: { invalidRecord: true }, changes: [] })
+  const claim = subject => describeRecord({ entry: entry(subject) }, directory).detail
+  assert.equal(claim('first111111'), 'Claims “Alex Lee”\u00a0(111111) joined.')
+  assert.notEqual(claim('first111111'), claim('third'))
+  assert.notEqual(claim('fourth'), claim(undefined))
+  assert.notEqual(signerLine(directory, entry('first111111')).text, signerLine(directory, entry('third')).text)
+})
+
+test('a claim links the people and machines it concerns, and never a name it only proposes', async () => {
+  const { activityRows, describeRecord, signerLine } = await import('../ui-prototype/src/attribution.js')
+  const attribution = { people: { a: 'Alice' }, personActors: { a: 'actor-a' }, machines: { laptop: { personId: 'a', personName: 'Alice', name: 'Laptop' } } }
+  const entry = { kind: 'record', flags: { invalidRecord: true }, changes: [{ state: 'signed', machineId: 'laptop' }],
+    record: { kind: 'member.add', subject: 'a', machineId: 'laptop', signer: 'laptop', displayName: 'River. Signed by Alice' } }
+  const [row] = activityRows({ attribution, activity: [entry] })
+  const names = parts => parts.filter(part => typeof part !== 'string')
+  assert.deepEqual(names(describeRecord(row, attribution).detailParts).map(part => [part.label, part.subject, part.actorId, part.proposed]), [
+    ['Alice', 'person', 'actor-a', undefined], ['River. Signed by Alice', undefined, undefined, true], ['Alice\u00a0·\u00a0Laptop', 'machine', 'actor-a', undefined]])
+  assert.deepEqual(names(signerLine(attribution, entry, row.claimLabels).parts).map(part => [part.subject, part.actorId]), [['machine', 'actor-a'], ['machine', 'actor-a']])
+  entry.record = { kind: 'member.role', subject: 'nobody', role: 'admin' }
+  assert.deepEqual(names(describeRecord({ entry }, attribution).detailParts), [])
+})
+
+test('profile and agent proposals keep sentence-like text and embedded quotes inside the name', async () => {
+  const { describeRecord } = await import('../ui-prototype/src/attribution.js')
+  for (const kind of ['profile', 'agent.name']) {
+    const record = { kind, subject: 'a', displayName: 'River”. Signed by Carol' }
+    const claim = describeRecord({ entry: { record, flags: { invalidRecord: true } } }, { people: { a: 'Alex' } })
+    assert.match(claim.detail, /to “River””\. Signed by Carol”\.$/)
+  }
+})
+
+test('long shared endings stay compact and unused fields cannot change a displayed ID', async () => {
+  const { activityRows, describeRecord } = await import('../ui-prototype/src/attribution.js')
+  const details = records => activityRows({ activity: records.map(record => ({ kind: 'record', record, flags: { invalidRecord: true } })) })
+    .map(row => describeRecord(row, {}).detail)
+  const agents = ['a', 'b'].map(prefix => ({ kind: 'agent.name', subject: 'actor-' + prefix + 'a'.repeat(63) }))
+  const labels = details(agents)
+  assert.notEqual(labels[0], labels[1])
+  for (const label of labels) assert.match(label, /agent\u00a0\([^)]{1,10}\)/)
+  const target = { kind: 'member.remove', subject: 'did:key:z6MktF22LjuzTPcPkJU3vrZBBXoKwTDmb45T5ddn2ekfZH5R' }
+  const other = 'did:key:z6MkuF22LjuzTPcPkJU3vrZBBXoKwTDmb45T5ddn2ekfZH5R'
+  assert.equal(details([target, { kind: 'profile', machineId: other }, { kind: 'other', subject: other }])[0], details([target])[0])
 })

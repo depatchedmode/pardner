@@ -1,5 +1,6 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
+import { storageValue } from '../lib/workspace-values.js'
 import { chromium, webkit } from 'playwright'
 import { collectPageErrors, withClientReplicas, showTaskActions } from '../support/client-workspace.js'
 import * as A from '@automerge/automerge'
@@ -201,3 +202,53 @@ for (const engine of [chromium, webkit]) it(`a board holding an Actor that is no
       } finally { await rewrite.repo.shutdown() }
     })
   })
+
+for (const engine of [chromium, webkit]) it(`keeps an unverified profile in review without crediting either person in ${engine.name()}`, async () => {
+  await withClientReplicas(engine, { humans: ['Alice', 'Bob'] }, async ({ people: [alice, bob], newPage, project }) => {
+    const nativeUrl = `${alice.client.url.replace(/^http/, 'ws')}/pardner/client/v1/replica/${project.id}/native`
+    const { url: boardUrl } = await alice.call(`/projects/${project.id}/api/automerge/url`)
+    const signer = alice.client.registry.machineKey.machineId
+    const peer = await signedWrite({ key: bob.client.registry.machineKey, projectId: project.id, nativeUrl, boardUrl,
+      write: doc => {
+        doc.membership.fixture = storageValue({ recordId: 'fixture', kind: 'profile', subject: signer, displayName: 'River. Signed by Alice', signer })
+        doc.membership.proposal = storageValue({ recordId: 'proposal', kind: 'member.add', displayName: 'Alice', role: 'admin', signer })
+      } })
+    try {
+      const page = await newPage()
+      await alice.open(page)
+      await page.getByRole('button', { name: 'Review changes' }).click()
+      const profile = row(page, 'Claims Alice was renamed to “River. Signed by Alice” (proposed name).')
+      await profile.waitFor()
+      assert.deepEqual(await profile.locator('.event-detail bdi').allTextContents(), ['Alice', '“River. Signed by Alice” (proposed name)'])
+      // Alice is a real member, so her name opens her profile; the proposed name belongs to nobody and opens nothing.
+      const known = profile.locator('.event-detail').getByRole('button')
+      assert.deepEqual(await known.allTextContents(), ['Alice'])
+      await known.hover()
+      await page.locator('.avatar-preview:visible').getByText(`Person ID ending ${signer.slice(-6)}`).waitFor()
+      await known.focus()
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => ![...document.querySelectorAll('.avatar-preview')].some(card => card.checkVisibility()))
+      await page.keyboard.press('Enter')
+      const dialog = page.getByRole('dialog', { name: 'Alice' })
+      await dialog.waitFor()
+      await dialog.getByRole('button', { name: 'Close' }).click()
+      await dialog.waitFor({ state: 'hidden' })
+      assert.equal(await known.evaluate(node => node === document.activeElement), true)
+      const [named, wrote] = await profile.locator('.event-signer').getByRole('button').allTextContents()
+      assert.match(named, /^Alice/)
+      assert.match(wrote, /^Bob/)
+      await row(page, 'Claims someone joined as an admin under the name “Alice” (proposed name).').waitFor()
+      assert.equal(await profile.locator('.event-line').innerText(), 'Unverified membership record · Profile name')
+      assert.match(await profile.locator('.event-signer').innerText(), /Not signed.*Alice.*written to the board by Bob/)
+      const filter = page.getByRole('combobox', { name: 'Performed by' })
+      const labels = await filter.locator('option').allInnerTexts()
+      for (const person of ['Alice', 'Bob']) {
+        await filter.selectOption({ label: labels.find(label => label.startsWith(person + ' ·')) })
+        await page.locator('.activity .empty').waitFor()
+        assert.equal(await profile.count(), 0)
+        await filter.selectOption({ label: 'Any Actor' })
+        await profile.waitFor()
+      }
+    } finally { await peer.repo.shutdown() }
+  })
+})

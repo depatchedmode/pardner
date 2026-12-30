@@ -8,6 +8,19 @@ Chromium and WebKit) and the `client review` test in `test/client-cli.test.js`
 (in `test:cli`). `scripts/signing-benchmark.js` measures the costs; it is not a
 gate.
 
+- **Unverified membership records.** Review shows the claimed person, role or
+  machine as a claim without crediting a performer. Matching proposed names
+  retain their subjects. Duplicate labels and shared ID endings get distinct
+  IDs in the loaded list. Missing and malformed subjects are distinguished
+  from known members. Invalid IDs cannot lengthen other labels. Claims and
+  signer warnings distinguish machines with identical names, and proposed
+  names are compared with directory names after whitespace normalization.
+  Only displayed fields affect short IDs, and long shared endings use compact
+  list-local numbers (`entry-failures`).
+  Known people and machines are links with a hover card that open a profile;
+  a name only the record proposes is italic and highlighted, is announced as
+  proposed and opens nothing (Chromium and WebKit). The
+  signer line still identifies the board writer (`signed-changes-ui`).
 - **Primitives.** A signature covers `pardner/change/v1`, the project ID's 32
   bytes and the raw change hash, verifies only under its key, project and change,
   and is deterministic. A machine actor is the machine ID's 16-byte digest and 8

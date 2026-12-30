@@ -661,3 +661,35 @@ it('reads the Activity of the operations that wrote a vein’s and a goal’s fi
     }
   })
 })
+
+it('invalid membership records stay visible without a performer, including after a legacy index is reopened', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-record-actor-'))
+  const path = join(directory, ACTIVITY_INDEX_FILE)
+  let index = new ActivityIndex(path)
+  try {
+    const build = async () => {
+      const log = new ChangeLog({ store: index })
+      log.add({ v: DERIVATION_VERSION, hash: 'a'.repeat(64), kind: 'records', time: 1,
+        records: ['valid', 'invalid'].map(key => ({ key, record: { recordId: key, kind: 'profile', signer: 'alice' } })) })
+      await index.update(log, { stateOf: () => ({ state: 'signed', machineId: 'bob' }),
+        recordValid: record => record.recordId === 'valid' }, entry => entry.record.signer)
+    }
+    await build()
+    assert.deepEqual(index.page({ actor: 'alice' }).entries.map(entry => entry.key), ['valid'])
+    assert.equal(index.page({ show: 'review' }).total, 1)
+    assert.equal(index.page({ actor: 'bob' }).total, 0)
+    // Version 3 filed both records under the named machine's owner.
+    index.db.exec("UPDATE rows SET actor = 'alice'")
+    index.setMeta.run('evidence', `3:${DERIVATION_VERSION}:fixture`)
+    index.close()
+    index = new ActivityIndex(path)
+    index.restore('fixture')
+    assert.equal(index.published, false)
+    await build()
+    assert.equal(index.page({ actor: 'alice', show: 'review' }).total, 0)
+    assert.equal(index.page({ show: 'review' }).entries[0].key, 'invalid')
+  } finally {
+    index.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})

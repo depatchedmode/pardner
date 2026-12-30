@@ -9,7 +9,9 @@ import { boardIds, createOperationId } from './operation-id.js'
 import { createConnection, loadConfiguration, websocketUrl } from './connection.js'
 import { AgentSetupDialog, TaskAgentRuns } from './ControlPane.jsx'
 import ClientApp from './ClientApp.jsx'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ui-sdk/react/tooltip'
 import { AvatarStack } from './Avatar.jsx'
+import { PRESENCE_LABELS, presenceOf } from './presence.js'
 import RecordConflicts from './RecordConflicts.jsx'
 import { disputedOutcomeText } from './record-conflicts.js'
 import { BoardStatus, PendingReplication } from './BoardStatus.jsx'
@@ -308,6 +310,9 @@ function renderParts(parts, handlers = {}) {
   return parts.map((part, index) => {
     if (typeof part === 'string') return part
     if (part.status) return <span key={index} className="record-status" data-status={part.status}>{part.label}</span>
+    // The marks a screen reader hears, and a copy keeps, where the eye has the highlight.
+    if (part.proposed) return <bdi key={index} className="proposed-name"><span className="visually-hidden">“</span>{part.label}<span className="visually-hidden">” (proposed name)</span></bdi>
+    if (part.subject === 'person' || part.subject === 'machine') return <NameLink key={index} part={part} session={handlers.session} />
     const open = part.subject && handlers[part.subject]
     if (open && !part.missing) {
       return <button key={index} type="button" className={part.current ? 'subject current-label' : 'subject'} title={part.current ? CURRENT_TITLE : undefined}
@@ -322,29 +327,48 @@ function AuthorshipNote({ attribution, changed, author, link }) {
   return note && <p className={changed ? 'comment-changed' : 'muted small'} role="note">{note}</p>
 }
 
+// A person or machine in an unverified entry: hover or focus says who it is, a press opens the profile. The name is
+// styled rather than quoted, and only a real one is a control, so a name can't pass for Pardner's own words.
+function NameLink({ part, session }) {
+  const actor = session?.actorsById?.[part.actorId]
+  if (!actor) return <span className="current-label" title={CURRENT_TITLE}><bdi>{part.label}</bdi></span>
+  const machine = part.subject === 'machine'
+  const state = presenceOf(session.index, actor.id)
+  return <Tooltip delay={300}>
+    <TooltipTrigger type="button" className="subject name-link current-label" onClick={event => session.onOpenProfile(actor, event.currentTarget)}><bdi>{part.label}</bdi></TooltipTrigger>
+    <TooltipContent className="avatar-preview" container={document.body} side="bottom" sideOffset={6} collisionPadding={12}>
+      <strong><bdi>{part.label}</bdi></strong>
+      {machine ? part.removed && <div className="muted small">Removed from the project</div>
+        : <div className="muted small">Human · {actor.removed ? 'Removed from the project' : <span className="presence-text" data-presence={state}>{PRESENCE_LABELS[state]}</span>}</div>}
+      <div className="muted small">{machine ? 'Machine' : 'Person'} ID ending {part.shortId}</div>
+      {machine && <div className="muted small">Opens {part.owner ? <><bdi>{part.owner}</bdi>’s</> : 'its owner’s'} profile</div>}
+    </TooltipContent>
+  </Tooltip>
+}
+
 // One Activity entry as a plain sentence, derived from the change that wrote it (lib/activity.js on the service):
 // what it shows is what that change wrote, and its signer line is that change's own verdict. Names and titles are
 // looked up now and marked so. Activity passes handlers so subjects become buttons; History passes none and stays
 // plain text.
-function EventRow({ event: row, lookups, within, onTask, onVein, onGoal, formatTime, ...articleProps }) {
+function EventRow({ event: row, lookups, within, onTask, onVein, onGoal, session, formatTime, ...articleProps }) {
   const { attribution } = lookups
   const { entry } = row
   const description = entry.kind === 'record' ? describeRecord(row, attribution) : entry.kind === 'unrecognised' ? describeChange(row, attribution)
     : describeEvent(entry.shows ?? {}, lookups, { within })
-  const signer = signerLine(attribution, entry)
+  const signer = signerLine(attribution, entry, row.claimLabels)
   const when = new Date(row.timestamp || 0)
   // A time a date cannot show is unknown, never a failure of the row.
   const timed = Boolean(row.timestamp) && Number.isFinite(when.getTime())
-  const handlers = { task: onTask, vein: onVein, goal: onGoal }
+  const handlers = { task: onTask, vein: onVein, goal: onGoal, session }
   return (
     <article className="event" {...articleProps}>
       <p className="event-line">
         <strong>{description.actorCurrent ? <Current>{description.actor}</Current> : description.actor}</strong>
         {renderParts(description.parts, handlers)}
       </p>
-      {description.detail && <p className="event-detail">{renderParts(description.detailParts ?? [description.detail])}</p>}
+      {description.detail && <p className="event-detail">{renderParts(description.detailParts ?? [description.detail], handlers)}</p>}
       {description.excerpt && <p className="event-detail">{description.excerpt}</p>}
-      {signer && <p className="event-signer" data-tone={signer.tone}>{signer.text}</p>}
+      {signer && <p className="event-signer" data-tone={signer.tone}>{renderParts(signer.parts, handlers)}</p>}
       {/* A record's own signature covers the record, not this time: it is when a machine wrote it to the board. */}
       {timed ? <time dateTime={when.toISOString()} title={entry.kind === 'record' ? `${when.toLocaleString()}: when a machine wrote this record to the board. The record’s signer didn’t sign this time.` : when.toLocaleString()}>
         {entry.kind === 'record' ? `Written to the board ${formatTime(when)}` : formatTime(when)}</time> : <time className="muted">Time unknown</time>}
@@ -1216,6 +1240,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
                     onTask={(element, id) => openPanel(element, () => { setCreating(false); setSelected(id) })}
                     onVein={openVein}
                     onGoal={openGoal}
+                    session={session}
                   />
                 </Fragment>
               )
