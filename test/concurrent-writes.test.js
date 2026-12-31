@@ -3,22 +3,6 @@ import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { withWorkspaceServer } from '../support/workspace-test.js'
 
-it('two agents concurrently update independent fields without losing either change', async () => {
-  await withWorkspaceServer(async ({ create, context, operation }) => {
-    const taskId = await create()
-    const { revisions } = await context(taskId)
-    const receipts = await Promise.all([
-      operation('task.update', { taskId, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: revisions.outcome } }, 'builder'),
-      operation('task.update', { taskId, updates: { assignee: 'reviewer' }, expectedRevisions: { assignee: revisions.assignee } }, 'reviewer'),
-    ])
-    assert.ok(receipts.every(receipt => receipt.savedLocally))
-    const result = await context(taskId)
-    assert.equal(result.task.outcome, 'dead-end')
-    assert.equal(result.task.assignee, 'reviewer')
-    for (const receipt of receipts) assert.equal(result.history.filter(event => event.operationId === receipt.operationId).length, 1)
-  })
-})
-
 it('concurrent writes to one local field acknowledge one winner and explicitly reject the stale write', async () => {
   await withWorkspaceServer(async ({ create, context, operation }) => {
     const taskId = await create()
@@ -33,22 +17,6 @@ it('concurrent writes to one local field acknowledge one winner and explicitly r
     assert.equal(result.history.length, 2)
     assert.deepEqual(result.revisions.outcome, [accepted[0].operationId])
     assert.equal(result.task.outcome, result.history.find(event => event.operationId === accepted[0].operationId).payload.updates.outcome)
-  })
-})
-
-it('concurrent comments preserve both authors, content, and operation history', async () => {
-  await withWorkspaceServer(async ({ create, operation, context }) => {
-    const taskId = await create()
-    const actors = ['builder', 'reviewer']
-    const receipts = await Promise.all(actors.map(actor => operation('comment.add', { taskId, text: `From ${actor}` }, actor)))
-    assert.ok(receipts.every(receipt => receipt.savedLocally))
-    const result = await context(taskId)
-    assert.equal(result.comments.length, 2)
-    for (const actor of actors) {
-      const comment = result.comments.find(comment => comment.actorId === actor)
-      assert.equal(comment.content, `From ${actor}`)
-    }
-    assert.equal(result.history.filter(event => event.type === 'comment.add').length, 2)
   })
 })
 

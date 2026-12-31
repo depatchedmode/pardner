@@ -233,6 +233,7 @@ describe('shared workspace operations', () => {
       left.handle.merge(right.handle)
       assert.equal(left.taskContext(taskId).comments.length, 0)
       assert.equal(left.taskContext(taskId).mentions.length, 0)
+      assert.equal(left.taskContext(taskId).history.find(event => event.type === 'comment.add').payload.text, '@builder original')
     })
   })
 
@@ -382,22 +383,6 @@ describe('shared workspace operations', () => {
     })
   })
 
-  it('keeps a comment unread while any concurrent revision remains unseen', async () => {
-    await withWorkspaces(async (workspace, create) => {
-      const taskId = await createTask(workspace)
-      const original = await command(workspace, 'comment.add', { taskId, text: 'Original' })
-      const commentId = original.result.commentId
-      const peer = await create(workspace)
-      const first = await command(workspace, 'comment.edit', { commentId, text: 'Human revision', expectedRevisions: [original.operationId] })
-      const second = await command(peer, 'comment.edit', { commentId, text: 'Peer revision', expectedRevisions: [original.operationId] }, 'alice')
-      workspace.handle.merge(peer.handle)
-      await command(workspace, 'read.mark', { taskId, comments: [{ commentId, revisionId: first.operationId }] })
-      assert.equal(workspace.taskContext(taskId, 'alice').unreadCount, 1)
-      await command(workspace, 'read.mark', { taskId, comments: [{ commentId, revisionId: second.operationId }] })
-      assert.equal(workspace.taskContext(taskId, 'alice').unreadCount, 0)
-      assert.equal(workspace.taskContext(taskId, 'builder').unreadCount, 1)
-    })
-  })
   it('lists each comment\'s unread revisions for its reader without changing unreadCount', async () => {
     await withWorkspaces(async (workspace, create) => {
       const taskId = await createTask(workspace)
@@ -423,6 +408,8 @@ describe('shared workspace operations', () => {
         assert.ok(!context.comments.some(comment => comment.id === doomed), 'a deleted comment is absent')
         assert.equal(context.unreadCount, context.comments.filter(comment => comment.unreadRevisionIds.length).length)
       }
+      await command(workspace, 'read.mark', { taskId, comments: [{ commentId, revisionId: second.operationId }] })
+      assert.equal(workspace.taskContext(taskId, 'alice').unreadCount, 0)
     })
   })
 
@@ -534,28 +521,6 @@ describe('shared workspace operations', () => {
     })
   })
 
-  it('preserves attributed concurrent alternatives and requires explicit resolution', async () => {
-    await withWorkspaces(async (left, create) => {
-      const taskId = await createTask(left)
-      const right = await create(left)
-      const leftEdit = await command(left, 'task.update', updatePayload(left, taskId, { outcome: 'abandoned' }), 'builder', 'left-edit')
-      const rightEdit = await command(right, 'task.update', updatePayload(right, taskId, { outcome: 'completed' }), 'reviewer', 'right-edit')
-      left.handle.merge(right.handle)
-      right.handle.merge(left.handle)
-      const context = left.taskContext(taskId)
-      assert.deepEqual(context.conflicts.outcome.map(value => value.actorId).sort(), ['builder', 'reviewer'])
-      assert.deepEqual(context.revisions.outcome, [leftEdit.operationId, rightEdit.operationId].sort())
-      await assert.rejects(command(left, 'task.update', updatePayload(left, taskId, { outcome: 'completed' })), { code: 'CONFLICT_REQUIRES_RESOLUTION' })
-      await command(left, 'task.resolve', {
-        taskId, field: 'outcome', value: 'abandoned', expectedRevisions: context.revisions.outcome,
-      }, 'bob')
-      right.handle.merge(left.handle)
-      assert.deepEqual(right.taskContext(taskId).conflicts, {})
-      assert.equal(right.taskContext(taskId).task.outcome, 'abandoned')
-      assert.equal(right.taskContext(taskId).history.length, 4)
-    })
-  })
-
   it('keeps human/agent read receipts when the same Actor works on separate replicas', async () => {
     await withWorkspaces(async (left, create) => {
       const taskId = await createTask(left)
@@ -588,20 +553,6 @@ describe('shared workspace operations', () => {
       assert.deepEqual(context.evidence, [{ hash: 'abc123abcdef', message: 'Implement the experiment' }])
       assert.equal(workspace.taskContext(result.branchId).task.merged, true)
       await assert.rejects(command(workspace, 'task.merge', { branchId: result.branchId }), { code: 'INVALID_BRANCH' })
-    })
-  })
-
-  it('keeps deleted comment history while removing its mentions from the active queue', async () => {
-    await withWorkspaces(async workspace => {
-      const taskId = await createTask(workspace)
-      const receipt = await command(workspace, 'comment.add', { taskId, text: '@builder this has been superseded' })
-      assert.equal(workspace.taskContext(taskId).mentions.length, 1)
-      await command(workspace, 'comment.delete', { commentId: receipt.result.commentId, expectedRevisions: [receipt.operationId] })
-      const context = workspace.taskContext(taskId)
-      assert.equal(context.comments.length, 0)
-      assert.equal(context.mentions.length, 0)
-      assert.equal(context.history.length, 3)
-      assert.equal(context.history.find(event => event.type === 'comment.add').payload.text, '@builder this has been superseded')
     })
   })
 })

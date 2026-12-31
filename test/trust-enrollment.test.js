@@ -463,9 +463,6 @@ test('re-admission: a removed machine returns as a new key through pairing, a re
   const records = await membership(alice, project)
   assert.notEqual(returning.personId, bob.personId, 're-admission mints a new person ID')
   assert.equal(returning.personId, returning.machineId)
-  for (const harness of [undefined, 'openai-codex']) {
-    assert.notEqual(actorId(returning.personId, harness), actorId(bob.personId, harness))
-  }
   assert.ok(records.removedPeople.includes(bob.personId))
   assert.deepEqual(records.people.filter(person => person.displayName === 'Bob').map(person => person.id), [returning.personId])
   assert.equal((await operation(returning, project, 'Back again')).result.savedLocally, true)

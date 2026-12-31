@@ -268,24 +268,18 @@ class ControllerTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 module.main(['status', '--home', str(self.home), '--agent', AGENT])
 
-    def test_actor_guard_failures_preserve_the_json_error_envelope(self):
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with patch.object(module, 'Controller', return_value=self.control), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            code = module.main(['cli', '--home', str(self.home), '--agent', AGENT, '--', 'serve'])
-        self.assertEqual(code, 1)
-        result = json.loads(stdout.getvalue())
-        self.assertFalse(result['success'])
-        self.assertEqual(result['error']['code'], 'INVALID_ARGUMENT')
-        self.assertIn('Control runtime:', stderr.getvalue())
-
     def test_usage_refusals_and_unavailable_service_have_distinct_codes(self):
         def run(args):
-            stdout = io.StringIO()
+            stdout, stderr = io.StringIO(), io.StringIO()
             with patch.object(module, 'Controller', return_value=self.control), contextlib.redirect_stdout(stdout), \
-                    contextlib.redirect_stderr(io.StringIO()):
+                    contextlib.redirect_stderr(stderr):
                 self.assertEqual(module.main(args), 1)
-            return json.loads(stdout.getvalue())['error']['code']
+            result = json.loads(stdout.getvalue())
+            self.assertFalse(result['success'])
+            self.assertIn('Control runtime:', stderr.getvalue())
+            return result['error']['code']
         for args in [['cli', '--home', str(self.home), '--', 'tasks'],
+                     ['cli', '--home', str(self.home), '--agent', AGENT, '--', 'serve'],
                      ['cli', '--home', str(self.home), '--agent', AGENT, '--', 'tasks', '--server', 'http://elsewhere']]:
             with self.subTest(args=args):
                 self.assertEqual(run(args), 'INVALID_ARGUMENT')

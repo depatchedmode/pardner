@@ -51,16 +51,6 @@ it('a UI subscriber receives a complete initial snapshot with registered Actors'
   })
 })
 
-it('HTTP task creation broadcasts the new task and its attributed operation', async () => {
-  await withSubscribers(1, async ({ clients, operation }) => {
-    const receipt = await operation('task.create', { title: 'Broadcast task' }, 'builder')
-    assert.equal(receipt.savedLocally, true)
-    const { doc } = await clients[0].next('document-update')
-    assert.equal(doc.tasks[receipt.result.taskId].title, 'Broadcast task')
-    assert.equal(doc.operations[receipt.operationId].actorId, 'builder')
-  })
-})
-
 it('HTTP edits broadcast changed fields and their revision IDs', async () => {
   await withSubscribers(1, async ({ clients, create, update }) => {
     const taskId = await create()
@@ -85,15 +75,6 @@ it('HTTP comments broadcast complete content and author', async () => {
   })
 })
 
-it('every connected UI subscriber receives the same document broadcast', async () => {
-  await withSubscribers(2, async ({ clients, create }) => {
-    const taskId = await create({ title: 'Shared broadcast' })
-    const messages = await Promise.all(clients.map(client => client.next('document-update')))
-    assert.equal(messages[0].doc.tasks[taskId].title, 'Shared broadcast')
-    assert.deepEqual(messages[0].doc, messages[1].doc)
-  })
-})
-
 it('publishes one full board view for a burst of document and attribution notifications', async () => {
   await withSubscribers(2, async ({ server, clients, operation }) => {
     const getDoc = server.store.getDoc.bind(server.store)
@@ -114,6 +95,7 @@ it('publishes one full board view for a burst of document and attribution notifi
     assert.equal(receipt.savedLocally, true)
     const { doc } = await clients[0].next('document-update')
     assert.equal(doc.tasks[receipt.result.taskId].title, 'After the burst')
+    assert.equal(doc.operations[receipt.operationId].actorId, 'builder')
   })
 })
 

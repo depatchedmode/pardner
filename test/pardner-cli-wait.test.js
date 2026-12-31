@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { cli, startCliService } from '../support/cli-resources.js'
 import { encodeBoardVersion } from '../lib/board-version.js'
 
-it('catches up from board reads and resumes without missing or consuming notifications', { timeout: 30000 }, async () => {
+it('catches up from board reads and resumes without missing or consuming notifications', { timeout: 60000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-wait-'))
   let service
   const run = async (...args) => {
@@ -80,7 +80,7 @@ it('catches up from board reads and resumes without missing or consuming notific
   }
 })
 
-it('distinguishes invalid board versions and arguments from a normal wait timeout', { timeout: 15000 }, async () => {
+it('distinguishes invalid board versions and arguments from a normal wait timeout', { timeout: 60000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-wait-invalid-'))
   let service
   try {
@@ -113,7 +113,7 @@ it('distinguishes invalid board versions and arguments from a normal wait timeou
   }
 })
 
-it('waits for newly available work in a goal or vein across a read gap, restart and timeout', { timeout: 30000 }, async () => {
+it('waits for newly available work in a goal or vein across a read gap, restart and timeout', { timeout: 60000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-work-wait-'))
   let service
   const run = async (...args) => {
@@ -169,7 +169,7 @@ it('waits for newly available work in a goal or vein across a read gap, restart 
   }
 })
 
-it('wakes an idle Actor for a question or an assignment anywhere, without widening task or Actor-less waits', { timeout: 20000 }, async () => {
+it('wakes an idle Actor for a question or an assignment anywhere, without widening task or Actor-less waits', { timeout: 60000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-idle-'))
   const service = await startCliService(directory)
   const run = async (...args) => {

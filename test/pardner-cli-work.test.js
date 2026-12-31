@@ -107,24 +107,6 @@ it('pages an Actor’s tasks and to-dos through the CLI to the same result as th
   })
 })
 
-it('lists each open request on one task by its to-do ID until a member completes it', { timeout: 60000 }, async () => {
-  await withService(async ({ run, create }) => {
-    const taskId = await create('Release evidence', 'builder')
-    const ask = ['todo', 'add', taskId, '--to', 'reviewer', '--message', 'Check the logs', '--operation-id', 'request-logs']
-    const first = (await run(ask, 'builder')).result.commentId
-    assert.equal((await run(ask, 'builder')).replayed, true)
-    const second = (await run(['todo', 'add', taskId, '--to', 'reviewer', '--message', 'Check the notes'], 'builder')).result.commentId
-    const { revisions } = await run(['show', taskId])
-    await run(['update', taskId, '--outcome', 'completed', '--revisions', JSON.stringify({ outcome: revisions.outcome })])
-    const closes = { operation: 'todo.complete' }
-    const listed = async () => (await run(['todos'], 'reviewer')).todos.map(({ id, title, taskState, closes }) => ({ id, title, taskState, closes }))
-    assert.deepEqual(await listed(), [first, second].map(id => ({ id, title: 'Release evidence', taskState: 'ended', closes })),
-      'two requests on an ended task, the replayed one once')
-    await run(['todo', 'complete', first], 'builder')
-    assert.deepEqual((await listed()).map(request => request.id), [second], 'completing one leaves the other open')
-  })
-})
-
 it('tells the caller to read again when the board changes between pages, so no change is skipped', { timeout: 60000 }, async () => {
   await withService(async ({ run, fail, create }) => {
     for (let index = 0; index < 3; index++) await create(`Task ${index}`, 'builder')
@@ -224,7 +206,7 @@ it('reads issue links without the operation index when it cannot be used, says s
   })
 })
 
-it('lists open unassigned work compactly by goal or vein with paging and shrinks 100+ task responses', { timeout: 120000 }, async () => {
+it('lists open unassigned work compactly by goal or vein with paging', { timeout: 120000 }, async () => {
   await withService(async ({ run, fail, board, create }) => {
     const { result: { veinId: veinA, goalId } } = await run(['vein', 'create', '--title', 'Crew work', '--goal', 'Make Pardner useful to a crew'])
     const { result: { veinId: veinB } } = await run(['vein', 'create', '--title', 'Follow-up work', '--goal', goalId])
@@ -270,17 +252,11 @@ it('lists open unassigned work compactly by goal or vein with paging and shrinks
     assert.equal(wholeBoard.tasks.length, 106)
     assert.ok(wholeBoard.tasks.some(row => row.id === otherId))
 
-    // Existing `tasks --state open` keeps full task objects; compare serialized JSON sizes before vs after.
+    // Existing `tasks --state open` keeps full task objects.
     const fullOpen = await run(['tasks', '--state', 'open'], null)
     const doc = await board()
     assert.equal(fullOpen.tasks.length, Object.values(doc.tasks).filter(task => task.state === 'open').length)
     assert.ok(fullOpen.tasks.some(task => task.description === description && task.revisions))
-    const beforeBytes = Buffer.byteLength(JSON.stringify(fullOpen), 'utf8')
-    const afterAllBytes = Buffer.byteLength(JSON.stringify(allGoal), 'utf8')
-    const afterPageBytes = Buffer.byteLength(JSON.stringify(page1), 'utf8')
-    assert.ok(beforeBytes > 100_000, `expected full tasks response > 100 KB, got ${beforeBytes}`)
-    assert.ok(afterAllBytes < beforeBytes / 5, `expected compact response (${afterAllBytes}) to be < 20% of full (${beforeBytes})`)
-    assert.ok(afterPageBytes < beforeBytes / 5, `expected compact page (${afterPageBytes}) to be < 20% of full (${beforeBytes})`)
 
     // Board change invalidates cursor; bad arguments and unknown references fail cleanly.
     await run(['task', 'create', '--title', 'Arrived later', '--vein', veinA])

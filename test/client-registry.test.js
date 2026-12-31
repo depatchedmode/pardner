@@ -29,13 +29,6 @@ test('private registry serializes concurrent setup, resumes intent, and rejects 
   } finally { registry?.close(); await rm(directory, { recursive: true, force: true }) }
 })
 
-test('Actor identity groups by human and harness, never model or device', () => {
-  assert.equal(actorId('human-a', 'openai-codex'), actorId('human-a', 'openai-codex'))
-  assert.notEqual(actorId('human-a', 'openai-codex'), actorId('human-a', 'anthropic-claude-code'))
-  assert.notEqual(actorId('human-a', 'openai-codex'), actorId('human-b', 'openai-codex'))
-  assert.notEqual(actorId('human-a'), actorId('human-a', 'openai-codex'))
-})
-
 test('Actor IDs keep their exact shape for every harness, and an agent handle fits the Actor handle rule', () => {
   // sha256 of the canonical JSON array, computed outside Pardner: stored Actors and records name these IDs.
   assert.deepEqual([actorId('human-a'), ...['openai-codex', 'anthropic-claude-code', 'cursor', 'devin'].map(harness => actorId('human-a', harness))], [

@@ -34,7 +34,6 @@ it('a register whose operation ID is __proto__, written by a change in review, d
     const doc = hub.getDoc()
     assert.ok(Array.isArray(doc.activity) && doc.activity.length > 0, 'Activity loads')
     const registers = doc.attribution.registers
-    assert.equal(Object.getPrototypeOf(JSON.parse(JSON.stringify({}))), Object.prototype)
     const title = JSON.parse(JSON.stringify(registers))[`threadFields:${result.taskId}:title`]
     assert.ok(title && Object.hasOwn(title, '__proto__'), 'the value is listed under its own operation ID')
     assert.equal(title.__proto__.changedBy[0].change, hash)

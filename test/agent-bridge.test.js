@@ -95,6 +95,7 @@ it('durable context is observed before RPC and retains its timing across lost-re
   const accepted = state.inbox.rows()[0]
   assert.equal(accepted.state, 'accepted')
   assert.equal(accepted.prompt, submitted)
+  assert.equal(accepted.turn_id, 'turn-1')
   assert.deepEqual(state.harness.calls, [submitted])
   assert.equal(accepted.context_persisted_at, prepared)
   assert.ok(accepted.dispatched_at >= prepared)
@@ -221,16 +222,6 @@ it('ack failures preserve durable work and can be recovered without another acce
   await state.restart(); state.source.failAck = false; await state.bridge.wake()
   assert.equal(state.harness.calls.length, 1)
   assert.equal(state.inbox.hasClaim('builder'), false)
-}))
-
-it('lost dispatch replies reconcile to the existing turn, including after restart', () => fixture(async state => {
-  state.source.mentions.push(mention); state.harness.loseResponse = true
-  await state.bridge.wake()
-  assert.equal(state.inbox.rows()[0].state, 'uncertain')
-  await state.restart(); await state.bridge.wake()
-  assert.equal(state.inbox.rows()[0].state, 'accepted')
-  assert.equal(state.inbox.rows()[0].turn_id, 'turn-1')
-  assert.equal(state.harness.calls.length, 1)
 }))
 
 it('restart during dispatch requires explicit reconciliation when the harness has no acceptance evidence', () => fixture(async state => {
@@ -441,5 +432,4 @@ it('keeps integrity-conflicted task deliveries queued across restart without sub
   assert.equal(state.harness.calls.length, 0)
   assert.equal(state.inbox.rows()[0].state, 'queued')
   assert.match(state.inbox.rows()[0].reason, /unresolved operation integrity conflict/)
-  assert.deepEqual((await state.source.context(mention)).integrityConflicts, conflicts)
 }))

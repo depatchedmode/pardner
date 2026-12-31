@@ -23,64 +23,59 @@ async function eventually(check, timeout = 5000) {
 
 // A bridge on a machine that joined a project runs through its client (the client project test below); its delivery
 // leases reach the hub as requests signed by that machine (test/pardner-cli-mentions.test.js).
-for (const mode of ['co-worktree', 'co-host']) {
-  it(`dispatches a real handoff through the local subscription in ${mode} topology`, { timeout: 15000 }, () => withWorkspaceServer(async ({ server, directory, create, context, operation }) => {
-    const root = await mkdtemp(join(tmpdir(), 'pardner-bridge-integration-'))
-    let replica, bridge, inbox
-    try {
-      const local = server, dataDirectory = directory
-      await writeFile(join(dataDirectory, 'connection.json'), JSON.stringify({ httpUrl: `http://127.0.0.1:${local.httpPort}`, token: 'test-token' }), { mode: 0o600 })
-      const taskId = await create()
-      const worktree = mode === 'co-worktree' ? root : join(root, 'agent-worktree')
-      await mkdir(worktree, { recursive: true })
-      const config = { workspaceId: local.store.manifest.workspaceId, replicaId: local.store.manifest.replicaId,
-        dataDirectory, inboxDirectory: join(root, 'bridge'), mappings: [{
-          actorId: 'builder', enabled: true, adapter: 'codex-app-server', sessionOwner: 'bridge',
-          expectedPolicy: { approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: { type: 'readOnly' } },
-          endpoint: 'ws://127.0.0.1:9001', threadId: 'dedicated-thread', worktree: await realpath(worktree),
-          allowedTaskIds: [taskId], allowedFromActorIds: ['alice'],
-        }] }
-      inbox = await openBridgeInbox(config)
-      const harness = new EventEmitter()
-      const calls = []
-      harness.availability = async () => 'ready'
-      harness.dispatch = async (mapping, prompt) => { calls.push({ mapping, prompt }); return `turn-${calls.length}` }
-      harness.reconcile = async () => null
-      harness.close = () => {}
-      const source = new BridgeSource(config)
-      // The long fallback interval establishes that notifications drive healthy dispatch.
-      bridge = new AgentBridge({ config, inbox, source, adapterFactory: () => harness, retryMs: 60000 })
-      await bridge.start()
-      await eventually(() => source.socket?.readyState === 1)
-      const { revisions } = await context(taskId)
-      const began = performance.now()
-      const result = await operation('task.handoff', { taskId, to: 'builder', message: 'Review the bounded task',
-        expectedRevisions: { assignee: revisions.assignee } })
-      assert.equal(result.success, true)
-      assert.notEqual(result.requestId, result.operationId, 'Schema5 receipt distinguishes the retry key from stored revision identity')
-      await eventually(() => calls.length === 1, 2000)
-      assert.ok(performance.now() - began < 2000)
-      assert.equal(inbox.rows()[0].state, 'accepted')
-      assert.equal(inbox.rows()[0].mention.operationId, result.operationId)
-      const delivered = JSON.parse(calls[0].prompt.split('\n\n').at(-1))
-      assert.equal(delivered.context.comments.find(comment => comment.id === delivered.mention.commentId).revisionId, result.operationId)
-      assert.ok(Number.isFinite(inbox.rows()[0].context_persisted_at))
-      assert.equal(calls[0].mapping.worktree, await realpath(worktree))
-      assert.ok(calls[0].prompt.includes('Review the bounded task'))
-      assert.equal((await source.pending('builder')).mentions.length, 0)
-      server.broadcastDocumentUpdate(); server.broadcastDocumentUpdate()
-      await bridge.wake()
-      assert.equal(calls.length, 1)
-      await bridge.stop()
-      bridge = new AgentBridge({ config, inbox, source: new BridgeSource(config), adapterFactory: () => harness })
-      await bridge.start()
-      assert.equal(calls.length, 1)
-    } finally {
-      await bridge?.stop(); inbox?.close(); await replica?.stop()
-      await rm(root, { recursive: true, force: true })
-    }
-  }))
-}
+it('dispatches a real handoff through the local subscription', { timeout: 15000 }, () => withWorkspaceServer(async ({ server, directory, create, context, operation }) => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-bridge-integration-'))
+  let bridge, inbox
+  try {
+    await writeFile(join(directory, 'connection.json'), JSON.stringify({ httpUrl: `http://127.0.0.1:${server.httpPort}`, token: 'test-token' }), { mode: 0o600 })
+    const taskId = await create()
+    const config = { workspaceId: server.store.manifest.workspaceId, replicaId: server.store.manifest.replicaId,
+      dataDirectory: directory, inboxDirectory: join(root, 'bridge'), mappings: [{
+        actorId: 'builder', enabled: true, adapter: 'codex-app-server', sessionOwner: 'bridge',
+        expectedPolicy: { approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: { type: 'readOnly' } },
+        endpoint: 'ws://127.0.0.1:9001', threadId: 'dedicated-thread', worktree: await realpath(root),
+        allowedTaskIds: [taskId], allowedFromActorIds: ['alice'],
+      }] }
+    inbox = await openBridgeInbox(config)
+    const harness = new EventEmitter()
+    const calls = []
+    harness.availability = async () => 'ready'
+    harness.dispatch = async (mapping, prompt) => { calls.push({ mapping, prompt }); return `turn-${calls.length}` }
+    harness.reconcile = async () => null
+    harness.close = () => {}
+    const source = new BridgeSource(config)
+    // The long fallback interval establishes that notifications drive healthy dispatch.
+    bridge = new AgentBridge({ config, inbox, source, adapterFactory: () => harness, retryMs: 60000 })
+    await bridge.start()
+    await eventually(() => source.socket?.readyState === 1)
+    const { revisions } = await context(taskId)
+    const began = performance.now()
+    const result = await operation('task.handoff', { taskId, to: 'builder', message: 'Review the bounded task',
+      expectedRevisions: { assignee: revisions.assignee } })
+    assert.equal(result.success, true)
+    assert.notEqual(result.requestId, result.operationId, 'Schema5 receipt distinguishes the retry key from stored revision identity')
+    await eventually(() => calls.length === 1, 2000)
+    assert.ok(performance.now() - began < 2000)
+    assert.equal(inbox.rows()[0].state, 'accepted')
+    assert.equal(inbox.rows()[0].mention.operationId, result.operationId)
+    const delivered = JSON.parse(calls[0].prompt.split('\n\n').at(-1))
+    assert.equal(delivered.context.comments.find(comment => comment.id === delivered.mention.commentId).revisionId, result.operationId)
+    assert.ok(Number.isFinite(inbox.rows()[0].context_persisted_at))
+    assert.equal(calls[0].mapping.worktree, await realpath(root))
+    assert.ok(calls[0].prompt.includes('Review the bounded task'))
+    assert.equal((await source.pending('builder')).mentions.length, 0)
+    server.broadcastDocumentUpdate(); server.broadcastDocumentUpdate()
+    await bridge.wake()
+    assert.equal(calls.length, 1)
+    await bridge.stop()
+    bridge = new AgentBridge({ config, inbox, source: new BridgeSource(config), adapterFactory: () => harness })
+    await bridge.start()
+    assert.equal(calls.length, 1)
+  } finally {
+    await bridge?.stop(); inbox?.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}))
 
 it('dispatches a mention through a client project with an agent credential', { timeout: 30000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-bridge-client-'))

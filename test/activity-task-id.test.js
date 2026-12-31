@@ -18,7 +18,6 @@ it('all task activity uses canonical taskId and task context excludes unrelated 
     const stored = Object.values(server.store.workspace.handle.doc().operations).map(plain)
     for (const event of result.history) {
       assert.equal(event.taskId, taskId)
-      assert.equal(Object.hasOwn(event, 'task_id'), false)
       assert.equal(stored.filter(value => value.operationId === event.operationId).length, 1)
     }
     const unrelated = await context(unrelatedId)

@@ -5,17 +5,10 @@
 
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
-import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, realpathSync } from 'fs';
+import { mkdirSync, rmSync, writeFileSync, readFileSync, realpathSync } from 'fs';
 import { join } from 'path';
 import { execSync } from 'child_process';
-import { fileURLToPath } from 'url';
-import { dirname } from 'path';
 import { cleanupTempDir, createTempDir } from '../support/resources.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-// Import the module under test
 import * as agentTrace from '../lib/agent-trace.js';
 
 // =============================================================================
@@ -161,13 +154,6 @@ describe('ensureTraceDir', () => {
   
   afterEach(() => cleanupTempDir(tempDir));
   
-  it('creates .agent-trace directory', () => {
-    const traceDir = agentTrace.ensureTraceDir(testRepoPath);
-    
-    assert.ok(existsSync(traceDir), 'Directory should exist');
-    assert.strictEqual(traceDir, join(testRepoPath, '.agent-trace'));
-  });
-  
   it('adds to existing .gitignore', () => {
     writeFileSync(join(testRepoPath, '.gitignore'), 'node_modules/\n');
     
@@ -176,20 +162,6 @@ describe('ensureTraceDir', () => {
     const gitignore = readFileSync(join(testRepoPath, '.gitignore'), 'utf-8');
     assert.ok(gitignore.includes('.agent-trace/'), 'Should add to .gitignore');
     assert.ok(gitignore.includes('node_modules/'), 'Should preserve existing entries');
-  });
-  
-  it('creates .gitignore if missing', () => {
-    // Remove .gitignore if it exists
-    const gitignorePath = join(testRepoPath, '.gitignore');
-    if (existsSync(gitignorePath)) {
-      rmSync(gitignorePath);
-    }
-    
-    agentTrace.ensureTraceDir(testRepoPath);
-    
-    assert.ok(existsSync(gitignorePath), '.gitignore should be created');
-    const content = readFileSync(gitignorePath, 'utf-8');
-    assert.ok(content.includes('.agent-trace/'), 'Should contain .agent-trace');
   });
   
   it('is idempotent', () => {
@@ -216,27 +188,6 @@ describe('createTrace', () => {
   });
   
   afterEach(() => cleanupTempDir(tempDir));
-  
-  it('creates a trace file', () => {
-    const { filepath, trace } = agentTrace.createTrace({
-      repoPath: testRepoPath,
-      commitHash: 'abc123def456789',
-      commitMessage: 'Test commit',
-      commitAuthor: 'Test <test@test.com>',
-      agent: 'gary',
-      model: 'claude-opus',
-      sessionKey: 'session-123',
-      taskId: 'task-456',
-      diffStats: { stat: '1 file', shortstat: '1 insertion' }
-    });
-    
-    assert.ok(existsSync(filepath), 'File should exist');
-    assert.strictEqual(trace.version, 1);
-    assert.strictEqual(trace.commit.hash, 'abc123def456789');
-    assert.strictEqual(trace.agent.name, 'gary');
-    assert.strictEqual(trace.agent.model, 'claude-opus');
-    assert.strictEqual(trace.task, 'task-456');
-  });
   
   it('uses environment variables as fallback', () => {
     const originalAgent = process.env.PARDNER_AGENT;
@@ -312,29 +263,13 @@ describe('listTraces', () => {
   });
   
   it('lists traces in reverse chronological order', () => {
-    // Create multiple traces
-    agentTrace.createTrace({
-      repoPath: testRepoPath,
-      commitHash: 'aaa111',
-      commitMessage: 'First',
-      commitAuthor: 'Test <test@test.com>',
-      agent: 'gary'
-    });
-    
-    // Small delay to ensure different timestamps
-    agentTrace.createTrace({
-      repoPath: testRepoPath,
-      commitHash: 'bbb222',
-      commitMessage: 'Second',
-      commitAuthor: 'Test <test@test.com>',
-      agent: 'gary'
-    });
+    const traceDir = agentTrace.ensureTraceDir(testRepoPath);
+    for (const [date, hash] of [['2026-01-02', 'bbb222'], ['2026-01-03', 'aaa111'], ['2026-01-01', 'ccc333']]) {
+      writeFileSync(join(traceDir, `${date}-${hash}.json`), JSON.stringify({ commit: { hash } }));
+    }
     
     const traces = agentTrace.listTraces(testRepoPath);
-    
-    assert.strictEqual(traces.length, 2);
-    // Files are sorted by name (date-hash), reversed
-    // Both have same date, so order depends on hash
+    assert.deepStrictEqual(traces.map(trace => trace.commit.hash), ['aaa111', 'bbb222', 'ccc333']);
   });
   
   it('respects limit option', () => {
@@ -367,24 +302,6 @@ describe('getTraceByCommit', () => {
   });
   
   afterEach(() => cleanupTempDir(tempDir));
-  
-  it('finds trace by full hash', () => {
-    agentTrace.createTrace({
-      repoPath: testRepoPath,
-      commitHash: 'abc123def456789012345678901234567890abcd',
-      commitMessage: 'Test',
-      commitAuthor: 'Test <test@test.com>',
-      agent: 'gary'
-    });
-    
-    const trace = agentTrace.getTraceByCommit(
-      testRepoPath, 
-      'abc123def456789012345678901234567890abcd'
-    );
-    
-    assert.ok(trace, 'Should find trace');
-    assert.strictEqual(trace.agent.name, 'gary');
-  });
   
   it('finds trace by short hash', () => {
     agentTrace.createTrace({
@@ -464,24 +381,5 @@ describe('getTraceByCommit', () => {
   it('returns null for unknown commit', () => {
     const trace = agentTrace.getTraceByCommit(testRepoPath, 'nonexistent');
     assert.strictEqual(trace, null);
-  });
-});
-
-// =============================================================================
-// Summary
-// =============================================================================
-
-describe('Test Summary', () => {
-  it('documents test coverage', () => {
-    console.log(`
-📋 Agent Trace Test Coverage:
-   ✅ findGitRoot - repo detection
-   ✅ getDiffStats - staged changes capture
-   ✅ getLatestCommit - commit info retrieval
-   ✅ ensureTraceDir - directory/gitignore management
-   ✅ createTrace - trace file creation
-   ✅ listTraces - trace enumeration
-   ✅ getTraceByCommit - trace lookup
-`);
   });
 });

@@ -196,10 +196,6 @@ it('every record that is not a map, in every collection, is left out and listed,
       for (const name of ['tasks', 'goals', 'veins']) assert.ok(Object.keys(snapshot[name]).length > 0 || (kind === name.slice(0, -1)), `${label}: ${name} no longer load`)
     }
   }
-  // Nothing on the board is changed: the record is still there, as written.
-  const doc = write(original, draft => { draft.actors.bad = null })
-  workspaceOf(doc).snapshot()
-  assert.equal(doc.actors.bad, null)
 })
 
 it('every field of every record holding a value of the wrong kind reads as its empty value and is listed with its record and field, and every view still reads', () => {

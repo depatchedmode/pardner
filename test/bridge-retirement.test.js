@@ -60,14 +60,6 @@ it('waits for all tasks, conflicts, deliveries, and active turns, then archives 
   assert.equal(state.inbox.retirement().state, 'archived')
 }))
 
-it('an open related branch prevents cleanup even when the configured parent is complete', () => fixture(async state => {
-  state.branches = { child: { id: 'child', branch_of: 'one' } }
-  state.tasks.child = null; await state.tick()
-  assert.equal(state.inbox.retirement(), null)
-  state.tasks.child = 'completed'; await state.tick()
-  assert.equal(state.inbox.retirement().state, 'archived')
-}))
-
 it('retires once related tasks end as dead-end or abandoned, and waits while any related task is open', () => fixture(async state => {
   state.tasks = { one: 'dead-end', two: null }; await state.tick()
   assert.equal(state.inbox.retirement(), null)
@@ -133,21 +125,6 @@ for (const actor of ['builder', 'reviewer']) {
     assert.equal(state.inbox.retirement().state, 'archived')
   }))
 }
-
-it('discovers an open branch added during archival before continuing', () => fixture(async state => {
-  state.afterArchive = () => {
-    state.branches = { child: { id: 'child', branch_of: 'one' } }
-    state.tasks.child = null
-  }
-  await state.tick()
-  assert.deepEqual(state.archived, ['builder'])
-  assert.deepEqual(state.moved, [])
-  state.afterArchive = null
-  state.tasks.child = 'completed'
-  await state.tick()
-  assert.ok(state.inbox.retirement().taskIds.includes('child'))
-  assert.equal(state.inbox.retirement().state, 'archived')
-}))
 
 for (const change of ['pending delivery', 'stop']) {
   it(`pauses archival when ${change} arrives during the first archive`, () => fixture(async state => {

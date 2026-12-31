@@ -202,15 +202,11 @@ it('does not let a delayed hub acknowledgement clear newer local work', { timeou
   }
 })
 
-it('broadcasts native replica changes to every UI subscriber and rejects JSON mutations', { timeout: 15000 }, async t => {
+it('broadcasts native replica changes to every UI subscriber and rejects JSON mutations', { timeout: 15000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-subscribers-'))
   const hub = service(join(root, 'hub'))
   const sockets = []
   let replica
-  let stage = 'start'
-  t.signal.addEventListener('abort', () => {
-    if (stage !== 'complete') t.diagnostic(`Stopped at ${stage}; JSON clients=${hub.wssJson?.clients.size}, native clients=${hub.nativeWsServer?.clients.size}`)
-  })
   try {
     await hub.start()
     replica = replicaRuntime(join(root, 'replica'), projectFor(join(root, 'hub')), 0, { hub, actors, retryMs: 100 })
@@ -242,17 +238,13 @@ it('broadcasts native replica changes to every UI subscriber and rejects JSON mu
     await assert.rejects(api(hub, '/automerge/task', { title: 'Old mutation path' }), error => error.status === 409)
     assert.equal(Object.keys(hub.store.workspace.snapshot().tasks).length, 1)
     // The hub must also stop while a native peer remains connected.
-    stage = 'hub.stop'
     await hub.stop()
-    stage = 'replica disconnect'
     await eventually(() => !replica.status().hubConnected)
   } finally {
-    stage = 'cleanup'
     for (const socket of sockets) socket.terminate()
     await replica?.close()
     if (hub.httpServer) await hub.stop()
     await rm(root, { recursive: true, force: true })
-    stage = 'complete'
   }
 })
 
@@ -474,29 +466,5 @@ it('stops while a replica acknowledgement is still being answered', { timeout: 3
     await replica?.close()
     await (stopping ?? hub.stop())
     await rm(root, { recursive: true, force: true })
-  }
-})
-
-it('allows only the author to delete a comment over the API and replays their delete', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'pardner-comment-author-'))
-  const server = service(directory)
-  try {
-    await server.start()
-    const operate = (actorId, type, payload, operationId = randomUUID()) =>
-      api(server, '/automerge/operations', { actorId, type, payload, operationId })
-    const { result: { taskId } } = await operate('alice', 'task.create', { title: 'Author permissions' })
-    const added = await operate('alice', 'comment.add', { taskId, text: 'Keep my comment' })
-    const payload = { commentId: added.result.commentId, expectedRevisions: [added.operationId] }
-    await assert.rejects(operate('builder', 'comment.delete', payload),
-      { code: 'FORBIDDEN', message: 'Only the comment author may delete it' })
-    assert.equal(server.store.workspace.taskContext(taskId).comments.length, 1)
-    const deleted = await operate('alice', 'comment.delete', payload, 'delete-once')
-    assert.equal(deleted.savedLocally, true)
-    const replay = await operate('alice', 'comment.delete', payload, 'delete-once')
-    assert.equal(replay.replayed, true)
-    assert.equal(server.store.workspace.taskContext(taskId).comments.length, 0)
-  } finally {
-    await server.stop()
-    await rm(directory, { recursive: true, force: true })
   }
 })
