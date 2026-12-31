@@ -513,7 +513,9 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const [progress] = useState(createBoardProgress)
   // Whether to ask for only what changes. After an update that did not follow, every later connection sends whole boards.
   const changes = useRef(true)
-  const refreshGeneration = useRef(0)
+  // Whole boards read, numbered as they start, and the number of the last one shown.
+  const readsAsked = useRef(0)
+  const readShown = useRef(0)
   const [retryGeneration, setRetryGeneration] = useState(0)
   // Focus: the control that opened the current panel ({ taskId } for a card, else
   // the element), and which open has already moved focus to its heading.
@@ -570,9 +572,10 @@ export function Workspace({ config, reloadConfiguration, session }) {
       setStatus(state)
     } }
   }, [request])
-  // Resolves to whether the page shows the board it read. A later read, or a board from the live connection, goes first.
+  // Resolves to the version read, and whether the page shows it or a later read. A board that came over the live
+  // connection meanwhile stays, though it may be older.
   const refresh = useCallback(async () => {
-    const generation = ++refreshGeneration.current
+    const number = ++readsAsked.current
     const observedDoc = docUpdates.current
     const [{ doc: next }, status] = await Promise.all([
       request('/automerge/doc'),
@@ -582,11 +585,13 @@ export function Workspace({ config, reloadConfiguration, session }) {
       await reloadConfiguration()
       throw Object.assign(new Error('The service workspace changed. Reopening the current workspace.'), { code: 'WORKSPACE_MISMATCH' })
     }
-    if (generation !== refreshGeneration.current) return false
-    const newest = observedDoc === docUpdates.current
-    if (newest) setDoc(boardData(next))
+    const passed = number < readShown.current, current = observedDoc === docUpdates.current
+    if (!passed && current) {
+      readShown.current = number
+      setDoc(boardData(next))
+    }
     status.show()
-    return newest
+    return { heads: next.heads, shown: passed || current }
   }, [request, readStatus, config.workspaceId, reloadConfiguration])
   const namesChanged = useRef(() => {})
   useEffect(() => {
@@ -780,7 +785,6 @@ export function Workspace({ config, reloadConfiguration, session }) {
     void connect()
     return () => {
       stopped = true
-      refreshGeneration.current++
       clearTimeout(timer)
       clearTimeout(openingTimer)
       forgetReturns()
@@ -911,10 +915,13 @@ export function Workspace({ config, reloadConfiguration, session }) {
       try {
         const heads = receipt.status?.heads
         if (!await progress.holds(heads)) {
-          // A new connection may have started its own read meanwhile: ask again, so the controls wait for this write.
-          try { await refresh() || await progress.holds(heads, 0) || await refresh() } finally {
+          let read
+          try {
+            read = await refresh()
+            if (!read.shown && !progress.shows(heads)) read = await refresh()
+          } finally {
             // An open socket that never brought it has stopped working.
-            if (progress.behind(heads)) setRetryGeneration(value => value + 1)
+            if (progress.behind(heads, read?.heads)) setRetryGeneration(value => value + 1)
           }
         }
       } finally { setPending(null) }

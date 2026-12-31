@@ -656,7 +656,8 @@ async function ownChanges({ page, open, operate }) {
     await panel.getByRole('button', { name: 'Add comment', exact: true }).click()
   }
   // The card shows the board itself. The open task reads its comments again a moment after the board moves.
-  const card = title => page.getByRole('button', { name: title, exact: true })
+  // Its button is also named after who has the task open.
+  const card = title => page.locator('.task-card strong').getByText(title, { exact: true })
   const rename = async title => {
     await edit.click()
     await panel.getByLabel('Title', { exact: true }).fill(title)
@@ -697,11 +698,11 @@ for (const engine of [chromium, webkit]) it(`shows your own change over the conn
 it('keeps the controls locked until your own change shows, also when the page reconnects meanwhile', { timeout: 60000 }, async () => {
   await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
     const { connection, panel, edit, card, rename, unlocked } = await ownChanges({ page, open, operate })
-    // The read for the change and the one of the new connection both wait here. The first is overtaken by the second.
-    const reads = [Promise.withResolvers(), Promise.withResolvers()]
+    // The read for the change waits here, and so do those of the connections that are started after it.
+    const own = Promise.withResolvers(), others = Promise.withResolvers()
     let started = 0
     await page.route('**/automerge/doc', async route => {
-      await reads[started++]?.promise
+      await (started++ ? others : own).promise
       await route.continue()
     })
     connection.silence()
@@ -710,15 +711,16 @@ it('keeps the controls locked until your own change shows, also when the page re
     await saved
     connection.close()
     await eventually(() => started === 1, 'the page did not read the board for the change')
+    await eventually(() => started === 2, 'the page did not reconnect by itself')
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await eventually(() => started === 2, 'the new connection did not read the board')
+    await eventually(() => started === 3, 'the return did not start another connection')
     // The editor closes once the service has the change, before the board shows it.
     await showTaskActions(panel)
     assert.equal(await edit.isEnabled(), false)
-    reads[0].resolve()
+    own.resolve()
     await unlocked()
     assert.equal(await card('Saved as it closed').count(), 1)
-    reads[1].resolve()
+    others.resolve()
     await lostNotice(page).waitFor({ state: 'detached' })
   })
 })

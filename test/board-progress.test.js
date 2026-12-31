@@ -42,6 +42,23 @@ it('does not take an older board for the write, and gives up when none comes', a
   assert.equal(progress.behind(['d']), false, 'a closed one is already being replaced')
 })
 
+it('does not blame a new socket that starts from a later version', async () => {
+  let expire
+  const progress = createBoardProgress({ setTimer: run => { expire = run }, clearTimer() {} })
+  progress.received(board('a'))
+  const closed = progress.holds(['b'], 1000)
+  progress.lost()
+  assert.equal(await closed, false)
+  progress.received(board('c'))
+  assert.equal(progress.behind(['b']), false, 'the write never waited for this socket')
+
+  const late = progress.holds(['b'], 1000)
+  expire()
+  assert.equal(await late, false)
+  assert.equal(progress.behind(['b'], ['c']), false, 'the page read the version this socket already shows')
+  assert.equal(progress.behind(['b'], ['d']), true)
+})
+
 it('asks for a whole board when the socket is not open, closes, or the answer names no version', async () => {
   const progress = createBoardProgress()
   assert.equal(await now(progress.holds(['a'], 1000)), false, 'nothing received yet')

@@ -7,9 +7,10 @@ const OWN_UPDATE_MS = 2000
  * arrives after version H was reported holds H, also when later changes are already in it.
  */
 export function createBoardProgress({ remember = 200, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
-  let live = false, reported = [], shown = [], waiting = []
+  let live = false, late = false, reported = [], shown = [], waiting = []
   // The service repeats a version in many messages; a repeat must not push another version out.
   const keep = versions => [...new Set(versions)].slice(-remember)
+  const shows = heads => Array.isArray(heads) && shown.includes(heads.join())
   const settle = (waiter, value) => {
     clearTimer(waiter.timer)
     waiting = waiting.filter(other => other !== waiter)
@@ -27,22 +28,27 @@ export function createBoardProgress({ remember = 200, setTimer = setTimeout, cle
     },
     /** The socket closed: nothing more arrives on it. */
     lost() {
-      live = false
+      live = late = false
       reported = []
       for (const waiter of waiting) settle(waiter, false)
     },
     /** Whether the page's board holds version `heads`, waiting up to `waitMs` for it. False means: read the board. */
     holds(heads, waitMs = OWN_UPDATE_MS) {
+      late = false
       if (!live || !Array.isArray(heads)) return Promise.resolve(false)
-      const version = heads.join()
-      if (shown.includes(version)) return Promise.resolve(true)
+      if (shows(heads)) return Promise.resolve(true)
       return new Promise(resolve => {
-        const waiter = { version, resolve }
-        waiter.timer = setTimer(() => settle(waiter, false), waitMs)
+        const waiter = { version: heads.join(), resolve }
+        waiter.timer = setTimer(() => { late = true; settle(waiter, false) }, waitMs)
         waiting = [...waiting, waiter]
       })
     },
-    /** Whether the socket is open and still hasn't shown version `heads`. */
-    behind: heads => live && Array.isArray(heads) && !shown.includes(heads.join()),
+    /** Whether the page was shown version `heads`. */
+    shows,
+    /**
+     * Whether the open socket stopped working: a write waited for it in vain, and it still has shown neither that
+     * write's version nor `read`, the version the page read instead. A socket opened after the write can start later.
+     */
+    behind: (heads, read) => late && !shows(heads) && !shows(read),
   }
 }
