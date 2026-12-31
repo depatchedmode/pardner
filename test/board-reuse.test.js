@@ -110,7 +110,7 @@ it('keeps a comment known to be its author’s own only until a change writes it
     let third
     assert.deepEqual(await read(async () => { third = await add('third', 'Mine too') }), [third])
 
-    // Another machine rewrites one of them. The other stays known without being read again.
+    // Another machine rewrites one of them outside any operation: all are looked up again, and only that one is listed.
     const peer = await replica(0)
     peer.boardChange(doc => { doc.commentBodies[first].value = new ImmutableString('Not what I said') })
     await eventually(() => runtime.getDoc({ paged: true }).comments[first].content === 'Not what I said', 'the change never arrived')
@@ -228,7 +228,7 @@ it('names what a change wrote only within a fixed size', () => {
   const ids = new WrittenRecords()
   assert.equal(ids.addEntry(wrote('comment-a:b:c')), true)
   assert.deepEqual([...ids], ['comment-a', 'comment-a:b', 'comment-a:b:c'])
-  for (const damaged of [{}, { effects: [] }, { effects: 'text' }, { effects: [null] }, { effects: [['tasks', 7]] }]) {
+  for (const damaged of [{}, { effects: [] }, { effects: 'text' }, { effects: [null] }, { effects: ['ab'] }, { effects: [{ 1: 'a' }] }, { effects: [['tasks', 7]] }]) {
     assert.equal(new WrittenRecords().addEntry(damaged), false)
   }
   const keys = (count, text) => Array.from({ length: count }, (_, index) => `${index}${text}`)
