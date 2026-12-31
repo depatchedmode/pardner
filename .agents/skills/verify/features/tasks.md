@@ -196,6 +196,10 @@ be on their way. A board that never arrives shows after about 12 seconds, howeve
 the person returns and whatever older board arrives meanwhile, and an edit saved as
 that wait ends keeps the connection. An older status never
 replaces a newer one.
+An open page is sent only the records that changed (`test/board-changes.test.js`: what it
+puts together equals the whole board another page is sent). When an update was lost, the
+page takes a new connection and is sent whole boards from then on. Pages shown the same
+board are compared with the new one once.
 Inspect the resulting UI for presentation changes.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to
 move between Tasks, Goals and Activity. It verifies selection, focus and which

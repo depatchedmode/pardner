@@ -1,8 +1,9 @@
-export function websocketUrl(config, pageUrl, ticket) {
+/** The board's socket. `changes` asks for each update as what differs from the one before (shared/board-changes.js). */
+export function websocketUrl(config, pageUrl, ticket, { changes = false } = {}) {
   const url = new URL(config.wsPath, pageUrl)
   url.protocol = new URL(pageUrl).protocol === 'https:' ? 'wss:' : 'ws:'
   if (config.wsPort !== undefined) url.port = String(config.wsPort)
-  url.search = new URLSearchParams({ ticket }).toString()
+  url.search = new URLSearchParams({ ticket, ...(changes ? { changes: '1' } : {}) }).toString()
   url.hash = ''
   return url.href
 }
