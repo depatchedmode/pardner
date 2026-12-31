@@ -734,6 +734,31 @@ it('a page is told when the people list has not come yet, although who is here h
   assert.deepEqual([second.hubAnswered, known(second)], [true, true])
 })
 
+it('a page does not wait for a people list that keeps arriving, and gets it once it is saved', { timeout: 90000 }, async t => {
+  const { gate, alice, bob, page, project, base, until } = await hostedPair(t, 'Long list')
+  const known = view => view.actors.some(actor => actor.harnessId === 'cursor')
+  await alice.call(`${base}/agent-grant`, { harnessId: 'cursor', name: 'Late agent' })
+  const waited = `${base}?wait=hub`
+  gate.slowResponses('/people', { chunks: 20, gapMs: 500 })
+  const first = await timed(() => page(waited))
+  assert.ifError(first.error)
+  assert.ok(first.ms < 7000, `The page waited ${Math.round(first.ms)} ms for a list that takes 10 s`)
+  assert.deepEqual([first.value.hubAnswered, first.value.presence.available, known(first.value)], [false, true, false])
+  const arrived = () => until(() => !bob.client.hubReads.get(bob.client.project(project.id).key)?.has('people'), 'the list never arrived')
+  await arrived()
+  // The next one would be late too, so nobody waits for it, and the page gets the names that are saved by now.
+  const second = await timed(() => page(waited))
+  assert.ifError(second.error)
+  assert.ok(second.ms < LOCAL_ANSWER_MS, `The page waited ${Math.round(second.ms)} ms for a list known to be late`)
+  assert.equal(known(second.value), true)
+  // Once the hub sends its list in time again, a page waits for it again.
+  await arrived()
+  gate.slow.length = 0
+  gate.slowResponses('/people', { chunks: 2, gapMs: 600 })
+  await until(async () => (await page(waited)).hubAnswered, 'the page never waited for the hub again')
+  assert.equal((await page(waited)).hubAnswered, true)
+})
+
 it('stopping ends a join that waits for a silent host', { timeout: 60000 }, async t => {
   const { gate, alice, bob } = await hostedPair(t, 'Joined already')
   const { project } = await alice.call('/projects', { name: 'Never answers', operationId: 'create-2' })
@@ -743,7 +768,9 @@ it('stopping ends a join that waits for a silent host', { timeout: 60000 }, asyn
   await delay(300)
   const { ms } = await timed(() => bob.client.stop())
   assert.ok(ms < 4000, `Stopping took ${Math.round(ms)} ms`)
-  assert.ok((await joining).error)
+  // Nothing is wrong with the invitation, and a retry goes on with the same attempt.
+  const { error } = await joining
+  assert.equal(JSON.parse(error.message).code, 'SERVICE_STOPPING', error.message)
 })
 
 it('stopping ends requests that wait for a silent hub, and lets one that is being answered finish', { timeout: 60000 }, async t => {

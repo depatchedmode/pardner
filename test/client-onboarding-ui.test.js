@@ -714,7 +714,8 @@ for (const engine of [chromium, webkit]) it(`names a new computer on the open bo
     await joinAndWrite('Carol')
     // An awake host, further away than a page waits for when it opens a board.
     const forward = gate.forward.bind(gate)
-    t.mock.method(gate, 'forward', (...given) => { setTimeout(() => forward(...given), 400) })
+    let away = 400
+    t.mock.method(gate, 'forward', (...given) => { setTimeout(() => forward(...given), away) })
     const browser = await engine.launch({ headless: true })
     t.after(() => browser.close())
     const errors = [], page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
@@ -762,8 +763,26 @@ for (const engine of [chromium, webkit]) it(`names a new computer on the open bo
     gate.partition(false)
     await page.getByRole('alert').getByText('This machine is not a current member').waitFor({ timeout: 45000 })
     assert.equal(await page.getByLabel('Title').inputValue(), 'Not lost')
+    // The board's own connection meets the same refusal of a nearby host when the person comes back to the page. It is said once.
+    away = 0
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.getByRole('alert').getByRole('button', { name: 'Retry connection' }).waitFor({ timeout: 20000 })
+    assert.equal(await page.getByText('This machine is not a current member').count(), 1)
     alice.client.caller.mock.restore()
     await page.getByRole('alert').waitFor({ state: 'detached', timeout: 45000 })
+    await page.getByRole('button', { name: 'Retry connection' }).waitFor({ state: 'detached', timeout: 45000 })
+
+    // A board opened moments after the host woke does not wait for it, and still says soon that it refuses. The page's
+    // presence polls would say so too, only later, so they are kept away here; its next look at the project comes after 15 s.
+    away = 400
+    await page.route(/\/presence$/, route => route.abort())
+    gate.silence()
+    assert.equal((await bob.call(`/projects/${project.id}/presence`)).available, false)
+    t.mock.method(alice.client, 'caller', async () => { throw Object.assign(new Error('This machine is not a current member'), { code: 'NOT_MEMBER' }) })
+    gate.partition()
+    gate.partition(false)
+    await page.reload()
+    await page.getByRole('alert').getByText('This machine is not a current member').waitFor({ timeout: 12000 })
     assert.deepEqual(errors, [])
   })
 

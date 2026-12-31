@@ -16,6 +16,8 @@ const PENDING_CREATE = 'pardner:client:pending-create'
 const PENDING_JOIN = 'pardner:client:pending-join'
 const PRESENCE_POLL_MS = 5000
 const PROJECT_POLL_MS = 15000
+// How soon a page asks again when the host gave no answer. A host that just woke answers one of these.
+const HOST_RETRY_MS = [1000, 1000, 2000]
 const JOIN_POLL_MS = 1500
 const REQUESTS_POLL_MS = 5000
 const PAIRING_DISMISSED = projectId => `pardner:${projectId}:pairing-suggestion-dismissed`
@@ -466,41 +468,56 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     lateLoad.current ??= load({ waitForHost: true }).finally(() => { lateLoad.current = null })
     return lateLoad.current
   }, [load])
+  const mounted = useRef(false)
+  // A revoked or expired session ends here too, without waiting for the board's socket; so does a removal.
+  const lost = useCallback(error => {
+    if (!mounted.current) return
+    if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed()
+    // A host that was away when the board opened can still refuse once it is back. The board may hold unsaved text by
+    // then, so it stays open and says so.
+    else if (!hostAnswered.current && !['CLIENT_UNREACHABLE', 'HUB_UNAVAILABLE'].includes(error.code)) setFailure(error)
+  }, [onAuthLost, removed])
+  // Nobody waits long for a host that was silent moments ago, so ask again soon: it may have woken since.
+  const retryTimer = useRef(null)
+  const askAgain = useCallback((tried = 0) => {
+    clearTimeout(retryTimer.current)
+    if (!mounted.current || tried === HOST_RETRY_MS.length) return
+    retryTimer.current = setTimeout(() => {
+      loadLate().then(next => { if (!next.hubAnswered) askAgain(tried + 1) }).catch(lost)
+    }, HOST_RETRY_MS[tried])
+  }, [loadLate, lost])
   const open = useCallback(async (stopped = () => false) => {
     const failed = error => { if (!stopped()) handle(error) }
     hostAnswered.current = false
+    clearTimeout(retryTimer.current)
     let next
     try { next = await load() } catch (error) { failed(error); return }
     if (stopped()) return
     setFailure(null)
     if (next.hubAnswered) return
-    loadLate().catch(error => {
+    loadLate().then(late => { if (!stopped() && !late.hubAnswered) askAgain() }, error => {
       if (error.code === 'CLIENT_UNREACHABLE' || stopped()) return
       // The host refused. That says the same as when it answers at once.
       if (!['AUTH_REQUIRED', 'REVOKED'].includes(error.code)) { refusals.current++; setDetails(null) }
       failed(error)
     })
-  }, [load, loadLate, handle])
+  }, [load, loadLate, handle, askAgain])
   useEffect(() => {
     let stopped = false
-    // A revoked or expired session ends here too, without waiting for the board's socket; so does a removal.
-    const lost = error => {
-      if (stopped) return
-      if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed()
-      // A host that was away when the board opened can still refuse once it is back. The board may hold unsaved text by
-      // then, so it stays open and says so.
-      else if (!hostAnswered.current && !['CLIENT_UNREACHABLE', 'HUB_UNAVAILABLE'].includes(error.code)) setFailure(error)
-    }
+    mounted.current = true
     const loadPresence = () => api.presence(project.id).then(next => { if (!stopped) setPresence(next) }).catch(lost)
     void open(() => stopped)
     const presenceTimer = setInterval(loadPresence, PRESENCE_POLL_MS)
-    const projectTimer = setInterval(() => (hostAnswered.current ? load() : loadLate()).catch(lost), PROJECT_POLL_MS)
+    const projectTimer = setInterval(() => {
+      if (hostAnswered.current) load().catch(lost)
+      else loadLate().then(next => { if (!next.hubAnswered) askAgain() }).catch(lost)
+    }, PROJECT_POLL_MS)
     // Requests this machine may approve; an outage or an agent-only client simply shows none.
     const requests = () => api.joinRequests(project.id).then(result => { if (!stopped) setWaitingRequests(result.requests.length) }, () => {})
     void requests()
     const requestsTimer = setInterval(requests, REQUESTS_POLL_MS)
-    return () => { stopped = true; clearInterval(presenceTimer); clearInterval(projectTimer); clearInterval(requestsTimer) }
-  }, [api, project.id, load, loadLate, open, onAuthLost, removed])
+    return () => { stopped = true; mounted.current = false; clearTimeout(retryTimer.current); clearInterval(presenceTimer); clearInterval(projectTimer); clearInterval(requestsTimer) }
+  }, [api, project.id, load, loadLate, open, askAgain, lost])
   useEffect(() => {
     const instance = createPresenceReporter({ api, projectId: project.id, onError: () => {} })
     reporter.current = instance
@@ -573,7 +590,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   const suggestPairing = current.memberRole === 'owner' && ownMachines === 1 && !pairingDismissed
   const dismissPairing = () => { setPairingDismissed(true); try { localStorage.setItem(PAIRING_DISMISSED(project.id), 'true') } catch { /* optional convenience */ } }
   // Dismissing the board notice keeps the suggestion in the People panel until a second machine is paired.
-  const notice = failure ? <Failure error={failure} /> : suggestPairing ? <div className="notice" role="status" aria-label="Pair a second machine">
+  const notice = suggestPairing && !failure ? <div className="notice" role="status" aria-label="Pair a second machine">
     <p><strong>Pair a second machine with this project.</strong> If you lose every machine you own, nobody can remove or demote an admin any more, because only the owner can.</p>
     <div className="actions">
       <button onClick={event => openPeople(event.currentTarget)}>Open People</button>
@@ -597,7 +614,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   </main>
   return <>
     <Workspace key={JSON.stringify([config.workspaceId, config.actorId])} config={config} reloadConfiguration={reloadConfiguration}
-      session={{ ...sessionProps, api, project: current, projectSwitcher, people, notice, agentSetupOrigin, closeAgentSetup: () => setAgentSetupOrigin(null) }} />
+      session={{ ...sessionProps, api, project: current, projectSwitcher, people, notice, failure, agentSetupOrigin, closeAgentSetup: () => setAgentSetupOrigin(null) }} />
     {peopleOrigin && <PeoplePanel api={api} project={current} index={index} actorsById={actorsById} returnFocus={peopleOrigin}
       onOpenProfile={(actorId, element) => openProfile(actorsById[actorId], element)}
       onClose={closePeople} onRemoved={removed} onChanged={() => { void load().catch(() => {}); void refreshRequests() }} />}

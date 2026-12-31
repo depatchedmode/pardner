@@ -9,6 +9,7 @@ import { boardIds, createOperationId } from './operation-id.js'
 import { createConnection, loadConfiguration, websocketUrl } from './connection.js'
 import { AgentSetupDialog, TaskAgentRuns } from './ControlPane.jsx'
 import ClientApp from './ClientApp.jsx'
+import { Failure } from './Failure.jsx'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ui-sdk/react/tooltip'
 import { AvatarStack } from './Avatar.jsx'
 import { PRESENCE_LABELS, presenceOf } from './presence.js'
@@ -984,6 +985,9 @@ export function Workspace({ config, reloadConfiguration, session }) {
     setFilter(assignee); setStateFilter(state); setVeinFilter(vein); setTodoFilter(todoFor); setView('board')
   }
   const retryConnection = () => setRetryGeneration(value => value + 1)
+  // The host's refusal reaches the project and the board's own connection. It is said once.
+  const sameFailure = Boolean(session.failure && connectionError) && session.failure.code === connectionError.code
+    && session.failure.message === connectionError.message
   const refusedOutcome = useRefusedOutcome(request, error,
     error?.code === 'STALE_UPDATE' ? errorOrigin?.outcomeSelect ?? null : null, actor,
     `${doc?.heads?.join(',')}|${doc?.activityPage?.version}`)
@@ -1162,11 +1166,14 @@ export function Workspace({ config, reloadConfiguration, session }) {
         </svg>
         New task
       </button>
+      <Failure error={session.failure}>
+        {sameFailure && <div className="actions"><button onClick={retryConnection}>Retry connection</button></div>}
+      </Failure>
       {session.notice}
       {errorSlot === 'page' && errorNotice}
       {!pendingTodoId && pendingNotice}
       {!panelOpen && unkeptNotice}
-      {connectionError && <div className="notice" role="status"><p>{connectionError.message}</p>
+      {connectionError && !sameFailure && <div className="notice" role="status"><p>{connectionError.message}</p>
         <button onClick={retryConnection}>Retry connection</button>
       </div>}
       {(unreadableRecords.length > 0 || rootParts.size > 0) && <div className="notice warning unreadable-notice" role="status">
