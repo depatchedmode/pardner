@@ -61,6 +61,12 @@ it('asks for a whole board when the socket is not open, closes, or the answer na
 it('remembers a bounded number of versions', async () => {
   const progress = createBoardProgress({ remember: 3 })
   for (const head of 'abcdef') progress.received(board(head))
+  assert.equal(await now(progress.holds(['d'], 1000)), true)
   assert.equal(await now(progress.holds(['f'], 1000)), true)
   assert.equal(await progress.holds(['a'], 1), false)
+
+  progress.received(status('mine'))
+  for (let i = 0; i < 5; i++) progress.received(status('later'))
+  progress.received(board('later'))
+  assert.equal(await now(progress.holds(['mine'], 1000)), true, 'repeats of one version do not push out another')
 })

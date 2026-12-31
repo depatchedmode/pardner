@@ -201,7 +201,8 @@ puts together equals the whole board another page is sent). When an update was l
 page takes a new connection and is sent whole boards from then on. Pages shown the same
 board are compared with the new one once.
 The person's own change comes over the open connection, without reading the whole board.
-When the connection brings nothing within 2 seconds, the page reads the board and replaces it.
+When the connection brings nothing within 2 seconds, the page reads the board and replaces
+the connection. The controls stay locked, and Retry stays, until the board shows the change.
 Inspect the resulting UI for presentation changes.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to
 move between Tasks, Goals and Activity. It verifies selection, focus and which

@@ -8,6 +8,8 @@ const OWN_UPDATE_MS = 2000
  */
 export function createBoardProgress({ remember = 200, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   let live = false, reported = [], shown = [], waiting = []
+  // The service repeats a version in many messages; a repeat must not push another version out.
+  const keep = versions => [...new Set(versions)].slice(-remember)
   const settle = (waiter, value) => {
     clearTimer(waiter.timer)
     waiting = waiting.filter(other => other !== waiter)
@@ -17,9 +19,9 @@ export function createBoardProgress({ remember = 200, setTimer = setTimeout, cle
     /** One message from the socket, after its board (if it holds one) went to the page. */
     received({ doc, status }) {
       live = true
-      if (Array.isArray(status?.heads)) reported = [...reported, status.heads.join()].slice(-remember)
+      if (Array.isArray(status?.heads)) reported = keep([...reported, status.heads.join()])
       if (!doc) return
-      shown = [...shown, ...reported, doc.heads.join()].slice(-remember)
+      shown = keep([...shown, ...reported, doc.heads.join()])
       reported = []
       for (const waiter of waiting) if (shown.includes(waiter.version)) settle(waiter, true)
     },

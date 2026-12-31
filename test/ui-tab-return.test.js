@@ -27,10 +27,12 @@ async function watch(page) {
   const seen = { connections: 0, questions: 0, boards: 0 }
   let silenced = 0, delivered = 0, holding = false, partial = 0, lost = 0
   const wire = []
+  let latest
   const dropped = { doc: 0, status: 0 }
   await page.routeWebSocket(SOCKET, socket => {
     const number = ++seen.connections
     const server = socket.connectToServer()
+    latest = socket
     server.onMessage(message => {
       const content = JSON.parse(message)
       if (number <= silenced || Object.keys(dropped).some(part => number <= dropped[part] && content[part])) { lost++; return }
@@ -53,6 +55,7 @@ async function watch(page) {
     live: () => eventually(() => delivered === seen.connections && delivered > 0, 'the live connection did not open'),
     silence() { silenced = seen.connections },
     drop(part) { dropped[part] = seen.connections },
+    close: () => latest.close(),
     keep(part) { dropped[part] = 0 },
     /** Resolves once a message was lost to `silence()` or `drop()`. */
     lost: () => eventually(() => lost > 0, 'the service sent nothing to lose'),
@@ -626,35 +629,116 @@ for (const engine of [chromium, webkit]) it(`starts from a whole board when an u
     await card('Sent whole').waitFor()
     assert.equal(connection.partial(), partial, 'the new connection is sent whole boards')
     assert.equal(connection.seen.connections, 2)
+
+    connection.silence()
+    await comeBack(page)
+    await eventually(() => connection.seen.connections === 3, 'the silent connection was not replaced')
+    await connection.live()
+    await operate('task.create', { title: 'Still sent whole' })
+    await card('Still sent whole').waitFor()
+    assert.equal(connection.partial(), partial, 'and so is every one after it')
   })
 })
 
+/** Opens a task of a small board and returns what the tests of the person's own changes use. */
+async function ownChanges({ page, open, operate }) {
+  for (let i = 0; i < 6; i++) await operate('task.create', { title: `Card ${i}` })
+  const connection = await watch(page)
+  await open()
+  await connection.live()
+  await page.getByRole('button', { name: 'Card 3', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: 'Task details' })
+  await showTaskActions(panel)
+  const edit = panel.getByRole('button', { name: 'Edit task', exact: true })
+  const shown = text => panel.getByText(text, { exact: true })
+  const add = async text => {
+    await panel.getByLabel('Comment', { exact: true }).fill(text)
+    await panel.getByRole('button', { name: 'Add comment', exact: true }).click()
+  }
+  // The card shows the board itself. The open task reads its comments again a moment after the board moves.
+  const card = title => page.getByRole('button', { name: title, exact: true })
+  const rename = async title => {
+    await edit.click()
+    await panel.getByLabel('Title', { exact: true }).fill(title)
+    await panel.getByRole('button', { name: 'Save changes', exact: true }).click()
+  }
+  const unlocked = () => eventually(() => edit.isEnabled(), 'the controls stayed locked')
+  return { connection, panel, edit, shown, add, card, rename, unlocked }
+}
+
 for (const engine of [chromium, webkit]) it(`shows your own change over the connection, and replaces one that does not bring it, in ${engine.name()}`, { timeout: 60000 }, async () => {
   await withClientWorkspace(engine, {}, async ({ page, open, operate }) => {
-    for (let i = 0; i < 6; i++) await operate('task.create', { title: `Card ${i}` })
-    const connection = await watch(page)
-    await open()
-    await connection.live()
-    await page.getByRole('button', { name: 'Card 3', exact: true }).click()
-    const panel = page.getByRole('dialog', { name: 'Task details' }), edit = panel.getByRole('button', { name: 'Edit task', exact: true })
-    await showTaskActions(panel)
-    const comment = async text => {
-      await panel.getByLabel('Comment', { exact: true }).fill(text)
-      await panel.getByRole('button', { name: 'Add comment', exact: true }).click()
-      await panel.getByText(text, { exact: true }).waitFor()
-      await eventually(() => edit.isEnabled(), 'the controls stayed locked')
-    }
+    const { connection, shown, add, unlocked } = await ownChanges({ page, open, operate })
     const counted = connection.counts()
-    await comment('Over the connection')
+    await add('Over the connection')
+    await shown('Over the connection').waitFor()
+    await unlocked()
     assert.deepEqual(connection.counts(), counted, 'the whole board is not read again')
 
     // The connection stays open and brings nothing: the page reads the board, then takes a new connection.
-    connection.silence()
-    await comment('Without the connection')
+    const replaced = async (text, connections) => {
+      connection.silence()
+      await add(text)
+      await eventually(() => connection.seen.connections === connections, 'the page kept the connection that stopped')
+      await connection.live()
+      await shown(text).waitFor()
+      await unlocked()
+    }
+    await replaced('Without the connection', counted.connections + 1)
     assert.ok(connection.seen.boards > counted.boards)
-    await eventually(() => connection.seen.connections === counted.connections + 1, 'the page kept the connection that stopped')
-    await connection.live()
+    // Also when that read fails.
+    await page.route('**/automerge/doc', route => route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"Busy"}' }), { times: 1 })
+    await replaced('Without the connection or the read', counted.connections + 2)
     await operate('task.create', { title: 'Written later' })
     await page.getByRole('button', { name: 'Written later', exact: true }).waitFor()
+  })
+})
+
+it('keeps the controls locked until your own change shows, also when the page reconnects meanwhile', { timeout: 60000 }, async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
+    const { connection, panel, edit, card, rename, unlocked } = await ownChanges({ page, open, operate })
+    // The read for the change and the one of the new connection both wait here. The first is overtaken by the second.
+    const reads = [Promise.withResolvers(), Promise.withResolvers()]
+    let started = 0
+    await page.route('**/automerge/doc', async route => {
+      await reads[started++]?.promise
+      await route.continue()
+    })
+    connection.silence()
+    const saved = page.waitForResponse('**/automerge/operations')
+    await rename('Saved as it closed')
+    await saved
+    connection.close()
+    await eventually(() => started === 1, 'the page did not read the board for the change')
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await eventually(() => started === 2, 'the new connection did not read the board')
+    // The editor closes once the service has the change, before the board shows it.
+    await showTaskActions(panel)
+    assert.equal(await edit.isEnabled(), false)
+    reads[0].resolve()
+    await unlocked()
+    assert.equal(await card('Saved as it closed').count(), 1)
+    reads[1].resolve()
+    await lostNotice(page).waitFor({ state: 'detached' })
+  })
+})
+
+it('keeps Retry until the board shows the change it saved', { timeout: 60000 }, async () => {
+  await withClientWorkspace(chromium, {}, async ({ page, open, operate }) => {
+    const { connection, card, rename } = await ownChanges({ page, open, operate })
+    await page.route('**/automerge/operations', route => route.abort(), { times: 1 })
+    await rename('Saved by the retry')
+    const retry = page.getByRole('button', { name: 'Retry saved request', exact: true })
+    await retry.waitFor()
+    connection.hold()
+    const saved = page.waitForResponse('**/automerge/operations')
+    await retry.click()
+    await saved
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.equal(await retry.isVisible(), true)
+    assert.equal(await card('Saved by the retry').count(), 0)
+    connection.release()
+    await retry.waitFor({ state: 'hidden' })
+    assert.equal(await card('Saved by the retry').count(), 1)
   })
 })

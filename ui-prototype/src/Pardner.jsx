@@ -511,6 +511,8 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const statusAsked = useRef(0)
   const statusShown = useRef(0)
   const [progress] = useState(createBoardProgress)
+  // Whether to ask for only what changes. After an update that did not follow, every later connection sends whole boards.
+  const changes = useRef(true)
   const refreshGeneration = useRef(0)
   const [retryGeneration, setRetryGeneration] = useState(0)
   // Focus: the control that opened the current panel ({ taskId } for a card, else
@@ -568,6 +570,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
       setStatus(state)
     } }
   }, [request])
+  // Resolves to whether the page shows the board it read. A later read, or a board from the live connection, goes first.
   const refresh = useCallback(async () => {
     const generation = ++refreshGeneration.current
     const observedDoc = docUpdates.current
@@ -579,16 +582,16 @@ export function Workspace({ config, reloadConfiguration, session }) {
       await reloadConfiguration()
       throw Object.assign(new Error('The service workspace changed. Reopening the current workspace.'), { code: 'WORKSPACE_MISMATCH' })
     }
-    if (generation !== refreshGeneration.current) return
-    if (observedDoc === docUpdates.current) setDoc(boardData(next))
+    if (generation !== refreshGeneration.current) return false
+    const newest = observedDoc === docUpdates.current
+    if (newest) setDoc(boardData(next))
     status.show()
+    return newest
   }, [request, readStatus, config.workspaceId, reloadConfiguration])
   const namesChanged = useRef(() => {})
   useEffect(() => {
     let stopped = false, socket, timer, openingTimer, attempt = 0, connecting = false
     let returnedAt = -Infinity, returnTimer, projectTimer, newest, namedWith
-    // Whether to ask for only what changes. After an update that did not follow, later connections send whole boards.
-    let changes = true
     // What the page asked over the open connection and has no answer to yet, oldest first. Answers come in the same order.
     const questions = []
     // Boards the service said it holds that have not reached this page. Each has its own time limit.
@@ -625,7 +628,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
         if (stopped) return
         const { ticket } = await request('/automerge/ws-ticket', {})
         if (stopped) return
-        socket = new WebSocket(websocketUrl(currentConfig, location.href, ticket, { changes }))
+        socket = new WebSocket(websocketUrl(currentConfig, location.href, ticket, { changes: changes.current }))
         // The last board this socket sent: a later update can name only what differs from it.
         let sent = null
         openingTimer = setTimeout(() => socket?.close(), 10000)
@@ -654,7 +657,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
             if (message.doc) {
               const next = withBoardChanges(sent, message)
               if (!next) {
-                changes = false
+                changes.current = false
                 return socket.close()
               }
               sent = boardData(next)
@@ -906,10 +909,13 @@ export function Workspace({ config, reloadConfiguration, session }) {
       applyConfirmed(operation, { operationId: receipt.operationId, taskId: receipt.result?.taskId }, Boolean(replay))
       // Keep the retry disabled until the view can reflect the confirmed write. The open socket brings it.
       try {
-        if (!await progress.holds(receipt.status?.heads)) {
-          await refresh()
-          // An open socket that never brought it has stopped working.
-          if (progress.behind(receipt.status?.heads)) setRetryGeneration(value => value + 1)
+        const heads = receipt.status?.heads
+        if (!await progress.holds(heads)) {
+          // A new connection may have started its own read meanwhile: ask again, so the controls wait for this write.
+          try { await refresh() || await progress.holds(heads, 0) || await refresh() } finally {
+            // An open socket that never brought it has stopped working.
+            if (progress.behind(heads)) setRetryGeneration(value => value + 1)
+          }
         }
       } finally { setPending(null) }
       setError(null)
