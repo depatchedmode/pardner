@@ -628,3 +628,33 @@ for (const engine of [chromium, webkit]) it(`starts from a whole board when an u
     assert.equal(connection.seen.connections, 2)
   })
 })
+
+for (const engine of [chromium, webkit]) it(`shows your own change over the connection, and replaces one that does not bring it, in ${engine.name()}`, { timeout: 60000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, open, operate }) => {
+    for (let i = 0; i < 6; i++) await operate('task.create', { title: `Card ${i}` })
+    const connection = await watch(page)
+    await open()
+    await connection.live()
+    await page.getByRole('button', { name: 'Card 3', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: 'Task details' }), edit = panel.getByRole('button', { name: 'Edit task', exact: true })
+    await showTaskActions(panel)
+    const comment = async text => {
+      await panel.getByLabel('Comment', { exact: true }).fill(text)
+      await panel.getByRole('button', { name: 'Add comment', exact: true }).click()
+      await panel.getByText(text, { exact: true }).waitFor()
+      await eventually(() => edit.isEnabled(), 'the controls stayed locked')
+    }
+    const counted = connection.counts()
+    await comment('Over the connection')
+    assert.deepEqual(connection.counts(), counted, 'the whole board is not read again')
+
+    // The connection stays open and brings nothing: the page reads the board, then takes a new connection.
+    connection.silence()
+    await comment('Without the connection')
+    assert.ok(connection.seen.boards > counted.boards)
+    await eventually(() => connection.seen.connections === counted.connections + 1, 'the page kept the connection that stopped')
+    await connection.live()
+    await operate('task.create', { title: 'Written later' })
+    await page.getByRole('button', { name: 'Written later', exact: true }).waitFor()
+  })
+})
