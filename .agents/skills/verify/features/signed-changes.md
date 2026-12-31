@@ -143,6 +143,9 @@ gate.
   kind of edit, concurrent edits, a change outside any operation and unreadable data, the board
   a page gets equals one read whole, and an unchanged record is the same object. A comment is
   listed again when only the verdict on its change is different.
+  A stored entry that cannot be read, or that does not say what it wrote, has the board read
+  whole. What is remembered of past changes has a fixed size. An edit elsewhere does not look
+  up the writers of a comment already known to be its author's own.
 - **Content read through Automerge** (`automerge-history-reads`, `change-content`,
   `entry-failures`). getAll, keys and length with heads are faithful at a past head;
   getConflicts on a view reports the current document; materialize applies a

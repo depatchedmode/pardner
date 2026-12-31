@@ -1484,6 +1484,7 @@ guard, effect, atomicity note, anchor, invariant, witness or mutation text chang
 
 `lib/workspace.js` and `lib/workspace-runtime.js` build the paged board view from
 the previous one, and read again only the records that later changes wrote. It is
-the same synchronous read of the same heads, held in memory only. It writes and
+the same synchronous read of the same heads, held in memory only. When a stored
+entry cannot be read or does not say what it wrote, the whole view is read. It writes and
 acknowledges nothing, and no model action maps it. No guard, effect, atomicity
 note, anchor, invariant, witness or mutation text changed.

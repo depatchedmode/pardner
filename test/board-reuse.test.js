@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { change, clone, getHeads, ImmutableString, merge } from '@automerge/automerge'
-import { addWrittenRecords } from '../lib/change-log.js'
+import { ActivityIndex } from '../lib/activity-index.js'
+import { WRITTEN_BUDGET, WrittenRecords } from '../lib/change-log.js'
 import { machineActor, signChange } from '../lib/change-signatures.js'
 import { actorId } from '../lib/client-identity.js'
 import { generateMachineKey } from '../lib/machine-key.js'
@@ -94,6 +96,20 @@ it('keeps a comment known to be its author’s own only until a change writes it
     assert.deepEqual(Object.keys(runtime.getDoc({ paged: true }).attribution.comments), [])
     assert.ok([first, second].every(id => runtime.ownComments.ids.has(id)))
 
+    // An edit of something else looks for neither comment's writers again, and a new comment's only.
+    const read = async act => {
+      const before = runtime.activityIndex.generation, looked = new Set(), { writersOf } = runtime
+      await act()
+      await settled(runtime)
+      assert.ok(runtime.activityIndex.generation > before)
+      runtime.writersOf = (doc, map, key, ...rest) => { looked.add(key); return writersOf.call(runtime, doc, map, key, ...rest) }
+      try { runtime.getDoc({ paged: true }) } finally { delete runtime.writersOf }
+      return [...looked]
+    }
+    assert.deepEqual(await read(() => execute(runtime, 'Unrelated')), [])
+    let third
+    assert.deepEqual(await read(async () => { third = await add('third', 'Mine too') }), [third])
+
     // Another machine rewrites one of them. The other stays known without being read again.
     const peer = await replica(0)
     peer.boardChange(doc => { doc.commentBodies[first].value = new ImmutableString('Not what I said') })
@@ -139,7 +155,7 @@ it('lists a comment again when only the verdict on its change is different', { t
     await write(project.keys[0], before, ids.slice(0, 2).map((id, index) => doc => {
       const { event } = prepare(doc, { operationId: `other-${index}`, type: 'task.create', actorId: owner, payload: { title: 'Other' } })
       const key = events.find(({ result }) => result?.commentId === id).operationId
-      return draft => { draft.operations[key] = storageValue(event) }
+      return draft => { draft.operations[key] = storageValue(event); draft.operationRequests[`other-${index}`] = storageValue(key) }
     }))
     assert.deepEqual(listed(), ids.slice(0, 2).sort())
     compare(runtime, 'after reused operation IDs')
@@ -177,12 +193,74 @@ it('reads a board whole while anything on it cannot be read', { timeout: 60_000 
   })
 })
 
-it('gives up on naming what a change wrote when its keys are too long or too many', () => {
+it('reads the board whole when the stored entries cannot say what changed', { timeout: 60_000 }, async () => {
+  await withHub(async ({ server }) => {
+    const runtime = server.store, { db } = runtime.activityIndex, { taskId } = (await execute(runtime, 'One')).result
+    const title = () => runtime.getDoc({ paged: true }).tasks[taskId].title
+    const rename = async text => {
+      await runtime.execute({ operationId: `rename-${text}`, type: 'task.update', actorId: 'alice',
+        payload: { taskId, updates: { title: text }, expectedRevisions: runtime.workspace.taskContext(taskId).revisions } })
+      await settled(runtime)
+    }
+    await settled(runtime)
+    assert.equal(title(), 'One')
+
+    // Entries that lost the list of what they wrote, and still have the shape of an entry.
+    await rename('Two')
+    for (const { hash, body } of db.prepare('SELECT hash, body FROM derivations').all()) {
+      const { effects, ...entry } = JSON.parse(inflateRawSync(body).toString())
+      if (entry.event?.type === 'task.update') db.prepare('UPDATE derivations SET body = ? WHERE hash = ?').run(deflateRawSync(JSON.stringify(entry)), hash)
+    }
+    assert.equal(title(), 'Two')
+
+    // No entry can be read at all: the board is still shown, and the fault is reported.
+    await rename('Three')
+    db.exec('ALTER TABLE derivations RENAME TO lost')
+    try {
+      assert.equal(title(), 'Three')
+      assert.equal(runtime.attribution.failing.has('board-reuse'), true)
+    } finally { db.exec('ALTER TABLE lost RENAME TO derivations') }
+  })
+})
+
+it('names what a change wrote only within a fixed size', () => {
   const wrote = (...keys) => ({ effects: keys.map(key => ['deletedComments', key]) })
-  const ids = new Set()
-  assert.equal(addWrittenRecords(wrote('comment-a:b:c'), ids), true)
+  const ids = new WrittenRecords()
+  assert.equal(ids.addEntry(wrote('comment-a:b:c')), true)
   assert.deepEqual([...ids], ['comment-a', 'comment-a:b', 'comment-a:b:c'])
-  assert.equal(addWrittenRecords(wrote(':'.repeat(1_000_000)), ids), false)
-  assert.equal(addWrittenRecords(wrote(...Array.from({ length: 200 }, (_, index) => `${index}${':x'.repeat(400)}`)), ids), false)
-  assert.ok(ids.size < 11_000)
+  for (const damaged of [{}, { effects: [] }, { effects: 'text' }, { effects: [null] }, { effects: [['tasks', 7]] }]) {
+    assert.equal(new WrittenRecords().addEntry(damaged), false)
+  }
+  const keys = (count, text) => Array.from({ length: count }, (_, index) => `${index}${text}`)
+  for (const large of [[':'.repeat(1_000_000)], ['x'.repeat(3_000_000)], keys(200, ':x'.repeat(400)), keys(50_000, '')]) {
+    const held = new WrittenRecords()
+    assert.equal(held.addEntry(wrote(...large)), false)
+    assert.ok([...held].reduce((sum, id) => sum + id.length + 64, 0) <= WRITTEN_BUDGET)
+  }
+  // An ID named again and again is held once, and still ends the work.
+  const again = new WrittenRecords()
+  let count = 0
+  while (again.addEntry(wrote('x'.repeat(10_000)))) count++
+  assert.ok(count < 210 && again.size === 1)
+})
+
+it('forgets the oldest updates once together they wrote too much', () => {
+  const index = Object.assign(Object.create(ActivityIndex.prototype), { published: true, generation: 0 })
+  index.forgetUpdates()
+  const publish = keys => {
+    const records = new WrittenRecords()
+    assert.ok(records.addEntry({ effects: keys.map(key => ['tasks', key]) }))
+    index.rememberUpdate(++index.generation, records)
+  }
+  const long = letter => letter.repeat(WRITTEN_BUDGET * 0.4)
+  for (const letter of ['a', 'b', 'c']) publish([long(letter)])
+  assert.equal(index.recordsSince(0), null, 'what the first update wrote is no longer known')
+  assert.deepEqual([...index.recordsSince(1)].map(id => id[0]), ['b', 'c'])
+  for (let count = 0; count < 100; count++) publish([`task-${count}`])
+  assert.equal(index.updates.length, 64)
+  assert.equal(index.recordsSince(index.generation - 65), null)
+  assert.equal(index.recordsSince(index.generation - 64).size, 64)
+  index.rememberUpdate(++index.generation, null)
+  assert.equal(index.recordsSince(index.generation - 1), null)
+  assert.equal(index.recordsSince(index.generation).size, 0)
 })
