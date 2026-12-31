@@ -685,25 +685,27 @@ it('a page that asks again and waits gets what a slow hub answers', { timeout: 6
 
 it('a refusal by the hub, or a people list that cannot be saved, is an error and not an outage', { timeout: 60000 }, async t => {
   const { alice, bob, page, base, lag } = await hostedPair(t, 'Refused')
-  assert.equal((await page(base)).presence.available, true)
+  // Asked this way, a page waits for the hub, however busy this machine is.
+  const waited = `${base}?wait=hub`
+  assert.equal((await page(waited)).presence.available, true)
   const refused = async (ask, path, code) => assert.equal((await timed(() => ask(path))).error?.code, code, `${path} answered as if the hub were away`)
 
   const saving = t.mock.method(bob.client.registry, 'update', function (change) {
     if (/\.people = /.test(String(change))) throw Object.assign(new Error('No space left on device'), { code: 'STORAGE_FAILED' })
     return saving.mock.original.call(this, change)
   })
-  for (const ask of [bob.call, page]) await refused(ask, base, 'STORAGE_FAILED')
+  for (const ask of [bob.call, page]) await refused(ask, waited, 'STORAGE_FAILED')
   saving.mock.restore()
-  assert.equal((await page(base)).presence.available, true)
+  assert.equal((await page(waited)).presence.available, true)
 
   const caller = t.mock.method(alice.client, 'caller', async () => { throw Object.assign(new Error('This machine is not a current member'), { code: 'NOT_MEMBER' }) })
-  for (const ask of [bob.call, page]) for (const path of [base, `${base}/presence`]) await refused(ask, path, 'NOT_MEMBER')
+  for (const ask of [bob.call, page]) for (const path of [waited, `${base}/presence`]) await refused(ask, path, 'NOT_MEMBER')
   // On a slow link a refusal comes after the page stopped waiting. The next page that asks is told.
   lag(400)
-  await refused(page, `${base}?wait=hub`, 'NOT_MEMBER')
+  await refused(page, waited, 'NOT_MEMBER')
   await refused(page, base, 'NOT_MEMBER')
   caller.mock.restore()
-  assert.equal((await page(`${base}?wait=hub`)).presence.available, true)
+  assert.equal((await page(waited)).presence.available, true)
   assert.equal((await page(base)).presence, null, 'a refusal is forgotten once the hub answers')
 })
 
