@@ -579,6 +579,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     if (observedDoc === docUpdates.current) setDoc(boardData(next))
     status.show()
   }, [request, readStatus, config.workspaceId, reloadConfiguration])
+  const namesChanged = useRef(() => {})
   useEffect(() => {
     let stopped = false, socket, timer, openingTimer, attempt = 0, connecting = false
     let returnedAt = -Infinity, returnTimer, projectTimer, newest, namedWith
@@ -593,7 +594,16 @@ export function Workspace({ config, reloadConfiguration, session }) {
       for (const waiting of [...questions.splice(0), ...awaited]) clearTimeout(waiting.timer)
       awaited.clear()
     }
-    const restart = () => setRetryGeneration(value => value + 1)
+    let restarting = false
+    const restart = () => {
+      if (restarting) return
+      restarting = true
+      setRetryGeneration(value => value + 1)
+    }
+    // The service names machines on the board from the project's people. Boards with the old names may still be on their
+    // way here, so a change there needs a new connection. One that arrives while connecting is looked at once that is done.
+    const renamed = actors => JSON.stringify(actors) !== namedWith
+    namesChanged.current = actors => { if (!connecting && socket?.readyState === WebSocket.OPEN && renamed(actors)) restart() }
     const schedule = () => {
       clearTimeout(timer)
       timer = setTimeout(connect, Math.min(1000 * 2 ** attempt++, 15000))
@@ -617,6 +627,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
           attempt = 0
           setConnected(true)
           setConnectionError(null)
+          namesChanged.current(sessionRef.current.actors)
         }
         socket.onmessage = (event) => {
           if (stopped) return
@@ -719,9 +730,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
         if (heads !== shownHeads.current) awaitBoard(heads)
       }).catch(failed)
       const readProject = () => reloadConfiguration().then(({ actors }) => {
-        // The service names machines on the board from the project's people. Boards with the old names may still be on
-        // their way here, so a change there needs a new connection.
-        if (!replaced() && JSON.stringify(actors) !== namedWith) restart()
+        if (!replaced() && renamed(actors)) restart()
       }).catch(failure => {
         // This request can wait for the hub. Running out of time beside a connection that answers is not a lost connection.
         if (!answered() || failure.code !== 'CLIENT_UNREACHABLE') failed(failure)
@@ -762,6 +771,9 @@ export function Workspace({ config, reloadConfiguration, session }) {
       document.removeEventListener('visibilitychange', resume)
     }
   }, [config, refresh, readStatus, request, reloadConfiguration, retryGeneration])
+  // The people can also change without a return: the host's list can come after the board opened.
+  const sessionActors = session.actors
+  useEffect(() => { namesChanged.current(sessionActors) }, [sessionActors])
   useEffect(() => {
     connectionAlert.current?.scrollIntoView({ block: 'nearest' })
   }, [connectionError])

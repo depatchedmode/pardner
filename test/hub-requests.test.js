@@ -653,3 +653,73 @@ it("a page's presence reports stop waiting for a silent hub when its views do, a
   assert.equal((await page(`${base}/people`)).hubReachable, false)
   assert.equal(bob.client.hubSilent(bob.client.project(project.id)), false)
 })
+
+it('who is here is never an empty answer, also when a hub stops counting as silent during the request', { timeout: 60000 }, async t => {
+  const { gate, bob, page, project, base } = await hostedPair(t, 'Always an answer')
+  const { key } = bob.client.project(project.id)
+  gate.silence()
+  assert.equal((await page(`${base}/presence`)).available, false)
+  // The hub counts as silent when each request begins, and no longer does when its short wait ends.
+  const recover = async path => {
+    bob.client.hubSilentAt.set(key, performance.now())
+    const answer = page(path)
+    await delay(50)
+    bob.client.hubSilentAt.delete(key)
+    return answer
+  }
+  const presence = await recover(`${base}/presence`)
+  assert.equal(presence?.available, false)
+  assert.equal((await recover(`${base}?wait=hub`)).presence?.available, false)
+})
+
+it('a page that asks again and waits gets what a slow hub answers', { timeout: 60000 }, async t => {
+  const { alice, page, base, lag } = await hostedPair(t, 'Asked twice')
+  await alice.call(`${base}/agent-grant`, { harnessId: 'cursor', name: 'Late agent' })
+  const known = view => view.actors.some(actor => actor.harnessId === 'cursor')
+  lag(400)
+  const first = await page(base)
+  assert.deepEqual([first.presence, known(first)], [null, false])
+  const second = await page(`${base}?wait=hub`)
+  assert.deepEqual([second.presence.available, known(second)], [true, true])
+})
+
+it('a refusal by the hub, or a people list that cannot be saved, is an error and not an outage', { timeout: 60000 }, async t => {
+  const { alice, bob, page, base, lag } = await hostedPair(t, 'Refused')
+  assert.equal((await page(base)).presence.available, true)
+  const refused = async (ask, path, code) => assert.equal((await timed(() => ask(path))).error?.code, code, `${path} answered as if the hub were away`)
+
+  const saving = t.mock.method(bob.client.registry, 'update', function (change) {
+    if (/\.people = /.test(String(change))) throw Object.assign(new Error('No space left on device'), { code: 'STORAGE_FAILED' })
+    return saving.mock.original.call(this, change)
+  })
+  for (const ask of [bob.call, page]) await refused(ask, base, 'STORAGE_FAILED')
+  saving.mock.restore()
+  assert.equal((await page(base)).presence.available, true)
+
+  const caller = t.mock.method(alice.client, 'caller', async () => { throw Object.assign(new Error('This machine is not a current member'), { code: 'NOT_MEMBER' }) })
+  for (const ask of [bob.call, page]) for (const path of [base, `${base}/presence`]) await refused(ask, path, 'NOT_MEMBER')
+  // On a slow link a refusal comes after the page stopped waiting. The next page that asks is told.
+  lag(400)
+  await refused(page, `${base}?wait=hub`, 'NOT_MEMBER')
+  await refused(page, base, 'NOT_MEMBER')
+  caller.mock.restore()
+  assert.equal((await page(`${base}?wait=hub`)).presence.available, true)
+  assert.equal((await page(base)).presence, null, 'a refusal is forgotten once the hub answers')
+})
+
+it('stopping ends requests that wait for a silent hub, and lets one that is being answered finish', { timeout: 60000 }, async t => {
+  const { gate, bob, page, base, lag } = await hostedPair(t, 'Stopped waiting')
+  await bob.call(`${base}/presence`)
+  lag(300)
+  const answered = bob.call(`${base}/invites`)
+  await delay(100)
+  const silent = t.mock.method(gate, 'forward', () => {})
+  const waiting = [bob.call(`${base}/join-requests`), page(`${base}/presence`)].map(answer => timed(() => answer))
+  await delay(50)
+  const { ms } = await timed(() => bob.client.stop())
+  assert.ok(silent.mock.callCount() > 0)
+  assert.ok(ms < 4000, `Stopping took ${Math.round(ms)} ms`)
+  assert.ok((await answered).invites)
+  assert.equal((await waiting[0]).error?.code, 'HUB_UNAVAILABLE')
+  await waiting[1]
+})

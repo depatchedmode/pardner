@@ -235,6 +235,7 @@ async function admitPerson(t, startClient, approver, projectId, name, agent) {
   await guest.call('/identity', { name, email: `${name.toLowerCase()}@example.test`, operationId: 'identity' })
   const { invitation } = await approver(`/projects/${projectId}/invites`, { purpose: 'human', operationId: `invite-${name}` })
   await joinApproved({ join: body => guest.call('/join', body), approver, invitation, operationId: 'join' })
+  return guest
 }
 
 async function eventually(read, message, timeout = 20000) {
@@ -692,6 +693,51 @@ for (const engine of [chromium, webkit]) it(`opens a member's board, saves to it
     gate.partition(false)
     await page.getByText('Remote presence unavailable', { exact: true }).waitFor({ state: 'detached', timeout: 40000 })
     await page.getByRole('button', { name: 'Project status, 1 connected computer', exact: true }).waitFor({ timeout: 20000 })
+    assert.deepEqual(errors, [])
+  })
+
+for (const engine of [chromium, webkit]) it(`names a new computer on the open board although the host answers late, and shows a late refusal, in ${engine.name()}`,
+  { timeout: 120000 }, async t => {
+    const { startClient } = await import(serviceModule)
+    const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
+    t.after(() => gate.close())
+    const alice = await person(t, startClient, 'Alice', undefined, { gate })
+    gate.retarget({ httpUrl: alice.client.url })
+    await alice.call('/identity', { name: 'Alice', email: 'alice@example.test', operationId: 'identity' })
+    const { project } = await alice.call('/projects', { name: 'Host far away', operationId: 'create' })
+    const bob = await admitPerson(t, startClient, alice.call, project.id, 'Bob')
+    const joinAndWrite = async name => {
+      const guest = await admitPerson(t, startClient, alice.call, project.id, name)
+      await guest.call(`/projects/${project.id}/api/automerge/operations`, { operationId: `by-${name}`, type: 'task.create', payload: { title: `By ${name}` } })
+      await eventually(async () => Object.values((await bob.call(`/projects/${project.id}/api/automerge/doc`)).doc.tasks).some(task => task.title === `By ${name}`), `the task by ${name} did not reach Bob`)
+    }
+    await joinAndWrite('Carol')
+    // An awake host, further away than a page waits for when it opens a board.
+    const forward = gate.forward.bind(gate)
+    t.mock.method(gate, 'forward', (...given) => { setTimeout(() => forward(...given), 400) })
+    const browser = await engine.launch({ headless: true })
+    t.after(() => browser.close())
+    const errors = [], page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
+    collectPageErrors(page, errors)
+    let connections = 0
+    page.on('websocket', () => { connections++ })
+    await page.goto(await bob.open())
+    await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+    const named = (name, timeout) => page.locator('.event', { hasText: `By ${name}` }).getByText(`${name}’s laptop`).first().waitFor({ timeout })
+    await named('Carol', 8000)
+    assert.ok(connections <= 2, `${connections} connections to learn one name`)
+    // The person stays on the board: the page learns of the next computer by itself.
+    await joinAndWrite('Dave')
+    await named('Dave', 45000)
+    await page.getByText('Checking who is here…').waitFor({ state: 'detached' })
+    const settled = connections
+    await page.waitForTimeout(3000)
+    assert.equal(connections, settled, 'the page keeps its connection once it knows the names')
+
+    t.mock.method(alice.client, 'caller', async () => { throw Object.assign(new Error('This machine is not a current member'), { code: 'NOT_MEMBER' }) })
+    await page.reload()
+    await page.getByText('This project didn’t open.').waitFor({ timeout: 8000 })
+    await page.getByText('This machine is not a current member').first().waitFor()
     assert.deepEqual(errors, [])
   })
 

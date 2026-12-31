@@ -445,20 +445,38 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   const handle = useCallback(error => {
     if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed(); else setFailure(error)
   }, [onAuthLost, removed])
-  const load = useCallback(async () => {
-    const next = await api.project(project.id)
+  const load = useCallback(async options => {
+    const next = await api.project(project.id, options)
     setDetails(next)
     if (next.presence) setPresence(next.presence)
     setFailure(null)
     return next
   }, [api, project.id])
+  // The board opens without waiting for the host. When the answer came before the host's, ask once more and wait for it:
+  // it brings who is here, and the names of people and computers this computer has not saved yet.
+  const lateLoad = useRef(null)
+  const loadLate = useCallback(() => {
+    lateLoad.current ??= load({ waitForHost: true }).finally(() => { lateLoad.current = null })
+    return lateLoad.current
+  }, [load])
+  const open = useCallback(async (stopped = () => false) => {
+    const failed = error => { if (!stopped()) handle(error) }
+    let next
+    try { next = await load() } catch (error) { failed(error); return }
+    if (next.presence || stopped()) return
+    loadLate().catch(error => {
+      if (error.code === 'CLIENT_UNREACHABLE' || stopped()) return
+      // The host refused. That says the same as when it answers at once.
+      if (!['AUTH_REQUIRED', 'REVOKED'].includes(error.code)) setDetails(null)
+      failed(error)
+    })
+  }, [load, loadLate, handle])
   useEffect(() => {
     let stopped = false
     // A revoked or expired session ends here too, without waiting for the board's socket; so does a removal.
     const lost = error => { if (stopped) return; if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed() }
     const loadPresence = () => api.presence(project.id).then(next => { if (!stopped) setPresence(next) }).catch(lost)
-    // The board opens without waiting for the host. When its presence has not come yet, ask at once, not at the next poll.
-    load().then(next => { if (!stopped && !next.presence) void loadPresence() }, error => { if (!stopped) handle(error) })
+    void open(() => stopped)
     const presenceTimer = setInterval(loadPresence, PRESENCE_POLL_MS)
     const projectTimer = setInterval(() => load().catch(lost), PROJECT_POLL_MS)
     // Requests this machine may approve; an outage or an agent-only client simply shows none.
@@ -466,7 +484,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     void requests()
     const requestsTimer = setInterval(requests, REQUESTS_POLL_MS)
     return () => { stopped = true; clearInterval(presenceTimer); clearInterval(projectTimer); clearInterval(requestsTimer) }
-  }, [api, project.id, load, handle, onAuthLost, removed])
+  }, [api, project.id, load, open, onAuthLost, removed])
   useEffect(() => {
     const instance = createPresenceReporter({ api, projectId: project.id, onError: () => {} })
     reporter.current = instance
@@ -491,11 +509,12 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     [current.id, current.apiBase, current.wsPath, current.actorId]) // eslint-disable-line react-hooks/exhaustive-deps
   const reloadConfiguration = useCallback(async () => {
     try {
-      const { project, actors } = await load()
+      const { project, actors, presence } = await load()
+      if (!presence) loadLate().catch(() => {})
       return { ...projectConfiguration(project), actors }
     }
     catch (error) { if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed(); throw error }
-  }, [load, onAuthLost, removed])
+  }, [load, loadLate, onAuthLost, removed])
   const index = useMemo(() => presenceIndex(presence), [presence])
   const actors = useMemo(() => details?.actors ?? [], [details])
   const actorsById = useMemo(() => Object.fromEntries(actors.map(actor => [actor.id, actor])), [actors])
@@ -546,16 +565,16 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     </div>
   </div> : null
   const sessionProps = useMemo(() => ({
-    actorsById, index, presenceAvailable, focus: focusByTask(index), onOpenProfile: openProfile, requestedTask,
+    actors, actorsById, index, presenceAvailable, focus: focusByTask(index), onOpenProfile: openProfile, requestedTask,
     onFocusChange: taskIds => reporter.current?.setFocus(taskIds),
     onTasks: setTasks, onAuthLost, onRemoved: removed, canControl,
-  }), [actorsById, index, presenceAvailable, openProfile, requestedTask, onAuthLost, removed, canControl])
+  }), [actors, actorsById, index, presenceAvailable, openProfile, requestedTask, onAuthLost, removed, canControl])
   if (!details) return <main className="connection">
     <h1>{project.name}</h1>
     <p role="status">{failure ? 'This project didn’t open.' : 'Opening project…'}</p>
     <Failure error={failure}>
       <div className="actions">
-        <button onClick={() => load().catch(handle)}>Retry</button>
+        <button onClick={() => open()}>Retry</button>
         <button onClick={switcher.onStartOrJoin}>Open another project</button>
       </div>
     </Failure>

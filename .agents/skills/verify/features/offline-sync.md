@@ -39,6 +39,9 @@ It also opens a member's board beside a sleeping hub with no session open:
 expected, the saved board at once, presence reported unavailable within seconds,
 one question at a time to the hub, and a removal still recorded. The same case in
 `test/client-onboarding-ui.test.js` drives the page.
+An awake hub that answers late or refuses is covered in both files too: expected,
+the late names on the open board, and the refusal shown as an error, never as an
+outage.
 
 A replica with unconfirmed work dials the sync socket as soon as the hub answers
 a save check, instead of waiting out the backoff of up to four seconds.

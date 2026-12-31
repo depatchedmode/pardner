@@ -95,7 +95,8 @@ export function createClientApi(config, { fetcher = (...args) => fetch(...args) 
     setIdentity: ({ name, email, operationId }) => call('/identity', { name, email, operationId }),
     createProject: ({ name, operationId }) => call('/projects', { name, operationId }),
     join: ({ invitation, operationId }) => call('/join', { invitation, operationId }),
-    project: projectId => call(`/projects/${id(projectId)}`),
+    // `waitForHost` gives a host on another computer a few seconds, instead of answering from the copy saved here.
+    project: (projectId, { waitForHost = false } = {}) => call(`/projects/${id(projectId)}${waitForHost ? '?wait=hub' : ''}`),
     presence: projectId => call(`/projects/${id(projectId)}/presence`),
     invites: (projectId, { limit, offset } = {}) => {
       const query = new URLSearchParams(Object.entries({ limit, offset }).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]))
