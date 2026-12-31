@@ -1,6 +1,6 @@
 # Signed changes and attribution
 
-Run `node --test test/activity-index.test.js test/activity-members.test.js test/change-signatures.test.js test/signed-changes.test.js test/attribution-rules.test.js
+Run `node --test test/activity-index.test.js test/activity-members.test.js test/board-reuse.test.js test/change-signatures.test.js test/signed-changes.test.js test/attribution-rules.test.js
 test/change-log.test.js test/activity-property.test.js test/signed-entries.test.js test/automerge-history-reads.test.js
 test/change-content.test.js test/entry-failures.test.js test/operation-writes.test.js` (all in `test:runtime`),
 `node --test test/event-copy.test.js`, `node --test test/signed-changes-ui.test.js` (in `test:ui`,
@@ -139,6 +139,13 @@ gate.
   it, and so does one that can alter more rows than an update may replace. Records
   that stay invalid are not verified again. After a crash between
   a record and its rows, the next start rebuilds; a normal restart keeps the index.
+- **Board view built from the one before it** (`board-reuse`, `activity-members`). After every
+  kind of edit, concurrent edits, a change outside any operation and unreadable data, the board
+  a page gets equals one read whole, and an unchanged record is the same object. A comment is
+  listed again when only the verdict on its change is different.
+  A stored entry that cannot be read, or that does not say what it wrote, has the board read
+  whole. What is remembered of past changes has a fixed size. An edit elsewhere does not look
+  up the writers of a comment already known to be its author's own.
 - **Content read through Automerge** (`automerge-history-reads`, `change-content`,
   `entry-failures`). getAll, keys and length with heads are faithful at a past head;
   getConflicts on a view reports the current document; materialize applies a
