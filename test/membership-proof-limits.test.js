@@ -36,8 +36,9 @@ function oversized(base, by) {
     return [...base, ...Array.from({ length: PROOF_MAX_RECORDS + 1 - base.length }, () => filler)]
   }
   const large = profile(0, { extra: Array.from({ length: 15 }, () => 'x'.repeat(4000)) })
-  const records = [...base]
-  while (sizeOf(records) <= PROOF_MAX_BYTES) records.push(large)
+  const records = [...base], largeBytes = sizeOf([large]) - 1
+  for (let bytes = sizeOf(records); bytes <= PROOF_MAX_BYTES; bytes += largeBytes) records.push(large)
+  assert.ok(sizeOf(records) > PROOF_MAX_BYTES && sizeOf(records) - largeBytes <= PROOF_MAX_BYTES, 'one large record past the byte budget')
   assert.ok(records.length <= PROOF_MAX_RECORDS)
   return records
 }
