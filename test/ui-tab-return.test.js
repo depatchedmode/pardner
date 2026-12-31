@@ -25,7 +25,7 @@ const comeBack = page => page.evaluate(() => {
  */
 async function watch(page) {
   const seen = { connections: 0, questions: 0, boards: 0 }
-  let silenced = 0, delivered = 0, holding = false
+  let silenced = 0, delivered = 0, holding = false, partial = 0
   const wire = []
   const dropped = { doc: 0, status: 0 }
   await page.routeWebSocket(SOCKET, socket => {
@@ -34,7 +34,7 @@ async function watch(page) {
     server.onMessage(message => {
       const content = JSON.parse(message)
       if (number <= silenced || Object.keys(dropped).some(part => number <= dropped[part] && content[part])) return
-      const deliver = () => { socket.send(message); delivered = number }
+      const deliver = () => { socket.send(message); delivered = number; if (content.changes) partial++ }
       if (holding) wire.push({ content, deliver })
       else deliver()
     })
@@ -47,6 +47,8 @@ async function watch(page) {
   return {
     seen,
     counts: () => ({ ...seen }),
+    /** How many updates named only the records that changed. */
+    partial: () => partial,
     /** The board shows before its live connection opens: wait for the first message over it. */
     live: () => eventually(() => delivered === seen.connections && delivered > 0, 'the live connection did not open'),
     silence() { silenced = seen.connections },
@@ -376,15 +378,17 @@ it('keeps the connection when newer boards arrive after the one a return waits f
     await open()
     await connection.live()
     const counted = connection.counts()
-    connection.drop('doc')
-    await operate('task.create', { title: 'Skipped' })
+    // The return is told of a board that the service never sends, because it goes on to a newer one.
+    await page.route('**/automerge/status', async route => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...await response.json(), heads: ['skipped'] } })
+    }, { times: 1 })
     const status = page.waitForResponse(response => response.url().endsWith('/automerge/status'))
     await comeBack(page)
     await status
     await delay(500)
-    connection.keep('doc')
     await operate('task.create', { title: 'Next' })
-    await page.getByRole('button', { name: 'Skipped', exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Next', exact: true }).waitFor()
     await operate('task.create', { title: 'Last' })
     await delay(11000)
     assert.equal(connection.seen.connections, counted.connections)
@@ -582,5 +586,31 @@ it('keeps an answering connection when a small request runs out of time, and rep
     await page.unroute(projectRequest)
     await comeBack(page)
     await eventually(async () => await lostNotice(page).count() === 0, 'the page did not recover once the service answered')
+  })
+})
+
+for (const engine of [chromium, webkit]) it(`starts from a whole board when an update was lost in ${engine.name()}`, { timeout: 60000 }, async () => {
+  await withClientWorkspace(engine, {}, async ({ page, open, operate }) => {
+    for (let i = 0; i < 12; i++) await operate('task.create', { title: `Card ${i}` })
+    const connection = await watch(page), card = title => page.getByRole('button', { name: title, exact: true })
+    await open()
+    await connection.live()
+    await operate('task.create', { title: 'Arrived' })
+    await card('Arrived').waitFor()
+    await card('Card 3').waitFor()
+    assert.ok(connection.partial() > 0, 'an open page is sent only what changed')
+    assert.equal(connection.seen.connections, 1)
+
+    // The next update names only its own records. Added to a board without the lost one, it would hide that one for good.
+    connection.drop('doc')
+    await operate('task.create', { title: 'Lost' })
+    await delay(1500)
+    assert.equal(await card('Lost').count(), 0)
+    connection.keep('doc')
+    await operate('task.create', { title: 'Later' })
+    await card('Lost').waitFor()
+    await card('Later').waitFor()
+    assert.equal(connection.seen.connections, 2)
+    await lostNotice(page).waitFor({ state: 'detached' })
   })
 })
