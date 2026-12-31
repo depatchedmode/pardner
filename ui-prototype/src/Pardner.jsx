@@ -9,6 +9,7 @@ import { boardIds, createOperationId } from './operation-id.js'
 import { createConnection, loadConfiguration, websocketUrl } from './connection.js'
 import { AgentSetupDialog, TaskAgentRuns } from './ControlPane.jsx'
 import ClientApp from './ClientApp.jsx'
+import { Failure } from './Failure.jsx'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ui-sdk/react/tooltip'
 import { AvatarStack } from './Avatar.jsx'
 import { PRESENCE_LABELS, presenceOf } from './presence.js'
@@ -579,6 +580,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     if (observedDoc === docUpdates.current) setDoc(boardData(next))
     status.show()
   }, [request, readStatus, config.workspaceId, reloadConfiguration])
+  const namesChanged = useRef(() => {})
   useEffect(() => {
     let stopped = false, socket, timer, openingTimer, attempt = 0, connecting = false
     let returnedAt = -Infinity, returnTimer, projectTimer, newest, namedWith
@@ -593,7 +595,16 @@ export function Workspace({ config, reloadConfiguration, session }) {
       for (const waiting of [...questions.splice(0), ...awaited]) clearTimeout(waiting.timer)
       awaited.clear()
     }
-    const restart = () => setRetryGeneration(value => value + 1)
+    let restarting = false
+    const restart = () => {
+      if (restarting) return
+      restarting = true
+      setRetryGeneration(value => value + 1)
+    }
+    // The service names machines on the board from the project's people. Boards with the old names may still be on their
+    // way here, so a change there needs a new connection. One that arrives while connecting is looked at once that is done.
+    const renamed = actors => JSON.stringify(actors) !== namedWith
+    namesChanged.current = actors => { if (!connecting && socket?.readyState === WebSocket.OPEN && renamed(actors)) restart() }
     const schedule = () => {
       clearTimeout(timer)
       timer = setTimeout(connect, Math.min(1000 * 2 ** attempt++, 15000))
@@ -617,6 +628,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
           attempt = 0
           setConnected(true)
           setConnectionError(null)
+          namesChanged.current(sessionRef.current.actors)
         }
         socket.onmessage = (event) => {
           if (stopped) return
@@ -719,9 +731,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
         if (heads !== shownHeads.current) awaitBoard(heads)
       }).catch(failed)
       const readProject = () => reloadConfiguration().then(({ actors }) => {
-        // The service names machines on the board from the project's people. Boards with the old names may still be on
-        // their way here, so a change there needs a new connection.
-        if (!replaced() && JSON.stringify(actors) !== namedWith) restart()
+        if (!replaced() && renamed(actors)) restart()
       }).catch(failure => {
         // This request can wait for the hub. Running out of time beside a connection that answers is not a lost connection.
         if (!answered() || failure.code !== 'CLIENT_UNREACHABLE') failed(failure)
@@ -762,6 +772,9 @@ export function Workspace({ config, reloadConfiguration, session }) {
       document.removeEventListener('visibilitychange', resume)
     }
   }, [config, refresh, readStatus, request, reloadConfiguration, retryGeneration])
+  // The people can also change without a return: the host's list can come after the board opened.
+  const sessionActors = session.actors
+  useEffect(() => { namesChanged.current(sessionActors) }, [sessionActors])
   useEffect(() => {
     connectionAlert.current?.scrollIntoView({ block: 'nearest' })
   }, [connectionError])
@@ -972,6 +985,9 @@ export function Workspace({ config, reloadConfiguration, session }) {
     setFilter(assignee); setStateFilter(state); setVeinFilter(vein); setTodoFilter(todoFor); setView('board')
   }
   const retryConnection = () => setRetryGeneration(value => value + 1)
+  // The host's refusal reaches the project and the board's own connection. It is said once.
+  const sameFailure = Boolean(session.failure && connectionError) && session.failure.code === connectionError.code
+    && session.failure.message === connectionError.message
   const refusedOutcome = useRefusedOutcome(request, error,
     error?.code === 'STALE_UPDATE' ? errorOrigin?.outcomeSelect ?? null : null, actor,
     `${doc?.heads?.join(',')}|${doc?.activityPage?.version}`)
@@ -1150,11 +1166,14 @@ export function Workspace({ config, reloadConfiguration, session }) {
         </svg>
         New task
       </button>
+      <Failure error={session.failure}>
+        {sameFailure && <div className="actions"><button onClick={retryConnection}>Retry connection</button></div>}
+      </Failure>
       {session.notice}
       {errorSlot === 'page' && errorNotice}
       {!pendingTodoId && pendingNotice}
       {!panelOpen && unkeptNotice}
-      {connectionError && <div className="notice" role="status"><p>{connectionError.message}</p>
+      {connectionError && !sameFailure && <div className="notice" role="status"><p>{connectionError.message}</p>
         <button onClick={retryConnection}>Retry connection</button>
       </div>}
       {(unreadableRecords.length > 0 || rootParts.size > 0) && <div className="notice warning unreadable-notice" role="status">

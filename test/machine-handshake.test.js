@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket, WebSocketServer } from 'ws'
 import {
   aheadOf, answerHello, checkpointValid, createHello, HandshakeError, initiateHandshake, newRun, readConfirm, readHello, readReply, refusalFrame, respondHandshake,
@@ -247,6 +248,48 @@ test('reopening a signed HTTP session checks the pin before confirming or retryi
   assert.equal(client.current, null)
   endpoint = hub
   assert.equal((await client.request('/people')).caller, project.keys[0].machineId)
+})
+
+test('requests that share a session the responder dropped all go on in the next one', { timeout: 10000 }, async () => {
+  const project = testProject()
+  const { client, server, requests } = sessions(project)
+  await client.request('/people')
+  server.clear()
+  const send = client.send
+  let hellos = 0
+  client.send = async (url, request) => {
+    const answer = await send(url, request)
+    if (url.endsWith('/session')) hellos++
+    // The second refusal arrives while the first request opens the next session, the third once it is open.
+    if (answer.body.code === 'SESSION_UNKNOWN') await delay({ '/people': 0, '/machines': 1, '/records': 60 }[url.slice(client.route.length)])
+    if (url.endsWith('/confirm')) await delay(30)
+    return answer
+  }
+  const before = requests.length
+  const answers = await Promise.all([client.request('/people'), client.request('/machines'), client.request('/records', { method: 'POST', body: { records: [] } })])
+  assert.deepEqual(answers.map(({ caller }) => caller), Array(3).fill(project.keys[0].machineId))
+  assert.equal(hellos, 1, 'one new session serves them all')
+  assert.equal(requests.length - before, 6, 'each request was refused once and sent once more')
+  // A request still held here, before it is sent, when another one opens the next session goes on in that one too.
+  server.clear()
+  let held = 0
+  client.send = async (url, request) => {
+    if (url.endsWith('/machines') && !held++) await delay(100)
+    client.checkUnsent(request.dispatcher)
+    return send(url, request)
+  }
+  const [, late] = await Promise.all([client.request('/people'), client.request('/machines')])
+  assert.equal(late.caller, project.keys[0].machineId)
+  assert.equal(held, 2)
+  // A session that this client gave up itself, because the route changed, is not opened again.
+  server.clear()
+  client.send = async (url, request) => {
+    const answer = await send(url, request)
+    if (answer.body.code === 'SESSION_UNKNOWN') client.reset()
+    return answer
+  }
+  await assert.rejects(client.request('/people'), { code: 'HUB_UNAVAILABLE' })
+  assert.equal(client.opening, null)
 })
 
 test('a gateway failure discards the session and a delayed signed answer cannot complete an old save check', { timeout: 10000 }, async () => {

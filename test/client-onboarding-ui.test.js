@@ -13,6 +13,7 @@ import { createConnection } from '../ui-prototype/src/connection.js'
 import { collectPageErrors, sameComputerRoute, showTaskActions, withClientWorkspace } from '../support/client-workspace.js'
 import { fakeTunnel, holdAdvertisedPort } from '../support/fake-tunnel.js'
 import { joinApproved } from '../support/enrollment.js'
+import { NetworkGate } from '../support/acceptance/network-gate.js'
 import { buildOffer, encodeInvitation } from '../lib/enrollment.js'
 import { generateMachineKey } from '../lib/machine-key.js'
 import { invitationPrompt } from '../lib/onboarding-invitation.js'
@@ -207,11 +208,11 @@ async function gitProfile(name) {
   return directory
 }
 
-// `route: false` stands for a client started without --public-url.
-async function person(t, startClient, name, agent, { route = true, tunnel } = {}) {
+// `route: false` stands for a client started without --public-url; `gate` advertises that gate as this client's address.
+async function person(t, startClient, name, agent, { route = true, tunnel, gate } = {}) {
   const directory = await mkdtemp(join(tmpdir(), `pardner-ui-${name.toLowerCase()}-`))
   const gitDirectory = await gitProfile(name)
-  const client = await startClient({ directory, ...(route ? await sameComputerRoute() : { port: 0 }), deviceName: `${name}’s laptop`, gitDirectory, setupAgent: agent, tunnel })
+  const client = await startClient({ directory, ...(gate ? { port: 0, publicUrl: gate.httpUrl } : route ? await sameComputerRoute() : { port: 0 }), deviceName: `${name}’s laptop`, gitDirectory, setupAgent: agent, tunnel })
   t.after(async () => {
     await client.stop()
     await rm(directory, { recursive: true, force: true })
@@ -234,6 +235,7 @@ async function admitPerson(t, startClient, approver, projectId, name, agent) {
   await guest.call('/identity', { name, email: `${name.toLowerCase()}@example.test`, operationId: 'identity' })
   const { invitation } = await approver(`/projects/${projectId}/invites`, { purpose: 'human', operationId: `invite-${name}` })
   await joinApproved({ join: body => guest.call('/join', body), approver, invitation, operationId: 'join' })
+  return guest
 }
 
 async function eventually(read, message, timeout = 20000) {
@@ -645,6 +647,143 @@ for (const engine of [chromium, webkit]) it(`explains recovery on a joined compu
     await panel.getByRole('button', { name: 'Close', exact: true }).click()
     await trigger.click()
     await route.getByText(/Connected through Tailcat/).waitFor({ timeout: 45000 })
+  })
+
+for (const engine of [chromium, webkit]) it(`opens a member's board, saves to it and says the host is away while the hub is silent in ${engine.name()}`,
+  { timeout: 120000 }, async t => {
+    const { startClient } = await import(serviceModule)
+    const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
+    t.after(() => gate.close())
+    const alice = await person(t, startClient, 'Alice', undefined, { gate })
+    gate.retarget({ httpUrl: alice.client.url })
+    await alice.call('/identity', { name: 'Alice', email: 'alice@example.test', operationId: 'identity' })
+    const { project } = await alice.call('/projects', { name: 'Host asleep', operationId: 'create' })
+    const bob = await person(t, startClient, 'Bob')
+    await bob.call('/identity', { name: 'Bob', email: 'bob@example.test', operationId: 'identity' })
+    const { invitation } = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+    await joinApproved({ join: body => bob.call('/join', body), approver: alice.call, invitation, operationId: 'join' })
+    const browser = await engine.launch({ headless: true })
+    t.after(() => browser.close())
+    const errors = []
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
+    collectPageErrors(page, errors)
+
+    // The hub's computer sleeps: its connections stay open and carry nothing, and Bob's client has no session with it.
+    gate.silence()
+    bob.client.hubSession(bob.client.project(project.id)).reset()
+    await page.goto(await bob.open())
+    // Below the page's own 10 s limit for one request, after which it used to say that the project didn't open.
+    await page.getByRole('button', { name: 'New task' }).waitFor({ timeout: 8000 })
+    await page.getByRole('button', { name: /^Alice, human/ }).waitFor()
+    await page.getByText('Remote presence unavailable', { exact: true }).waitFor({ timeout: 8000 })
+    await page.getByRole('button', { name: 'New task' }).click()
+    await page.getByLabel('Title').fill('Saved beside a sleeping host')
+    await page.getByRole('button', { name: 'Create task' }).click()
+    await page.locator('.task-card', { hasText: 'Saved beside a sleeping host' }).waitFor({ timeout: 8000 })
+    await page.getByRole('button', { name: 'Project status, No peers connected, Waiting to replicate' }).waitFor({ timeout: 30000 })
+    const people = await openPeople(page)
+    await people.getByText('Hub offline. Showing the last member list.', { exact: true }).waitFor({ timeout: 8000 })
+    await people.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.reload()
+    await page.locator('.task-card', { hasText: 'Saved beside a sleeping host' }).waitFor({ timeout: 8000 })
+    await page.getByText('Remote presence unavailable', { exact: true }).waitFor()
+    assert.equal(await page.getByText('did not respond', { exact: false }).count(), 0, 'the local client is not blamed for the hub')
+
+    gate.partition()
+    gate.partition(false)
+    await page.getByText('Remote presence unavailable', { exact: true }).waitFor({ state: 'detached', timeout: 40000 })
+    await page.getByRole('button', { name: 'Project status, 1 connected computer', exact: true }).waitFor({ timeout: 20000 })
+    assert.deepEqual(errors, [])
+  })
+
+for (const engine of [chromium, webkit]) it(`names a new computer on the open board although the host answers late, and shows a late refusal, in ${engine.name()}`,
+  { timeout: 240000 }, async t => {
+    const { startClient } = await import(serviceModule)
+    const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
+    t.after(() => gate.close())
+    const alice = await person(t, startClient, 'Alice', undefined, { gate })
+    gate.retarget({ httpUrl: alice.client.url })
+    await alice.call('/identity', { name: 'Alice', email: 'alice@example.test', operationId: 'identity' })
+    const { project } = await alice.call('/projects', { name: 'Host far away', operationId: 'create' })
+    const bob = await admitPerson(t, startClient, alice.call, project.id, 'Bob')
+    const joinAndWrite = async name => {
+      const guest = await admitPerson(t, startClient, alice.call, project.id, name)
+      await guest.call(`/projects/${project.id}/api/automerge/operations`, { operationId: `by-${name}`, type: 'task.create', payload: { title: `By ${name}` } })
+      await eventually(async () => Object.values((await bob.call(`/projects/${project.id}/api/automerge/doc`)).doc.tasks).some(task => task.title === `By ${name}`), `the task by ${name} did not reach Bob`)
+    }
+    await joinAndWrite('Carol')
+    // An awake host, further away than a page waits for when it opens a board.
+    const forward = gate.forward.bind(gate)
+    let away = 400
+    t.mock.method(gate, 'forward', (...given) => { setTimeout(() => forward(...given), away) })
+    const browser = await engine.launch({ headless: true })
+    t.after(() => browser.close())
+    const errors = [], page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
+    collectPageErrors(page, errors)
+    let connections = 0
+    page.on('websocket', () => { connections++ })
+    await page.goto(await bob.open())
+    await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+    const named = (name, timeout) => page.locator('.event', { hasText: `By ${name}` }).getByText(`${name}’s laptop`).first().waitFor({ timeout })
+    await named('Carol', 8000)
+    // The page reads the board with the new name first, and opens its new connection right after.
+    await eventually(() => connections === 2, 'the new name did not take a new connection')
+    // The person stays on the board: the page learns of the next computer by itself.
+    await joinAndWrite('Dave')
+    await named('Dave', 45000)
+    await page.getByText('Checking who is here…').waitFor({ state: 'detached' })
+    await eventually(() => connections === 3, 'the next new name did not take a new connection')
+    await page.waitForTimeout(3000)
+    assert.equal(connections, 3, 'the page keeps its connection once it knows the names')
+
+    t.mock.method(alice.client, 'caller', async () => { throw Object.assign(new Error('This machine is not a current member'), { code: 'NOT_MEMBER' }) })
+    await page.reload()
+    await page.getByText('This project didn’t open.').waitFor({ timeout: 8000 })
+    await page.getByText('This machine is not a current member').first().waitFor()
+    // Beside sync that is down too, the refusal is no outage. Once it is over, Retry opens the board.
+    gate.partition()
+    gate.partition(false)
+    await page.reload()
+    await page.getByText('This project didn’t open.').waitFor({ timeout: 8000 })
+    alice.client.caller.mock.restore()
+    await page.getByRole('button', { name: 'Retry' }).click()
+    await page.getByRole('button', { name: 'New task' }).waitFor({ timeout: 8000 })
+    await page.getByText('Checking who is here…').waitFor({ state: 'detached' })
+    await page.waitForTimeout(1500)
+    assert.equal(await page.getByRole('alert').count(), 0)
+
+    // The host sleeps while the board opens, and refuses once it is back: the open board stays, and says so until that is over.
+    gate.silence()
+    await page.reload()
+    await page.getByRole('button', { name: 'New task' }).click()
+    await page.getByLabel('Title').fill('Not lost')
+    await page.getByText('Remote presence unavailable', { exact: true }).waitFor({ timeout: 8000 })
+    t.mock.method(alice.client, 'caller', async () => { throw Object.assign(new Error('This machine is not a current member'), { code: 'NOT_MEMBER' }) })
+    gate.partition()
+    gate.partition(false)
+    await page.getByRole('alert').getByText('This machine is not a current member').waitFor({ timeout: 45000 })
+    assert.equal(await page.getByLabel('Title').inputValue(), 'Not lost')
+    // The board's own connection meets the same refusal of a nearby host when the person comes back to the page. It is said once.
+    away = 0
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.getByRole('alert').getByRole('button', { name: 'Retry connection' }).waitFor({ timeout: 20000 })
+    assert.equal(await page.getByText('This machine is not a current member').count(), 1)
+    alice.client.caller.mock.restore()
+    await page.getByRole('alert').waitFor({ state: 'detached', timeout: 45000 })
+    await page.getByRole('button', { name: 'Retry connection' }).waitFor({ state: 'detached', timeout: 45000 })
+
+    // A board opened moments after the host woke does not wait for it, and still says soon that it refuses. The page's
+    // presence polls would say so too, only later, so they are kept away here; its next look at the project comes after 15 s.
+    away = 400
+    await page.route(/\/presence$/, route => route.abort())
+    gate.silence()
+    assert.equal((await bob.call(`/projects/${project.id}/presence`)).available, false)
+    t.mock.method(alice.client, 'caller', async () => { throw Object.assign(new Error('This machine is not a current member'), { code: 'NOT_MEMBER' }) })
+    gate.partition()
+    gate.partition(false)
+    await page.reload()
+    await page.getByRole('alert').getByText('This machine is not a current member').waitFor({ timeout: 12000 })
+    assert.deepEqual(errors, [])
   })
 
 // A hub restored from a backup taken after the invitation but before Bob's request no longer holds that request (#420).
