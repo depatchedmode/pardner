@@ -334,11 +334,18 @@ it('checks no signature again for records that stay invalid, and clears one that
     await settled([hub])
     const invalid = record => hub.activityPage({ limit: 1000 }).entries.find(({ key }) => key === record.recordId).flags.invalidRecord ?? false
     assert.deepEqual([...strange, altered, profile].map(invalid), [true, true, true, true, true])
-    const seen = watch(hub, 'the hub'), checked = []
+    const seen = watch(hub, 'the hub'), checked = [], { activityIndex: index } = hub
+    let unpacked = 0
     const arrive = async records => {
-      const { recordValid } = attribution
+      const { recordValid } = attribution, { readRow } = index
       attribution.recordValid = function (record, ...rest) { checked.push(record.recordId); return recordValid.call(this, record, ...rest) }
-      try { assert.equal(hub.records.admit(records).accepted.length, records.length); attribution.onMembership(); await settled([hub]) } finally { delete attribution.recordValid }
+      try {
+        assert.equal(hub.records.admit(records).accepted.length, records.length)
+        unpacked = 0
+        index.readRow = function (...args) { unpacked++; return readRow.apply(this, args) }
+        try { attribution.onMembership() } finally { delete index.readRow }
+        await settled([hub])
+      } finally { delete attribution.recordValid }
       assertRendered(hub, 'after a record')
     }
     await arrive([agentNameRecord(project.owner, project.projectId, project.owner.machineId, { harnessId: 'other', name: 'Other' }, 'Owner')])
@@ -349,10 +356,32 @@ it('checks no signature again for records that stay invalid, and clears one that
     assert.deepEqual([...strange, altered, profile].map(invalid), [true, true, true, true, false])
     // Five records are filed under no Actor. Reading more of them than an update may replace is left to a rebuild.
     for (const [limit, rebuilds] of [[5, 0], [4, 1]]) {
-      hub.activityIndex.maxReplaced = limit
+      index.maxReplaced = limit
       await arrive([agentNameRecord(project.owner, project.projectId, project.owner.machineId, { harnessId: `limit-${limit}`, name: 'Other' }, 'Owner')])
       assert.equal(seen.rebuilds, rebuilds, `a limit of ${limit}`)
+      assert.equal(unpacked, rebuilds ? 0 : 5, `a limit of ${limit}: records read before the decision`)
     }
+    if (seen.failure) throw seen.failure
+  }, { members: 1 })
+})
+
+it('clears a record that was written before its signer was known, once the signer is', { timeout: 60_000 }, async () => {
+  await withHub(async ({ project, server }) => {
+    const hub = server.store, guest = generateMachineKey(), id = guest.machineId
+    const profile = project.trust.record(guest, 'profile', id, { displayName: 'Guest', email: 'guest@example.test' })
+    writeRecord(hub, profile)
+    await settled([hub])
+    const invalid = () => hub.activityPage({ limit: 1000 }).entries.find(({ key }) => key === profile.recordId).flags.invalidRecord ?? false
+    assert.equal(invalid(), true)
+    const seen = watch(hub, 'the hub')
+    assert.equal(hub.records.admit([project.admit(guest, 9)]).accepted.length, 1)
+    hub.attribution.onMembership()
+    await settled([hub])
+    // The profile is not stored here, so only its signature under the key that is now known makes it valid.
+    assert.equal(hub.attribution.records().some(({ recordId }) => recordId === profile.recordId), false)
+    assert.equal(invalid(), false)
+    assertRendered(hub, 'after the signer’s record')
+    assert.equal(seen.rebuilds, 0)
     if (seen.failure) throw seen.failure
   }, { members: 1 })
 })
