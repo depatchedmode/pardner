@@ -525,9 +525,9 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     clearTimeout(retryTimer.current)
     if (!mounted.current || tried === HOST_RETRY_MS.length) return
     retryTimer.current = setTimeout(() => {
-      loadLate().then(next => { if (!next.hubAnswered) askAgain(tried + 1) }).catch(lost)
+      inTurn(loadLate).then(next => { if (!next.hubAnswered) askAgain(tried + 1) }).catch(lost)
     }, HOST_RETRY_MS[tried])
-  }, [loadLate, lost])
+  }, [inTurn, loadLate, lost])
   const open = useCallback(async (stopped = () => false) => {
     const failed = error => { if (!stopped()) handle(error) }
     hostAnswered.current = false
@@ -537,13 +537,14 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     if (stopped()) return
     setFailure(null)
     if (next.hubAnswered) return
-    loadLate().then(late => { if (!stopped() && !late.hubAnswered) askAgain() }, error => {
+    // Before anything else the open board asks: a refusal closes it again, and then nothing more may reach the host.
+    inTurn(loadLate).then(late => { if (!stopped() && !late.hubAnswered) askAgain() }, error => {
       if (error.code === 'CLIENT_UNREACHABLE' || stopped()) return
       // The host refused. That says the same as when it answers at once.
       if (!['AUTH_REQUIRED', 'REVOKED'].includes(error.code)) { refusals.current++; setDetails(null) }
       failed(error)
     })
-  }, [load, loadLate, handle, askAgain])
+  }, [load, loadLate, handle, askAgain, inTurn])
   useEffect(() => {
     let stopped = false
     mounted.current = true
@@ -558,17 +559,24 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   useEffect(() => {
     if (!opened) return
     let stopped = false
-    const { signal } = leaving.current
-    const stopPresence = poll(PRESENCE_POLL_MS, () => api.presence(project.id, { signal }).then(next => { if (!stopped) setPresence(next) }).catch(lost))
+    const { signal } = leaving.current, refused = refusals.current
+    const closed = () => stopped || refused !== refusals.current
+    const stopPresence = poll(PRESENCE_POLL_MS, () => !closed() && api.presence(project.id, { signal }).then(next => { if (!stopped) setPresence(next) }).catch(lost))
     // Requests this machine may approve; an outage or an agent-only client simply shows none.
-    const requests = () => api.joinRequests(project.id, { signal }).then(result => { if (!stopped) setWaitingRequests(result.requests.length) }, () => {})
+    const requests = () => !closed() && api.joinRequests(project.id, { signal }).then(result => { if (!stopped) setWaitingRequests(result.requests.length) }, () => {})
     void inTurn(requests)
     const stopRequests = poll(REQUESTS_POLL_MS, requests)
     return () => { stopped = true; stopPresence(); stopRequests() }
   }, [api, project.id, opened, lost, poll, inTurn])
   useEffect(() => {
     if (!opened) return
-    const reports = { ...api, startSession: (...input) => inTurn(() => api.startSession(...input)), report: (...input) => inTurn(() => api.report(...input)) }
+    let stopped = false
+    const refused = refusals.current
+    const report = send => (...input) => inTurn(() => {
+      if (stopped || refused !== refusals.current) throw new Error('The board closed before this report’s turn')
+      return send(...input)
+    })
+    const reports = { ...api, startSession: report(api.startSession), report: report(api.report) }
     const instance = createPresenceReporter({ api: reports, projectId: project.id, onError: () => {} })
     reporter.current = instance
     instance.setFocus(focus.current)
@@ -583,6 +591,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
       for (const type of ['pointerdown', 'keydown', 'input']) window.removeEventListener(type, interaction, true)
       document.removeEventListener('visibilitychange', visibility)
       window.removeEventListener('pagehide', leave)
+      stopped = true
       reporter.current = null
       void instance.stop()
     }
