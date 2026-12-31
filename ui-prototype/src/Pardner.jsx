@@ -29,6 +29,16 @@ import { activityRows, alternativeChangedBySomeoneElse, authorshipNote, changedB
 const OutcomeOptions = () => <><option value="">No outcome</option>{OUTCOMES.map(value =>
   <option key={value} value={value}>{LABELS[value]}</option>)}</>
 const openTodoLabel = count => `${count} open ${count === 1 ? 'to-do' : 'to-dos'}`
+// How long the open connection may take to answer once the service has answered a request sent at the same moment. Both
+// wait for the same busy service, so this is time for the connection alone: a board being sent, or drawn by this page.
+const ANSWER_LIMIT_MS = 2000
+// How long a change the service already holds may take to reach this page, before the page asks for it again.
+const BOARD_LIMIT_MS = 10000
+// The browser reports one return as several events. Those that arrive this soon after the first, without the page being
+// hidden in between, are one return.
+const ONE_RETURN_MS = 500
+// How long to wait before asking again for a project that did not come in time.
+const PROJECT_RETRY_MS = 5000
 const actorName = (actors, id) => actors[id]?.displayName || actors[id]?.handle || id
 const ACTIVITY_SHOWS = [
   ['changes', 'All changes'], ['review', 'Needs review'], ['work', 'Assignments, to-dos and outcomes'], ['comments', 'Comments'],
@@ -492,7 +502,11 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const markedRequest = useRef(null)
   const inflight = useRef(false)
   const docUpdates = useRef(0)
-  const statusUpdates = useRef(0)
+  const shownHeads = useRef()
+  shownHeads.current = doc?.heads?.join(',')
+  // Requests for the status, numbered as they start, and the number of the one that is shown.
+  const statusAsked = useRef(0)
+  const statusShown = useRef(0)
   const refreshGeneration = useRef(0)
   const [retryGeneration, setRetryGeneration] = useState(0)
   // Focus: the control that opened the current panel ({ taskId } for a card, else
@@ -540,13 +554,22 @@ export function Workspace({ config, reloadConfiguration, session }) {
       throw failure
     }
   }, [client, reloadConfiguration])
+  // `show()` leaves the status alone when a request that started later, or the live connection, has already set it.
+  const readStatus = useCallback(async () => {
+    const number = ++statusAsked.current
+    const state = await request('/automerge/status')
+    return { state, show() {
+      if (number <= statusShown.current) return
+      statusShown.current = number
+      setStatus(state)
+    } }
+  }, [request])
   const refresh = useCallback(async () => {
     const generation = ++refreshGeneration.current
     const observedDoc = docUpdates.current
-    const observedStatus = statusUpdates.current
-    const [{ doc: next }, state] = await Promise.all([
+    const [{ doc: next }, status] = await Promise.all([
       request('/automerge/doc'),
-      request('/automerge/status'),
+      readStatus(),
     ])
     if (next.workspaceId !== config.workspaceId) {
       await reloadConfiguration()
@@ -554,10 +577,23 @@ export function Workspace({ config, reloadConfiguration, session }) {
     }
     if (generation !== refreshGeneration.current) return
     if (observedDoc === docUpdates.current) setDoc(boardData(next))
-    if (observedStatus === statusUpdates.current) setStatus(state)
-  }, [request, config.workspaceId, reloadConfiguration])
+    status.show()
+  }, [request, readStatus, config.workspaceId, reloadConfiguration])
   useEffect(() => {
     let stopped = false, socket, timer, openingTimer, attempt = 0, connecting = false
+    let returnedAt = -Infinity, returnTimer, projectTimer, newest, namedWith
+    // What the page asked over the open connection and has no answer to yet, oldest first. Answers come in the same order.
+    const questions = []
+    // Boards the service said it holds that have not reached this page. Each has its own time limit.
+    const awaited = new Set()
+    const forgetReturns = () => {
+      clearTimeout(returnTimer)
+      returnTimer = undefined
+      clearTimeout(projectTimer)
+      for (const waiting of [...questions.splice(0), ...awaited]) clearTimeout(waiting.timer)
+      awaited.clear()
+    }
+    const restart = () => setRetryGeneration(value => value + 1)
     const schedule = () => {
       clearTimeout(timer)
       timer = setTimeout(connect, Math.min(1000 * 2 ** attempt++, 15000))
@@ -568,6 +604,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
       try {
         const currentConfig = await reloadConfiguration()
         if (stopped || currentConfig.workspaceId !== config.workspaceId) return
+        namedWith = JSON.stringify(currentConfig.actors)
         await refresh()
         if (stopped) return
         const { ticket } = await request('/automerge/ws-ticket', {})
@@ -585,13 +622,31 @@ export function Workspace({ config, reloadConfiguration, session }) {
           if (stopped) return
           try {
             const message = JSON.parse(event.data)
+            if (message.type === 'pong') {
+              const question = questions.shift()
+              clearTimeout(question?.timer)
+              question?.onAnswer?.()
+            }
             if (message.doc && message.doc.workspaceId !== config.workspaceId) {
               socket.close()
               void reloadConfiguration().catch(failure => { if (!stopped) setConnectionError(failure) })
               return
             }
-            if (message.doc) { docUpdates.current++; setDoc(boardData(message.doc)) }
-            if (message.status) { statusUpdates.current++; setStatus(message.status) }
+            if (message.doc) {
+              docUpdates.current++
+              setDoc(boardData(message.doc))
+              for (const board of awaited) if (board.nextIsNewer || message.doc.heads?.join(',') === board.heads) {
+                clearTimeout(board.timer)
+                awaited.delete(board)
+              }
+            }
+            if (message.status) {
+              // Sent before the oldest open question was answered, so older than any status asked for since that question.
+              const question = questions.find(question => question.status)
+              const number = (question?.status ?? statusAsked.current + 1) - 1
+              if (number >= statusShown.current) { statusShown.current = number; setStatus(message.status) }
+              else question.skippedStatus = true
+            }
           } catch {
             setConnectionError(new Error('The service sent an unreadable update. Reconnecting…'))
             socket.close()
@@ -599,6 +654,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
         }
         socket.onclose = () => {
           clearTimeout(openingTimer)
+          forgetReturns()
           connecting = false
           if (stopped) return
           setConnected(false)
@@ -614,9 +670,81 @@ export function Workspace({ config, reloadConfiguration, session }) {
         if (failure.code !== 'AUTH_REQUIRED') schedule()
       }
     }
+    const ask = question => {
+      questions.push(question)
+      socket.send(JSON.stringify({ type: 'ping' }))
+    }
+    // The service holds a board this page does not show, normally on its way here. A board that arrives meanwhile may be an
+    // older one. Messages arrive in order, so any board after the answer to a question asked now is at least as new.
+    const awaitBoard = heads => {
+      const board = { heads, nextIsNewer: false }
+      awaited.add(board)
+      ask({ onAnswer() { board.nextIsNewer = true } })
+      board.timer = setTimeout(async () => {
+        // The page may have caught up without a sign of it, when a newer board arrived just before that answer.
+        const current = await request('/automerge/status').then(state => state.heads?.join(','), () => null)
+        if (!awaited.has(board)) return
+        if (current === shownHeads.current) awaited.delete(board)
+        // An edit saved just now differs too. Its board comes within moments and ends this wait.
+        else board.timer = setTimeout(restart, ANSWER_LIMIT_MS)
+      }, BOARD_LIMIT_MS)
+    }
+    // Back on the page with the connection open: ask over it whether it still works, instead of replacing it and reading
+    // the whole board twice. Messages arrive in order, so its answer proves every board sent before is already here.
+    // The small requests notice what the connection cannot tell: a lost session, a removal, a changed project or status.
+    // Every return asks for itself, also while an earlier one still waits: the connection may have died in between.
+    // Whatever leaves the page unsure that it shows the present ends in a new connection.
+    const check = () => {
+      const asked = socket, question = newest = { status: statusAsked.current + 1 }
+      const replaced = () => stopped || asked.readyState !== WebSocket.OPEN
+      const answered = () => !questions.includes(question)
+      const failed = failure => {
+        // A failure of an earlier return is left to the later one, which asks for the same.
+        if (replaced() || (answered() && question !== newest)) return
+        setConnected(false)
+        setConnectionError(failure)
+        restart()
+      }
+      // A status that came with a message was passed over for the one this return asked for. Which of them is newer is not
+      // certain, so ask once more now that every such message is here.
+      question.onAnswer = () => {
+        if (question.skippedStatus) readStatus().then(({ show }) => { if (!replaced()) show() }).catch(failed)
+      }
+      ask(question)
+      readStatus().then(({ state, show }) => {
+        if (replaced()) return
+        if (!answered()) question.timer = setTimeout(restart, ANSWER_LIMIT_MS)
+        show()
+        const heads = state.heads?.join(',')
+        if (heads !== shownHeads.current) awaitBoard(heads)
+      }).catch(failed)
+      const readProject = () => reloadConfiguration().then(({ actors }) => {
+        // The service names machines on the board from the project's people. Boards with the old names may still be on
+        // their way here, so a change there needs a new connection.
+        if (!replaced() && JSON.stringify(actors) !== namedWith) restart()
+      }).catch(failure => {
+        // This request can wait for the hub. Running out of time beside a connection that answers is not a lost connection.
+        if (!answered() || failure.code !== 'CLIENT_UNREACHABLE') failed(failure)
+        else if (!replaced() && question === newest) projectTimer = setTimeout(readProject, PROJECT_RETRY_MS)
+      })
+      readProject()
+    }
     const resume = () => {
-      if (document.visibilityState === 'hidden') return
-      setRetryGeneration(value => value + 1)
+      if (document.visibilityState === 'hidden') {
+        returnedAt = -Infinity
+        clearTimeout(returnTimer)
+        returnTimer = undefined
+        return
+      }
+      if (socket?.readyState !== WebSocket.OPEN) { restart(); return }
+      const since = performance.now() - returnedAt
+      if (since >= ONE_RETURN_MS) {
+        returnedAt = performance.now()
+        check()
+      } else {
+        // The connection may have sent its answer before this event and died since: ask once more when this return is over.
+        returnTimer ??= setTimeout(() => { returnTimer = undefined; resume() }, ONE_RETURN_MS - since)
+      }
     }
     window.addEventListener('online', resume)
     window.addEventListener('focus', resume)
@@ -627,12 +755,13 @@ export function Workspace({ config, reloadConfiguration, session }) {
       refreshGeneration.current++
       clearTimeout(timer)
       clearTimeout(openingTimer)
+      forgetReturns()
       socket?.close()
       window.removeEventListener('online', resume)
       window.removeEventListener('focus', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [config, refresh, request, reloadConfiguration, retryGeneration])
+  }, [config, refresh, readStatus, request, reloadConfiguration, retryGeneration])
   useEffect(() => {
     connectionAlert.current?.scrollIntoView({ block: 'nearest' })
   }, [connectionError])
