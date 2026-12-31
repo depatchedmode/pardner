@@ -137,7 +137,7 @@ gate.
   and authorship matches a render from nothing on every computer, and only a step that
   can alter any row rebuilds the index. A record that arrives during an update rebuilds
   it, and so does one that can alter more rows than an update may replace. Records
-  whose signer stays unknown are not verified again. After a crash between
+  that stay invalid are not verified again. After a crash between
   a record and its rows, the next start rebuilds; a normal restart keeps the index.
 - **Content read through Automerge** (`automerge-history-reads`, `change-content`,
   `entry-failures`). getAll, keys and length with heads are faithful at a past head;

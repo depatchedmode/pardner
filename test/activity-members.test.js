@@ -43,7 +43,7 @@ function assertRendered(runtime, message) {
   const filed = (map, key, entry) => { if (key) map.set(key, [...(map.get(key) ?? []), entry.id]) }
   const byActor = new Map(), bySubject = new Map()
   for (const entry of everything) {
-    filed(byActor, entry.kind === 'record' ? people.has(entry.record.signer) && actorId(people.get(entry.record.signer)) : entry.actorId, entry)
+    filed(byActor, entry.kind === 'record' ? !entry.flags.invalidRecord && people.has(entry.record.signer) && actorId(people.get(entry.record.signer)) : entry.actorId, entry)
     for (const subject of new Set([entry.shows?.taskId, ...(entry.shows?.recordIds ?? [])])) filed(bySubject, subject, entry)
   }
   for (const [filter, map] of [['actor', byActor], ['subject', bySubject]]) {
@@ -323,31 +323,32 @@ it('renders what a computer wrote again as soon as its record arrives', { timeou
   }, { members: 1 })
 })
 
-it('checks no signature again for records whose signer stays unknown, and clears one that is stored', { timeout: 60_000 }, async () => {
+it('checks no signature again for records that stay invalid, and clears one that is stored', { timeout: 60_000 }, async () => {
   await withHub(async ({ project, server }) => {
     const hub = server.store, { attribution } = hub, { trust } = project, stranger = generateMachineKey(), guest = generateMachineKey()
     const strange = Array.from({ length: 3 }, () => trust.admit(stranger, generateMachineKey()))
     const profile = trust.record(guest, 'profile', guest.machineId, { displayName: 'Guest', email: 'guest@example.test' })
-    for (const record of [...strange, profile]) writeRecord(hub, record)
+    // The owner's machine is known, but this is not what it signed.
+    const altered = { ...trust.record(project.owner, 'profile', project.owner.machineId, { displayName: 'Owner', email: 'owner@example.test' }), displayName: 'Someone else' }
+    for (const record of [...strange, altered, profile]) writeRecord(hub, record)
     await settled([hub])
     const invalid = record => hub.activityPage({ limit: 1000 }).entries.find(({ key }) => key === record.recordId).flags.invalidRecord ?? false
-    assert.deepEqual([...strange, profile].map(invalid), [true, true, true, true])
+    assert.deepEqual([...strange, altered, profile].map(invalid), [true, true, true, true, true])
     const seen = watch(hub, 'the hub'), checked = []
     const arrive = async records => {
       const { recordValid } = attribution
       attribution.recordValid = function (record, ...rest) { checked.push(record.recordId); return recordValid.call(this, record, ...rest) }
-      try { assert.equal(hub.records.admit(records).accepted.length, records.length); attribution.onMembership() } finally { delete attribution.recordValid }
-      await settled([hub])
+      try { assert.equal(hub.records.admit(records).accepted.length, records.length); attribution.onMembership(); await settled([hub]) } finally { delete attribution.recordValid }
       assertRendered(hub, 'after a record')
     }
     await arrive([agentNameRecord(project.owner, project.projectId, project.owner.machineId, { harnessId: 'other', name: 'Other' }, 'Owner')])
-    assert.deepEqual(checked, [])
+    assert.deepEqual(checked.filter(id => [...strange, altered, profile].some(({ recordId }) => recordId === id)), [])
     // A member may not admit anyone, so the guest stays unknown. Their profile is stored, which makes it a valid record.
     await arrive([trust.admit(project.keys[0], guest), profile])
     assert.equal(attribution.membership().machines.some(({ id }) => id === guest.machineId), false)
-    assert.deepEqual([...strange, profile].map(invalid), [true, true, true, false])
-    // Four records are of unknown signers. Reading more of them than an update may replace is left to a rebuild.
-    for (const [limit, rebuilds] of [[4, 0], [3, 1]]) {
+    assert.deepEqual([...strange, altered, profile].map(invalid), [true, true, true, true, false])
+    // Five records are filed under no Actor. Reading more of them than an update may replace is left to a rebuild.
+    for (const [limit, rebuilds] of [[5, 0], [4, 1]]) {
       hub.activityIndex.maxReplaced = limit
       await arrive([agentNameRecord(project.owner, project.projectId, project.owner.machineId, { harnessId: `limit-${limit}`, name: 'Other' }, 'Owner')])
       assert.equal(seen.rebuilds, rebuilds, `a limit of ${limit}`)
