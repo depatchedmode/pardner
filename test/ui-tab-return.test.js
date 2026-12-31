@@ -25,7 +25,7 @@ const comeBack = page => page.evaluate(() => {
  */
 async function watch(page) {
   const seen = { connections: 0, questions: 0, boards: 0 }
-  let silenced = 0, delivered = 0, holding = false, partial = 0
+  let silenced = 0, delivered = 0, holding = false, partial = 0, lost = 0
   const wire = []
   const dropped = { doc: 0, status: 0 }
   await page.routeWebSocket(SOCKET, socket => {
@@ -33,7 +33,7 @@ async function watch(page) {
     const server = socket.connectToServer()
     server.onMessage(message => {
       const content = JSON.parse(message)
-      if (number <= silenced || Object.keys(dropped).some(part => number <= dropped[part] && content[part])) return
+      if (number <= silenced || Object.keys(dropped).some(part => number <= dropped[part] && content[part])) { lost++; return }
       const deliver = () => { socket.send(message); delivered = number; if (content.changes) partial++ }
       if (holding) wire.push({ content, deliver })
       else deliver()
@@ -54,6 +54,8 @@ async function watch(page) {
     silence() { silenced = seen.connections },
     drop(part) { dropped[part] = seen.connections },
     keep(part) { dropped[part] = 0 },
+    /** Resolves once a message was lost to `silence()` or `drop()`. */
+    lost: () => eventually(() => lost > 0, 'the service sent nothing to lose'),
     hold() { holding = true },
     held: matches => eventually(() => wire.some(({ content }) => matches(content)), 'the service did not send it'),
     release() { holding = false; for (const { deliver } of wire.splice(0)) deliver() },
@@ -383,19 +385,18 @@ it('keeps the connection when newer boards arrive after the one a return waits f
       const response = await route.fetch()
       await route.fulfill({ response, json: { ...await response.json(), heads: ['skipped'] } })
     }, { times: 1 })
-    const status = page.waitForResponse(response => response.url().endsWith('/automerge/status'))
+    const isStatus = message => message.url().endsWith('/automerge/status')
+    let asked = 0, answered = 0
+    page.on('request', request => { if (isStatus(request)) asked++ })
+    page.on('response', response => { if (isStatus(response)) answered++ })
     await comeBack(page)
-    await status
-    await delay(500)
+    // One return asks twice. Only a page still waiting for the skipped board asks a third time.
+    await eventually(() => answered === 2, 'the return did not ask twice')
     await operate('task.create', { title: 'Next' })
     await page.getByRole('button', { name: 'Next', exact: true }).waitFor()
     await operate('task.create', { title: 'Last' })
-    // By now this return has asked for everything it asks. A page still waiting for the skipped board would ask once more.
-    await delay(1500)
-    let asked = 0
-    page.on('request', request => { if (request.url().endsWith('/automerge/status')) asked++ })
-    await delay(9500)
-    assert.equal(asked, 0, 'a newer board ends the wait')
+    await delay(11000)
+    assert.equal(asked, 2, 'a newer board ends the wait')
     assert.equal(connection.seen.connections, counted.connections)
     assert.equal(connection.seen.boards, counted.boards)
   })
@@ -609,14 +610,15 @@ for (const engine of [chromium, webkit]) it(`starts from a whole board when an u
     // The next update names only its own records. Added to a board without the lost one, it would hide that one for good.
     connection.drop('doc')
     await operate('task.create', { title: 'Lost' })
-    await delay(1500)
+    await connection.lost()
     assert.equal(await card('Lost').count(), 0)
     connection.keep('doc')
     await operate('task.create', { title: 'Later' })
     await card('Lost').waitFor()
     await card('Later').waitFor()
-    assert.equal(connection.seen.connections, 2)
+    // The cards show before the new connection opens, and the notice goes when it does.
     await lostNotice(page).waitFor({ state: 'detached' })
+    assert.equal(connection.seen.connections, 2)
 
     // Updates that never follow would otherwise make the page reconnect about every second.
     const partial = connection.partial()
