@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { WebSocket } from 'ws'
 import { generateMachineKey } from '../lib/machine-key.js'
 import { fetchMachineResponse } from '../lib/machine-response.js'
@@ -62,7 +63,17 @@ export function hubRuntime(directory, options = {}) {
 /** Admits the fixture project's member machines through the hub's gate; a record already stored is accepted again. */
 export async function admitMembers(store, project = projectFor(store.directory)) {
   await store.addRecords(project.records)
+  await saveSignatures(store)
   return project
+}
+
+/**
+ * Saves the signatures of the changes made so far. A runtime saves its signature document at most once a second, and
+ * a first download waits for that save, so without this the first replica of a test waits out the rest of the second.
+ */
+export async function saveSignatures(store) {
+  while (store.attribution.outboxWaiting) await nextTurn()
+  await store.repo.flush(store.workspace.documents())
 }
 
 /** A replica runtime for member `index` of `project`, joining the hub at its direct routes. */

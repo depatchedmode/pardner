@@ -422,7 +422,7 @@ it('does not let a keep-alive socket that goes idle after stop() begins hold shu
     stopping = hub.stop()
     release()
     // The client never sends another request and never closes; Node's keepAliveTimeout alone would hold stop() for seconds.
-    const stopped = await Promise.race([stopping.then(() => true), delay(3000, false)])
+    const stopped = await Promise.race([stopping.then(() => true), delay(3000, false, { ref: false })])
     assert.equal(stopped, true, 'stop() must reclaim a socket that became idle after the listeners closed')
     await closed
     assert.deepEqual([...response.matchAll(/HTTP\/1\.1 (\d+)/g)].map(match => match[1]), ['200'])
@@ -466,7 +466,7 @@ it('stops while a replica acknowledgement is still being answered', { timeout: 3
     await eventually(() => hasHeads(hub.store.workspace.signatures.doc(), replica.status().signatures.heads))
     stopping = hub.stop()
     release()
-    const stopped = await Promise.race([stopping.then(() => true), delay(3000, false)])
+    const stopped = await Promise.race([stopping.then(() => true), delay(3000, false, { ref: false })])
     assert.equal(stopped, true, 'hub.stop() must not wait on a connection whose response finished during shutdown')
     assert.equal((await admittedReceipt).acknowledged, true, 'the admitted acknowledgement reaches the replica')
   } finally {

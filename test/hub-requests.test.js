@@ -1,4 +1,4 @@
-import { it } from 'node:test'
+import { it as alone } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -17,8 +17,12 @@ import { HUB_SILENCE_MS } from '../lib/ticket-network-adapter.js'
 import { CLIENT_API } from '../lib/client-identity.js'
 import { joinApproved } from '../support/enrollment.js'
 import { cli } from '../support/cli-resources.js'
+import { concurrentTests } from '../support/concurrent-tests.js'
 
 const actors = [{ id: 'alice', handle: 'alice', kind: 'human' }]
+
+// These wait out real silences, each with its own hub. Tests that bound how long an answer takes run alone.
+const it = concurrentTests('hub requests', 4)
 
 it('save checks leave a replaced gateway still serving 502 on its open sockets', { timeout: 30000 },
   t => checkGatewayMove(t, 502, 'text/html', 'Bad Gateway'))
@@ -106,7 +110,8 @@ const trickling = (parts, gapMs) => async (req, res) => {
   res.end()
 }
 
-it('a member notices a hub that goes silent without closing, keeps saving, and syncs once it is back', { timeout: 60000 }, async t => {
+/** A hub, a gate in front of it and a member synced through the gate, closed when `t` ends. */
+async function memberBehindGate(t) {
   const root = await mkdtemp(join(tmpdir(), 'pardner-silent-hub-'))
   const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), env: {}, apiToken: randomUUID(), httpPort: 0, wsPort: 0, logger: {} })
   let gate, replica
@@ -131,6 +136,11 @@ it('a member notices a hub that goes silent without closing, keeps saving, and s
   replica = replicaRuntime(join(root, 'replica'), project, 0, { hubUrl: gate.httpUrl, hubWsUrl: gate.wsUrl, actors, retryMs: 150 })
   await replica.init()
   await until(() => replica.status().hubConnected && !replica.status().syncPending, 8000, 'the member never synced')
+  return { hub, gate, replica, until }
+}
+
+it('a member notices a hub that goes silent without closing, keeps saving, and syncs once it is back', { timeout: 60000 }, async t => {
+  const { hub, gate, replica, until } = await memberBehindGate(t)
   const { socket } = replica.adapter.child
   await once(socket, 'ping', { signal: AbortSignal.timeout(8000) })
 
@@ -149,7 +159,10 @@ it('a member notices a hub that goes silent without closing, keeps saving, and s
   gate.partition(false)
   await until(() => replica.status().hubConnected && !replica.status().syncPending, 20000, 'the member never came back')
   assert.equal(hub.store.workspace.taskContext(edit.result.taskId).task.title, 'While the hub slept')
+})
 
+it('a member notices a hub that sleeps again before its first ping', { timeout: 60000 }, async t => {
+  const { gate, replica, until } = await memberBehindGate(t)
   // A computer that wakes for a moment can accept a connection and sleep again before its first ping.
   replica.adapter.child.socket.terminate()
   await until(() => !replica.status().hubConnected, 5000, 'the member kept a closed socket')
@@ -164,7 +177,7 @@ it('a member notices a hub that goes silent without closing, keeps saving, and s
   assert.equal(pinged, false)
 })
 
-it('a member that waits to redial reconnects as soon as the hub answers a save check', { timeout: 60000 }, async t => {
+alone('a member that waits to redial reconnects as soon as the hub answers a save check', { timeout: 60000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-redial-'))
   const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), env: {}, apiToken: randomUUID(), httpPort: 0, wsPort: 0, logger: {} })
   let gate, replica
@@ -244,7 +257,7 @@ it('a member is acknowledged by its hub when the welcome arrives slowly but stea
   }
 })
 
-it('a reply that keeps arriving is never cut off, however long it takes in all', { timeout: 20000 }, async () => {
+alone('a reply that keeps arriving is never cut off, however long it takes in all', { timeout: 20000 }, async () => {
   const hub = await fakeHub(trickling(12, 300))
   try {
     const { value, error, ms } = await timed(() => fetchMachineResponse(hub.url, { method: 'POST', body: {}, stallMs: 1000 }))
@@ -256,7 +269,7 @@ it('a reply that keeps arriving is never cut off, however long it takes in all',
   }
 })
 
-it('a hub that goes silent before its headers is abandoned after the stall limit', { timeout: 20000 }, async () => {
+alone('a hub that goes silent before its headers is abandoned after the stall limit', { timeout: 20000 }, async () => {
   const hub = await fakeHub(() => {})
   try {
     const { error: failure, ms } = await timed(() => fetchMachineResponse(hub.url, { method: 'POST', body: {}, stallMs: 500 }))
@@ -268,7 +281,7 @@ it('a hub that goes silent before its headers is abandoned after the stall limit
   }
 })
 
-it('a hub that goes silent partway through its body is abandoned after the stall limit', { timeout: 20000 }, async () => {
+alone('a hub that goes silent partway through its body is abandoned after the stall limit', { timeout: 20000 }, async () => {
   const hub = await fakeHub((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.write(reply.slice(0, 100))
@@ -283,7 +296,7 @@ it('a hub that goes silent partway through its body is abandoned after the stall
   }
 })
 
-it('stopping abandons a reply that is still arriving at once', { timeout: 20000 }, async () => {
+alone('stopping abandons a reply that is still arriving at once', { timeout: 20000 }, async () => {
   const hub = await fakeHub((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.write(reply.slice(0, 100))
@@ -318,7 +331,7 @@ async function person(t, name, options = {}) {
   return { client, call }
 }
 
-it('the people list, machines list and presence fall back well before 10 s when the hub stops answering', { timeout: 120000 }, async t => {
+alone('the people list, machines list and presence fall back well before 10 s when the hub stops answering', { timeout: 120000 }, async t => {
   // Every request from Bob's machine to Alice's hosted project crosses the gate, which Alice advertises as her route.
   const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
   t.after(() => gate.close())

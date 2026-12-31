@@ -1,4 +1,3 @@
-import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { rm, cp, mkdtemp } from 'node:fs/promises'
 import { fork } from 'node:child_process'
@@ -17,11 +16,15 @@ import { operationFingerprint, storedOperationId } from '../lib/operation-identi
 import { DurableRepo } from '../lib/durable-repo.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { storedSignatures } from '../lib/change-signatures.js'
+import { concurrentTests } from '../support/concurrent-tests.js'
 import { hubRuntime, testProject } from '../support/machines.js'
 import { actors, eventually, execute, operationOf, relay, sampler, signerOf, stateOf, timing, unsignedTiming, withHub, writeTask } from '../support/signed-hub.js'
 
 // Every change a machine makes is signed and every peer checks it (docs/PARDNER-TRUST-DESIGN.md, section 3).
 // Changes are applied first and checked after; none is refused, dropped or hidden.
+
+// Each test has its own hub and replicas and mostly waits for them.
+const it = concurrentTests('signed changes', 4)
 
 it('every change carries its machine’s actor prefix, the creation change included, and each load draws a new suffix', { timeout: 60000 }, async () => {
   await withHub(async ({ project, server, replica }) => {

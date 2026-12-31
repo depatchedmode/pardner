@@ -7,6 +7,9 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import { RehearsalScope, coordinatorCommands } from '../support/three-agent-coordinator.js'
 import { eventually } from '../support/bridge-rehearsal.js'
 import { executeCoordinatorCommand } from '../support/coordinator-process.js'
+import { concurrentTests } from '../support/concurrent-tests.js'
+
+const together = concurrentTests('stopping real commands', 3)
 
 function deferred() {
   let resolve
@@ -125,7 +128,7 @@ it('closing waits for in-flight commands that ignore cancellation and forbids la
   assert.equal(closed, true)
 })
 
-it('closing terminates a real child that ignores graceful cancellation before cleanup completes', async t => {
+together('closing terminates a real child that ignores graceful cancellation before cleanup completes', async t => {
   const coordinator = await fixture(t)
   const marker = join(coordinator.root, 'child-ready')
   const script = 'process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)'
@@ -232,7 +235,7 @@ it('cleanup failures survive cancellation and reach the scope with command diagn
   }
 })
 
-it('cancellation bounds inherited-pipe draining without claiming an escaped session was terminated', { skip: process.platform === 'win32' }, async t => {
+together('cancellation bounds inherited-pipe draining without claiming an escaped session was terminated', { skip: process.platform === 'win32' }, async t => {
   const coordinator = await fixture(t)
   const marker = join(coordinator.root, 'escaped-ready')
   const escaped = 'require("node:fs").writeFileSync(process.argv[1], String(process.pid)); console.log("escaped fixture output"); setTimeout(() => {}, 15000)'
@@ -265,7 +268,7 @@ it('cancellation bounds inherited-pipe draining without claiming an escaped sess
   }
 })
 
-it('a command timeout terminates an uncooperative child and preserves its diagnostics', async t => {
+together('a command timeout terminates an uncooperative child and preserves its diagnostics', async t => {
   const coordinator = await fixture(t)
   const marker = join(coordinator.root, 'timeout-child-ready')
   const script = 'process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(process.argv[1], String(process.pid)); console.log("fixture output"); console.error("fixture diagnostic"); setInterval(() => {}, 1000)'

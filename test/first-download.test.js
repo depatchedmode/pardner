@@ -17,7 +17,7 @@ import { DownloadClient } from '../lib/first-download-session.js'
 import { signaturesDocumentId } from '../lib/change-signatures.js'
 import { DurableRepo } from '../lib/durable-repo.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
-import { admitMembers, hubRuntime, replicaRuntime, testProject } from '../support/machines.js'
+import { admitMembers, hubRuntime, replicaRuntime, saveSignatures, testProject } from '../support/machines.js'
 
 // Resumable first download (#306, docs/PARDNER-FIRST-DOWNLOAD.md): a joining replica installs the hub's saved board
 // and signature files through an admitted download session, publishes both together, returns a receipt, and only
@@ -66,12 +66,13 @@ async function withHub(run, { members = 3 } = {}) {
   }
 }
 
-/** Saves `count` edits on the hub, each in its own chunk file. */
+/** Saves `count` edits on the hub, each in its own chunk file, and their signatures. */
 async function edits(server, count, prefix = 'Hub task') {
   for (let i = 0; i < count; i++) {
     await task(server.store, `${prefix} ${i}`)
     await server.store.repo.flush(server.store.workspace.documents())
   }
+  await saveSignatures(server.store)
 }
 
 /** Counts the parts the hub serves, and lets a test act after the nth. */
@@ -482,6 +483,8 @@ it('a capture racing a queued compaction pins one consistent cut that decodes to
   await withHub(async ({ hub, project }) => {
     const server = await hub()
     await edits(server, 6)
+    // Its signature is still unsaved when the pin is asked for, so the capture waits for the hub's own save of it.
+    await task(server.store, 'Signature not saved yet')
     const { repo, pins } = server.store
     const board = server.store.docHandle.documentId
     // The compaction and the capture are both persistence-queue jobs; whichever runs first, the pin is one saved cut.
