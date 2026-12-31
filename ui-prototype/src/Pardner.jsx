@@ -1,4 +1,4 @@
-import { Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { OUTCOMES, STATE_LABELS as LABELS, WORK_STATES } from '@pardner/domain-vocab'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { Dialog, DialogContent } from '@ui-sdk/react/dialog'
@@ -8,7 +8,6 @@ import './pardner.css'
 import { boardIds, createOperationId } from './operation-id.js'
 import { createConnection, loadConfiguration, websocketUrl } from './connection.js'
 import { createBoardProgress } from './board-progress.js'
-import { AgentSetupDialog, TaskAgentRuns } from './ControlPane.jsx'
 import ClientApp from './ClientApp.jsx'
 import { Failure } from './Failure.jsx'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ui-sdk/react/tooltip'
@@ -429,8 +428,6 @@ export function Workspace({ config, reloadConfiguration, session }) {
   // The session prop changes every render (presence, header); callbacks read it through this ref.
   const sessionRef = useRef(session)
   const [pickupSession] = useState(() => 'session-' + createOperationId().replaceAll('-', ''))
-  // The project grants control to people on this computer.
-  const canControl = Boolean(session.canControl)
   sessionRef.current = session
   // Desktop task panels open below the client header so project controls stay reachable.
   const headerRef = useRef(null)
@@ -1027,10 +1024,9 @@ export function Workspace({ config, reloadConfiguration, session }) {
     error?.code === 'STALE_UPDATE' ? errorOrigin?.outcomeSelect ?? null : null, actor,
     `${doc?.heads?.join(',')}|${doc?.activityPage?.version}`)
   // A board that can't open names its project and keeps the switcher, so other projects stay one step away (#167).
-  // Agent setup needs the board, so the switcher here offers only projects.
   if (!doc) return <>
     <header className="client-header">
-      <div className="client-identity">{cloneElement(session.projectSwitcher, { onAgentSetup: undefined })}</div>
+      <div className="client-identity">{session.projectSwitcher}</div>
     </header>
     <main className="connection">
       <h1><bdi>{session.project.name}</bdi>{connectionError && ' didn’t open.'}</h1>
@@ -1459,8 +1455,6 @@ export function Workspace({ config, reloadConfiguration, session }) {
           />}</WithDraft>
         </TaskPanel>
       )}
-      {canControl && session.agentSetupOrigin && <AgentSetupDialog request={request} actors={actors} tasks={doc.tasks} actor={actor}
-        returnFocus={session.agentSetupOrigin} onClose={session.closeAgentSetup} />}
       {selected && (
         <TaskPanel key={`${selected}:${actor}`} label="Task details" modal={fullWidth} onClose={closeDetails} notice={unkeptNotice}>
           <TaskDetail
@@ -2560,7 +2554,6 @@ function TaskDetail({
         {pickups.cursor && <button disabled={pickups.loadingOlder} onClick={() => pickups.older()}>Show older pickups</button>}
       </section>
       <div className="task-supporting">
-        {session.canControl && <TaskAgentRuns request={request} actors={actors} taskId={taskId} actor={actor} />}
         <IssueLinks taskId={taskId} issues={context.issues ?? []} canWrite={canWrite} submit={submit}
           notice={noticeFor('task.link-issue') || noticeFor('task.unlink-issue')} />
         {context.evidence.length > 0 && <section>

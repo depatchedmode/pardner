@@ -37,7 +37,7 @@ Sources are spacesheep's public pages, read on 2026-11-19: the
 [`spacesheep-cli`](https://github.com/spacesheep-dev/spacesheep-cli) repository
 (MIT). The `/about` page asks the reader to sign in and had little content.
 Pardner sources are the README, the [CLI reference](PARDNER-CLI.md),
-[bridge](PARDNER-BRIDGE.md) and [control pane](PARDNER-CONTROL-PANE.md)
+bridge and control pane
 documents, and the earlier lessons records linked below.
 
 Nothing was installed or run. Every statement about spacesheep is what its pages

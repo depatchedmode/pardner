@@ -391,7 +391,7 @@ function hasPendingRequest(project) {
   try { return sessionStorage.getItem(`pardner:${project.id}:${project.actorId}:pending`) !== null } catch { return false }
 }
 
-function ProjectSwitcher({ projects, current, onSelect, onStartOrJoin, onAgentSetup }) {
+function ProjectSwitcher({ projects, current, onSelect, onStartOrJoin }) {
   const trigger = useRef(null)
   const afterClose = useRef(null)
   const ordered = [projects.find(project => project.id === current.id) ?? current,
@@ -420,9 +420,6 @@ function ProjectSwitcher({ projects, current, onSelect, onStartOrJoin, onAgentSe
         })}
       </MenuRadioGroup>
       <MenuSeparator className="menu-separator" />
-      {onAgentSetup && <MenuItem value="agent-setup" onSelect={() => { afterClose.current = () => onAgentSetup(trigger.current) }}>
-        <span className="menu-label">Agent setup</span>
-      </MenuItem>}
       <MenuItem value="start-or-join" onSelect={() => { afterClose.current = onStartOrJoin }}>
         <span className="menu-label">Start or join a project…</span>
       </MenuItem>
@@ -435,7 +432,6 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   const [presence, setPresence] = useState(null)
   const [failure, setFailure] = useState(null)
   const [peopleOrigin, setPeopleOrigin] = useState(null)
-  const [agentSetupOrigin, setAgentSetupOrigin] = useState(null)
   const [profile, setProfile] = useState(null)
   const [requestedTask, setRequestedTask] = useState(null)
   const [tasks, setTasks] = useState({})
@@ -562,8 +558,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   const closePeople = () => setPeopleOrigin(null)
   const remotePresenceUnavailable = presence?.available === false || current.status?.hubConnected === false
   const presenceAvailable = Boolean(presence && !remotePresenceUnavailable)
-  const canControl = details?.project.controlAvailable === true
-  const projectSwitcher = <ProjectSwitcher {...switcher} current={current} onAgentSetup={canControl ? setAgentSetupOrigin : undefined} />
+  const projectSwitcher = <ProjectSwitcher {...switcher} current={current} />
   const people = (
     <div className="client-people">
       <div className="people-entry">
@@ -600,8 +595,8 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   const sessionProps = useMemo(() => ({
     actors, actorsById, index, presenceAvailable, focus: focusByTask(index), onOpenProfile: openProfile, requestedTask,
     onFocusChange: taskIds => reporter.current?.setFocus(taskIds),
-    onTasks: setTasks, onAuthLost, onRemoved: removed, canControl,
-  }), [actors, actorsById, index, presenceAvailable, openProfile, requestedTask, onAuthLost, removed, canControl])
+    onTasks: setTasks, onAuthLost, onRemoved: removed,
+  }), [actors, actorsById, index, presenceAvailable, openProfile, requestedTask, onAuthLost, removed])
   if (!details) return <main className="connection">
     <h1>{project.name}</h1>
     <p role="status">{failure ? 'This project didn’t open.' : 'Opening project…'}</p>
@@ -614,7 +609,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   </main>
   return <>
     <Workspace key={JSON.stringify([config.workspaceId, config.actorId])} config={config} reloadConfiguration={reloadConfiguration}
-      session={{ ...sessionProps, api, project: current, projectSwitcher, people, notice, failure, agentSetupOrigin, closeAgentSetup: () => setAgentSetupOrigin(null) }} />
+      session={{ ...sessionProps, api, project: current, projectSwitcher, people, notice, failure }} />
     {peopleOrigin && <PeoplePanel api={api} project={current} index={index} actorsById={actorsById} returnFocus={peopleOrigin}
       onOpenProfile={(actorId, element) => openProfile(actorsById[actorId], element)}
       onClose={closePeople} onRemoved={removed} onChanged={() => { void load().catch(() => {}); void refreshRequests() }} />}

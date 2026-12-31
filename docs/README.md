@@ -7,10 +7,6 @@
 - [Board storage and first-download decision (#283)](research/283-storage-decision.md)
 - [Resumable first-download design (#306)](PARDNER-FIRST-DOWNLOAD.md)
 - [Thread model: decided, not implemented](PARDNER-THREAD-MODEL.md)
-- [Event-driven agent bridge](PARDNER-BRIDGE.md)
-- [Real-agent bridge rehearsal](PARDNER-BRIDGE-REHEARSAL.md)
-- [Project control pane](PARDNER-CONTROL-PANE.md)
-- [T3 execution contract qualification](PARDNER-T3-QUALIFICATION.md)
 - [Acceptance criteria](PARDNER-ACCEPTANCE.md)
 - [Milestone audit](PARDNER-GOAL-AUDIT.md)
 - [Implementation evidence](PARDNER-EVIDENCE.md)
@@ -22,4 +18,4 @@
 
 Product direction and setup are in the root [README.md](../README.md).
 
-- [Three-agent workflow](PARDNER-THREE-AGENT.md), [current #66 readiness](PARDNER-66-READINESS.md), and [historical qualification](PARDNER-66-QUALIFICATION.md).
+- [#66 readiness](PARDNER-66-READINESS.md) and [historical qualification](PARDNER-66-QUALIFICATION.md).

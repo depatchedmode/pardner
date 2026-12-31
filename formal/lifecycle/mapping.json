@@ -1,7 +1,7 @@
 {
-  "revision": "ebe8af0a9f64b3aeab28ba8f590a7a33ba5281c4",
+  "revision": "c7b6594f2efafbb4c35331e931fd95f02e5e76d7",
   "files": {
-    "automerge-sync-server.js": "76ff0427d615694392d69b6a2d1f879c79aac81a2fe6c0b2ff3aa84bbe8b49cf",
+    "automerge-sync-server.js": "20fe2e30acf9ffa3e8758ca05dd879ac7e47e7a4658d5e4a5eac460301982402",
     "lib/ack-step.js": "f223f9c353b67b1074ba191630ebbd85ee5aaca9a8a74ab84bfe2fe80ba28ae6",
     "lib/durable-repo.js": "2fa05131646da9916297bcb30db6c3b620725f4bdeba12b9da28ade5f7379afe",
     "lib/workspace-runtime.js": "58e50a4f3666d4801992ad99ddd26c6c562e66e5c46b931886e7df34326a954b",

@@ -5,7 +5,7 @@
 > See [current readiness and remaining gates](PARDNER-66-READINESS.md).
 > Private raw evidence was not re-audited in this wave.
 
-This report accompanies the [three-agent runbook](PARDNER-THREE-AGENT.md) for
+This report accompanies the three-agent runbook for
 [issue #66](https://github.com/depatchedmode/pardner/issues/66). PR #70 remains a
 draft. Human acceptance, merge, deployment, and PRs #71–73 remain separate.
 

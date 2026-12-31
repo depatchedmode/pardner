@@ -5,7 +5,7 @@
 approvals, and harness/provider sessions on a machine. Pardner’s own contract is
 explicit: **Pardner owns intent, tasks and review; T3 owns local execution and
 its native approval flow**
-([T3 qualification](PARDNER-T3-QUALIFICATION.md),
+(T3 qualification,
 [README](../README.md#current-implementation)).
 
 This document is not a vendor feature tour. It records product lessons from
@@ -52,10 +52,10 @@ product lesson is to **keep that split sharp**.
 
 Qualification opens with the contract: Pardner owns intent, tasks and review;
 T3 owns local execution and native approval
-([PARDNER-T3-QUALIFICATION.md](PARDNER-T3-QUALIFICATION.md)).
+(PARDNER-T3-QUALIFICATION.md).
 The control pane repeats it: GitHub owns milestone/issue outcomes; Pardner owns
 tasks, dispatch intent, execution context and review; T3 executes
-([PARDNER-CONTROL-PANE.md](PARDNER-CONTROL-PANE.md)).
+(PARDNER-CONTROL-PANE.md).
 
 What to keep in mind:
 
@@ -72,8 +72,8 @@ What to keep in mind:
 The control pane saves follow-ups before sending, and the contract keeps only
 one submission in T3 at a time. Qualification forbids `stop: true` on interrupt
 because it can race into the next run; Pardner holds queued work locally instead
-([qualification](PARDNER-T3-QUALIFICATION.md),
-[control pane](PARDNER-CONTROL-PANE.md)).
+(qualification,
+control pane).
 
 What to keep in mind:
 
@@ -81,17 +81,17 @@ What to keep in mind:
 - Peer queues are hostile places for multi-controller correctness; treat them as
   transient, not as the backlog UI.
 - The same pattern applies to the Codex bridge: durable inbox first, then wake
-  ([PARDNER-BRIDGE.md](PARDNER-BRIDGE.md)).
+  (PARDNER-BRIDGE.md).
 
 ### 3. Execution completion ≠ independent check ≠ human acceptance
 
 Control records three separate verdicts: how T3 ended the run, a checker Actor
 other than the runner, and a human Actor’s acceptance. None implies another
-([control pane](PARDNER-CONTROL-PANE.md)).
+(control pane).
 Contract states map T3 outcomes carefully: `terminal` is not artifact proof;
 `blocked` is derived from a `waiting` item on **that** run, not from
 `pendingRequestCount` alone
-([qualification](PARDNER-T3-QUALIFICATION.md)).
+(qualification).
 
 What to keep in mind:
 
@@ -108,8 +108,8 @@ dedupe, interrupt, approvals, and crash behaviour against T3 0.1.5 / 0.1.6 with
 published JSON evidence. Unqualified tools and child threads stay out of the
 contract. Unqualified T3 versions hold every mapped thread until explicit
 `acceptVersion`
-([qualification](PARDNER-T3-QUALIFICATION.md),
-[control pane](PARDNER-CONTROL-PANE.md)).
+(qualification,
+control pane).
 
 What to keep in mind:
 
@@ -125,10 +125,10 @@ What to keep in mind:
 T3 tokens report ~30-day life, survive server restart, and scope
 `clientRequestId` deduplication to the MCP client. Re-pairing changes that
 scope; blind retry after re-pair is refused
-([qualification](PARDNER-T3-QUALIFICATION.md)).
+(qualification).
 Control stores one credential privately (`t3-credential.json`, mode 0600), never
 returns it on the API, and stops calling T3 when status is not usable
-([control pane](PARDNER-CONTROL-PANE.md)).
+(control pane).
 
 What to keep in mind:
 
@@ -144,11 +144,11 @@ What to keep in mind:
 Control maps **existing** top-level `approval-required` T3 threads to agent
 Actors with explicit task and sender allowlists. The contract does not manage
 launch as the primary path; CLI without request IDs is unsuitable for dispatch
-([control pane](PARDNER-CONTROL-PANE.md),
-[qualification](PARDNER-T3-QUALIFICATION.md)).
+(control pane,
+qualification).
 The bridge similarly resumes dedicated Codex sessions it owns, and does not
 attach to arbitrary Desktop chats
-([PARDNER-BRIDGE.md](PARDNER-BRIDGE.md)).
+(PARDNER-BRIDGE.md).
 
 What to keep in mind:
 
@@ -183,8 +183,8 @@ What to keep in mind:
 `pump`. Control does that on an interval, labels stale reads, and measures
 `observedAt` as reply arrival time — which can look fresher than the peer’s
 truth
-([qualification](PARDNER-T3-QUALIFICATION.md),
-[control pane](PARDNER-CONTROL-PANE.md)).
+(qualification,
+control pane).
 
 What to keep in mind:
 

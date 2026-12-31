@@ -1183,7 +1183,6 @@ it('names a project whose runtime fails to start and keeps the other projects in
   await page.getByRole('button', { name: 'Retry connection' }).waitFor()
   await page.getByRole('button', { name: 'Project: Broken board. Switch project' }).click()
   await page.getByRole('menuitem', { name: 'Start or join a project…' }).waitFor()
-  assert.equal(await page.getByRole('menuitem', { name: 'Agent setup' }).count(), 0, 'agent setup needs the board')
   await page.getByRole('menuitemradio', { name: /^Working board/ }).click()
   await page.getByRole('button', { name: 'Project: Working board. Switch project' }).waitFor({ timeout: 30000 })
   await page.getByRole('button', { name: 'New task' }).waitFor({ timeout: 30000 })

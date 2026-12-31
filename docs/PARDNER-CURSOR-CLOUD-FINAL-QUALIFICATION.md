@@ -74,7 +74,7 @@ Every fresh watchdog recorded exit 0, no watchdog timeout, no survivors and no n
 
 - [Current commands, reused provenance, report/snapshot digests, timing audit, artifact manifests and cleanup](evidence/cursor-cloud-final-108.json).
 - [Frozen complete source/test/lock/build manifest](evidence/cursor-cloud-final-108-candidate.json).
-- [API contract, exact-run safety and #79 fixture/evidence seam](PARDNER-CURSOR-CLOUD.md).
+- API contract, exact-run safety and #79 fixture/evidence seam.
 - [Original five-second startup failure and matched diagnostic arms](PARDNER-CURSOR-CLOUD-VERIFICATION.md).
 - [Original revised-policy UI failure](PARDNER-CURSOR-CLOUD-OFFLINE6000-QUALIFICATION.md), [isolated pairing comparison](PARDNER-CURSOR-CLOUD-PAIRING-DIAGNOSTIC.md), and [single full-UI capture](PARDNER-CURSOR-CLOUD-FULL-UI-DIAGNOSTIC.md), all unchanged.
 

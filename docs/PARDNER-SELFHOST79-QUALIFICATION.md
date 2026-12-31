@@ -129,4 +129,4 @@ remain **not run/not recorded**. The USD100 cap and replacements remain proposal
 A compatible fresh runtime/workspace, authorized access/spending, human presence,
 and durable separately protected checker/evidence storage remain live gates.
 Read-only temporary review bundles are not proof of that live isolation. Keep
-#79 and the milestone open. See [the runnable package](PARDNER-SELFHOST79.md).
+#79 and the milestone open. See the runnable package.

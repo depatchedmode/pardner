@@ -127,7 +127,7 @@ async function openBoard(person, project, page) {
 /**
  * Runs `body` against one client-mode workspace: a local client with a confirmed identity and one project it hosts.
  * `actors` are extra Actors ({ id, handle, kind, displayName }) registered in the project for the test.
- * `runtimeOptions` is plain data for each project runtime, such as `{ control: { pollMs } }` for its control pane.
+ * `runtimeOptions` is plain data for each project runtime, such as `{ compactionIdleMs }`.
  * `clientOptions` are further `startClient` options, such as a stand-in `tunnel` (support/fake-tunnel.js).
  * The body receives { page, newPage, open, operate, doc, task, show, status, call, client, project, actorId, browser }.
  * `open(page?)` signs the page in and waits for the board; it is not called for you.

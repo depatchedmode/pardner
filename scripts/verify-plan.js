@@ -54,7 +54,7 @@ const groups = [
   },
   {
     name: 'delivery', scripts: ['test:runtime', 'test:cli'], qualification: 'Durable delivery, leases, or replay',
-    files: names('lib/delivery-ledger.js lib/bridge-inbox.js lib/sqlite-transaction.js'),
+    files: names('lib/delivery-ledger.js lib/sqlite-transaction.js'),
   },
   {
     name: 'workspace-wait', scripts: ['test:runtime', 'test:cli'],
@@ -71,13 +71,6 @@ const groups = [
   {
     name: 'loopback', scripts: ['test:runtime'], files: ['lib/loopback.js'],
     focused: [{ command: 'node --test test/loopback.test.js', note: 'Loopback peer, listener, host and origin checks for local administration' }],
-  },
-  {
-    name: 'bridge', scripts: ['test:runtime', 'test:cli'],
-    files: names(`lib/agent-bridge.js lib/codex-bridge-adapter.js lib/local-endpoint.js lib/bridge-paths.js lib/bridge-retirement.js
-      scripts/bridge-approval-rehearsal.js scripts/bridge-codex-smoke.js scripts/bridge-real-rehearsal.js
-      scripts/bridge-three-agent-rehearsal.js support/bridge-rehearsal.js support/bridge-completion-rehearsal.js
-      support/coordinator-process.js support/three-agent-coordinator.js support/three-agent-review.js`),
   },
   {
     name: 'acceptance-harness', scripts: ['test:qualification', 'test:runtime', 'test:cli', 'test:ui'],
@@ -97,14 +90,7 @@ const groups = [
     files: names(`scripts/verify-plan.js scripts/verify-sanitize.js scripts/verify-smoke.js scripts/verify-watchdog.js
       test/verify-plan.test.js test/verify-sanitize.test.js test/verify-watchdog.test.js`),
   },
-  {
-    name: 't3-execution', scripts: [], files: names('lib/t3-execution.js lib/t3-mcp-client.js'),
-    focused: [{ command: 'node --test test/t3-execution.test.js', note: 'Also discovered by npm run verify' }],
-  },
-  { name: 'cursor-cloud', scripts: ['test:runtime', 'test:ui'], files: names('lib/cursor-cloud-client.js lib/cursor-cloud-execution.js support/fake-cursor-cloud.js'),
-    focused: [{ command: 'node --test test/cursor-cloud.test.js', note: 'Deterministic official API fixtures; no live Cloud runs' }] },
   { name: 'reliability-tooling', scripts: ['test:runtime'], files: names('support/reliability/baseline.mjs support/reliability/collision-example.mjs support/reliability/compatibility.mjs support/reliability/locked.py support/reliability/profiles.json') },
-  { name: 'control-pane', scripts: ['test:runtime', 'test:ui'], files: names('lib/control-pane.js support/fake-t3-server.js') },
   {
     name: 'client-presence', scripts: ['test:runtime'], files: ['lib/client-presence.js'],
     focused: [{ command: 'node --test test/client-presence.test.js', note: 'Ephemeral session ownership, expiry, replay and cross-device Actor aggregation, and the check of a report’s tasks through a real client; browser behavior needs a separate exercise' }],
@@ -114,7 +100,7 @@ const groups = [
     qualification: 'Private client persistence, authenticated admission and resumable project enrollment',
     files: names(`shared/harness.js lib/client-identity.js lib/client-registry.js lib/client-runtime.js lib/client-runtime-child.js
       lib/client-auth.js lib/client-invites.js lib/client-people.js lib/client-projects.js lib/client-proxy.js lib/client-service.js lib/client-cli.js lib/client-autostart.js`),
-    focused: [{ command: 'node --test test/client-registry.test.js test/client-onboarding.test.js test/client-cli.test.js test/client-recovery.test.js test/client-shutdown.test.js test/client-control.test.js test/onboarding-flow.test.js test/client-local-admission.test.js test/trust-people.test.js test/client-presence.test.js',
+    focused: [{ command: 'node --test test/client-registry.test.js test/client-onboarding.test.js test/client-cli.test.js test/client-recovery.test.js test/client-shutdown.test.js test/onboarding-flow.test.js test/client-local-admission.test.js test/trust-people.test.js test/client-presence.test.js',
       note: 'Real client enrollment, authority boundaries, CLI privacy, cold restoration, revocation, offline restart, project isolation, the People view, leaving and the removed state, and the check of a presence report’s tasks' }],
   },
   {
@@ -127,15 +113,6 @@ const groups = [
     name: 'onboarding-invitation', scripts: ['test:cli', 'test:ui'], files: ['lib/onboarding-invitation.js'],
     qualification: 'Enrollment data parsing and the recipient setup entry point',
     focused: [{ command: 'node --test test/onboarding-invitation.test.js', note: 'Raw and prompted versioned invitation parsing; real redemption is exercised separately' }],
-  },
-  {
-    name: 't3-qualification-harness', scripts: [], files: names('scripts/t3-qualification.js support/t3-fake-codex.mjs'),
-    focused: [{ command: 'npm run test:t3-qualification', note: 'Requires the pinned T3 app; see docs/PARDNER-T3-QUALIFICATION.md' }],
-  },
-  {
-    name: 'selfhost79-proof', scripts: ['test:runtime'],
-    files: names('scripts/selfhost79.py scripts/selfhost79-cloud.js support/selfhost79/checker.py support/selfhost79/probe.mjs support/selfhost79/fixture.json'),
-    focused: [{ command: 'node --test test/selfhost79.test.js test/selfhost79-cloud.test.js', note: 'Offline artifact proof only; live attempts remain owner-gated' }],
   },
   // Which typed @names match no Actor, read by the composer and by the CLI after a save.
   { name: 'mention-names', scripts: ['test:cli', 'test:ui'], files: ['shared/mentions.js'],
@@ -172,12 +149,12 @@ export function classifyPath(path) {
   }
   if (/^test\/[^/]+\.test\.js$/.test(path)) {
     // Browser conflict suites need the UI build and already run from test:ui. Match them before the qualification names.
-    if (/pardner-(ui|control-ui)|client-onboarding-ui|browser-connection|\/ui-(?:record-)?conflicts\.test\.js$/.test(path)) return { name: 'ui-test', scripts: ['test:ui'] }
+    if (/pardner-ui|client-onboarding-ui|browser-connection|\/ui-(?:record-)?conflicts\.test\.js$/.test(path)) return { name: 'ui-test', scripts: ['test:ui'] }
     if (/storage|conflict|ticket/.test(path)) return { name: 'qualification-test', scripts: ['test:qualification'], qualification: 'Persistence or conflict regression evidence changed' }
     if (/pardner-cli|pardner-brand/.test(path)) return { name: 'cli-test', scripts: ['test:cli'] }
     return { name: 'regression-test', scripts: ['test:runtime'] }
   }
-  if (['README.md', 'PRODUCT.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', '.claude/skills'].includes(path)
+  if (['README.md', 'PRODUCT.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', 'llms.txt', '.claude/skills'].includes(path)
     || /^(docs|skills|\.agents)\/.*\.md$/.test(path) || /^docs\/evidence\/.*\.json$/.test(path)) return { name: 'guidance', scripts: [] }
   if (['.gitignore', 'ui-prototype/.gitignore'].includes(path)) return { name: 'repository-config', scripts: [] }
   return null

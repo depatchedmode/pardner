@@ -19,7 +19,7 @@ Sources are sessionpipe's repository at commit `8eada32` (CLI 0.17.0), read on
 2026-11-16: its README, `ROADMAP.md`, `GOVERNANCE.md`, the specs under `spec/`
 (`PROTOCOL.md`, `OUTBOX.md`, `HTTP.md`, `PRIVACY.md`, `CONTROL.md`,
 `ADAPTERS.md`), and the layout of `packages/` and `conformance/`. Pardner sources
-are the README, [bridge](PARDNER-BRIDGE.md), [control pane](PARDNER-CONTROL-PANE.md),
+are the README, bridge, control pane,
 [client guide](PARDNER-CLIENT.md), [onboarding contract](PARDNER-ONBOARDING-CONTRACT.md)
 and [agent trace](AGENT-TRACE.md) documents.
 

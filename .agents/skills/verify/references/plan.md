@@ -74,9 +74,8 @@ the candidate fingerprint separately includes built UI.
   than what else to run. No acceptance repetition is automatically selected.
 - `focusedCommands`: `{ command, note }` entries for classified files whose
   coverage is not a package script (for example `node --test
-  test/t3-execution.test.js`, or the T3 qualification harness that needs the
-  pinned T3 app). `npm run verify` includes the `node --test` ones. Run or record
-  the others.
+  test/setup.test.js`). `npm run verify` includes the `node --test` ones. Run or
+  record the others.
 - `tiers`: a command-to-tier table. `routine` lists `scripts`,
   `focusedCommands`, and `npm run verify`; `deliberate` names the only
   qualification command, `npm run test:acceptance -- --repeat 20 --seed 1`, with
@@ -115,7 +114,7 @@ root documents, Markdown below `docs/`, `skills/`, `.agents/`, and the shared
 review even though the file is documentation.
 
 Persistence, transport, delivery, acceptance harness, and relevant durability
-test paths conservatively require qualification. Domain, UI, bridge, and CLI
+test paths conservatively require qualification. Domain, UI and CLI
 paths also receive semantic review. Goal-audit changes trigger a qualification
 claim; evidence-log edits need review for what they actually claim.
 

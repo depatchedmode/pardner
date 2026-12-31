@@ -583,50 +583,37 @@ New dispatch requires the hub; accepted work can continue and save locally while
 the hub is unavailable. Delivery leases are not task-execution locks, and external
 side effects still require harness-level idempotency.
 
-An opt-in [local agent bridge](PARDNER-BRIDGE.md) can receive deliveries
-durably and wake explicitly authorized, dedicated Codex App Server sessions.
-It queues busy work and reconciles uncertain dispatch without model polling.
-It attaches to a standalone service or, with an agent credential from
-`client agent-grant`, to one agent Actor of a client project.
-Real co-host rehearsals cover handoff and archive recovery; other adapters and
-separate-machine qualification remain follow-up work.
+A harness that keeps what it receives follows this protocol:
 
 ```mermaid
 sequenceDiagram
   participant W as Comment author
   participant H as Hub delivery ledger
-  participant B as Agent bridge inbox
-  participant X as Agent session
+  participant B as Agent harness
   W->>W: A comment naming the agent writes a mention record
   W-)H: Native sync carries the mention to the hub board
   B->>B: Save a claim request ID
   B->>H: Claim with that request ID, through the local service
   H->>H: Add new board mentions to the ledger as pending
   H-->>B: The mention, a claim token and a lease, 30 seconds by default
-  B->>B: Save the mention and the receipt in one transaction
+  B->>B: Save the mention and the receipt durably
   B->>H: Acknowledge with the claim token
   H-->>B: Acknowledged
   B->>B: Clear the claim request
-  opt Bridge restarts, or the lease lapses first
+  opt Harness restarts, or the lease lapses first
     B->>H: Claim again with the saved request ID,<br/>or acknowledge from the saved receipt
     H-->>B: The same lease while it lasts, a replay once<br/>acknowledged, otherwise STALE_CLAIM
-    Note over H,B: A lapsed lease is claimable again under a new token,<br/>and the inbox keeps one copy of the mention
+    Note over H,B: A lapsed lease is claimable again under a new token,<br/>and the harness keeps one copy of the mention
   end
-  Note over B,X: The lease covers receipt only. It locks no task,<br/>and side effects need idempotency in the harness
-  B->>X: Dispatch from the inbox, tracked as queued,<br/>dispatching, accepted or uncertain
+  Note over H,B: The lease covers receipt only. It locks no task,<br/>and side effects need idempotency in the harness
 ```
 
-A mention is saved in the bridge inbox before the hub is told it arrived, and a
-retry never leaves a second copy there.
+A harness saves a mention before it tells the hub the mention arrived, and a
+retry with the same claim request ID never yields a second copy. Pardner itself
+starts no agent sessions: each agent's own harness runs it.
 
-The board's **Control** view is a [project control pane](PARDNER-CONTROL-PANE.md)
-for development through T3 Code, available to people on this computer. It maps existing T3 threads to agent Actors with
-explicit task and sender authorization, saves follow-ups before sending them one at
-a time, and keeps intent, run identity, holds, output and verdicts on this host across
-restarts. Execution completion, an independent check and human acceptance are
-recorded separately. Tasks can link to existing GitHub issues; Pardner stores the
-reference only and never changes GitHub. Live dispatch with a real provider is not
-yet qualified.
+Tasks can link to existing GitHub issues; Pardner stores the reference only and
+never changes GitHub.
 
 For development coordination, use the separately pinned
 [control runtime](PARDNER-CONTROL-RUNTIME.md), whose data and evidence live

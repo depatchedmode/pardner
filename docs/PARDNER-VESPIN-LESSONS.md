@@ -196,7 +196,7 @@ can participate without making Pardner their conversation interface.
 This is a useful integration shape, not a claim of broader turnkey support.
 The current wake-up bridge supports dedicated bridge-owned Codex App Server
 threads; arbitrary Desktop, Claude, and Cursor sessions are not supported
-adapters. See the [bridge scope](PARDNER-BRIDGE.md).
+adapters. See the bridge scope.
 
 ### Explicit recovery semantics
 

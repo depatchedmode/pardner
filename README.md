@@ -563,14 +563,8 @@ with nobody.
   hub and acknowledges it only after storing it. New dispatch needs the hub;
   work already accepted continues offline.
 
-Also in the box:
-
-- **Agent bridge** (opt-in). The [local agent bridge](docs/PARDNER-BRIDGE.md)
-  receives deliveries durably and wakes authorized Codex App Server sessions.
-- **Control view.** A [project control pane](docs/PARDNER-CONTROL-PANE.md) maps T3
-  Code threads to agent Actors. Live dispatch with a real provider is not yet
-  qualified. Development coordination uses the separately pinned
-  [control runtime](docs/PARDNER-CONTROL-RUNTIME.md).
+Development coordination on this repository uses the separately pinned
+[control runtime](docs/PARDNER-CONTROL-RUNTIME.md).
 
 ### What a signer line means
 

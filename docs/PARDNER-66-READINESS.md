@@ -216,7 +216,7 @@ seeds are combined into current qualification.
 
 | #66 requirement | Current evidence | Remaining observation |
 | --- | --- | --- |
-| Fresh operator setup/lifecycle | [Runbook](PARDNER-THREE-AGENT.md), explicit mappings and inspected policy | Fresh native operator rehearsal |
+| Fresh operator setup/lifecycle | Runbook, explicit mappings and inspected policy | Fresh native operator rehearsal |
 | One kickoff → two reviewers → correction → final human queue | Bounded coordinator and deterministic regressions | Fresh actual three-agent run |
 | Independent Actors/worktrees and immutable revision | Real Git worktree fixtures, review barriers, command/timing journal | Native participation on this fingerprint |
 | Delayed/busy, duplicates, stale results and authorization | Bridge/review regressions, restart/reconciliation fixtures | Fresh native busy/reply-loss probes |

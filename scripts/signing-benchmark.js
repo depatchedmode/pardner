@@ -110,7 +110,7 @@ async function authoring(base, project, count = 40) {
 
 /** A hub served from a copied directory: it detects the copy and waits, so the operator confirms nothing newer exists. */
 async function copiedHub(directory, project) {
-  const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors: ACTORS, project }), env: {}, apiToken: 'benchmark', httpPort: 0, wsPort: 0, logger: {}, control: false })
+  const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors: ACTORS, project }), env: {}, apiToken: 'benchmark', httpPort: 0, wsPort: 0, logger: {} })
   await server.start()
   await server.store.resumeHub('operator')
   return server

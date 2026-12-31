@@ -9,7 +9,6 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import * as A from '@automerge/automerge'
 import { ACTIVITY_INDEX_FILE } from '../lib/activity-index.js'
-import { BridgeSource } from '../lib/agent-bridge.js'
 import { BOARD_PARTS, readBoardPart } from '../lib/board-part.js'
 import { shardOf, signChange } from '../lib/change-signatures.js'
 import { activityItems, runCommand } from '../lib/cli.js'
@@ -431,26 +430,6 @@ it('looks an Actor up again when --actor comes to name another between the two r
     assert.deepEqual(activity.map(item => item.entry), ['change-of-two'])
     assert.deepEqual(asked, ['part=actors', 'part=activity&performer=one&limit=20', 'part=activity'])
   } finally { server.close(); server.closeAllConnections() }
-})
-
-it('the agent bridge asks for Actors alone, and reads the whole board only from an older client', async () => {
-  await withWorkspaceServer(async ({ server, create }) => {
-    const taskId = await create({ title: 'A parent' })
-    for (const kind of ['current', 'standalone', 'client']) {
-      const front = kind === 'current' ? null : await olderService(`http://127.0.0.1:${server.httpPort}`, kind)
-      const source = new BridgeSource({ mappings: [] }), asked = []
-      source.connection = async () => ({ url: front?.url ?? `http://127.0.0.1:${server.httpPort}`, token: 'test-token' })
-      const api = source.api.bind(source)
-      source.api = path => { asked.push(path); return api(path) }
-      try {
-        const doc = await source.actors()
-        same(doc.actors, wire(server.store.getDoc()).actors, kind)
-        assert.equal(Object.hasOwn(doc, 'operations'), kind !== 'current')
-        assert.deepEqual(asked, kind === 'client' ? ['/automerge/doc?part=actors', '/automerge/doc'] : ['/automerge/doc?part=actors'])
-        assert.equal((await source.tasks()).tasks[taskId].title, 'A parent')
-      } finally { source.close(); await front?.close() }
-    }
-  })
 })
 
 it('asks an older client again only when it refuses the part, and passes every other failure on', async () => {
