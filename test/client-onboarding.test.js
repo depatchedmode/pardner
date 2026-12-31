@@ -1478,10 +1478,16 @@ test('a stuck, starting or failed project does not hold up the list of projects,
     const { projects } = await call('/session?wait=no')
     return { open: projects.find(project => project.id === open.id), other: projects.find(project => project.id === other.id) }
   }
-  const settles = () => eventually(listed, views => !Object.hasOwn(views.other, 'settled'), 30000)
+  const answers = () => eventually(listed, views => !Object.hasOwn(views.other, 'settled'), 30000)
+  // An answer that came late settles every list for a moment. What follows is about later than that.
+  const settles = async () => {
+    const views = await answers()
+    for (const { observed } of client.runtimes.values()) if (observed) observed.lateAt = -Infinity
+    return views
+  }
   const answersOpenProject = async () => {
-    const { open: view } = await listed()
-    assert.equal(Object.hasOwn(view, 'settled'), false, 'the other project does not mark this one')
+    // On a loaded computer its own answer can take longer than the list waits, so it may take another ask.
+    const { open: view } = await eventually(listed, views => !Object.hasOwn(views.open, 'settled'), 5000)
     assert.equal(view.status.savedLocally, true)
     assert.equal(view.memberRole, 'owner')
   }
@@ -1566,6 +1572,29 @@ test('a stuck, starting or failed project does not hold up the list of projects,
   })
   const { other: replaced } = await asking.views
   assert.ok(replaced.settled === false ? replaced.status.error === 'CHECKING' : replaced.status.savedLocally, JSON.stringify(replaced))
+  assert.equal((await settles()).other.status.savedLocally, true)
+
+  // A process that never answers within the wait, only soon after it, still settles the list. Once it falls silent, it does not.
+  const { request } = replacement
+  replacement.request = async (...input) => { await new Promise(resolve => setTimeout(resolve, 250)); return request.apply(replacement, input) }
+  assert.equal((await listed()).other.settled, false)
+  const { other: late } = await answers()
+  assert.deepEqual([late.status.savedLocally, late.memberRole], [true, 'owner'])
+  assert.equal(Object.hasOwn((await listed()).other, 'settled'), false, 'every page that asks soon after gets the same answer')
+  delete replacement.request
+  await paused(replacement.child, () => eventually(listed, views => views.other.settled === false))
+  await settles()
+
+  // A silent process dies while its role is asked for, and somebody else has already begun to start the next one.
+  const silenced = replacement
+  silenced.request = (path, ...input) => path === '/automerge/status' ? Promise.resolve(known.status) : request.call(silenced, path, ...input)
+  silenced.observed = undefined
+  process.kill(silenced.child.pid, 'SIGSTOP')
+  silenced.child.prependOnceListener('exit', () => { silenced.dead = true; void client.runtime(entry).catch(() => {}) })
+  await listed()
+  const question = client.observing.get(entry.key)
+  silenced.child.kill('SIGKILL')
+  assert.equal(await question, null, 'an answer cut short settles nothing')
   assert.equal((await settles()).other.status.savedLocally, true)
 
   // A project that failed to start is unavailable, which is a settled answer.

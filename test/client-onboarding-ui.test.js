@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { chromium, webkit } from 'playwright'
-import { bootstrapPath, createClientApi, projectConfiguration, takeBootstrapGrant } from '../ui-prototype/src/client-api.js'
+import { bootstrapPath, createClientApi, createTurns, projectConfiguration, takeBootstrapGrant } from '../ui-prototype/src/client-api.js'
 import { createConnection } from '../ui-prototype/src/connection.js'
 import { collectPageErrors, sameComputerRoute, showTaskActions, withClientWorkspace } from '../support/client-workspace.js'
 import { fakeTunnel, holdAdvertisedPort } from '../support/fake-tunnel.js'
@@ -102,6 +102,15 @@ it('calls the client API with the session cookie only and preserves backend erro
   }
   assert.equal(bootstrapPath({ clientApiBase: CLIENT_API, bootstrapPath: '/bootstrap' }), '/bootstrap')
   assert.equal(bootstrapPath({ clientApiBase: CLIENT_API, bootstrapPath: '//elsewhere.example/x' }), `${CLIENT_API}/bootstrap`)
+})
+
+it('asks one thing after another, also after one that failed', async () => {
+  const inTurn = createTurns(), log = []
+  const ask = (name, outcome) => inTurn(async () => { log.push(`${name} asked`); await delay(5); log.push(`${name} ended`); return outcome() })
+  const failed = ask('first', () => { throw new Error('no answer') }), answered = ask('second', () => 'answer')
+  await assert.rejects(failed, /no answer/)
+  assert.equal(await answered, 'answer')
+  assert.deepEqual(log, ['first asked', 'first ended', 'second asked', 'second ended'])
 })
 
 it('keeps session-authenticated drafts and retries bound to project and Actor without token storage', async () => {
@@ -1239,6 +1248,100 @@ for (const engine of [chromium, webkit]) it(`opens a project beside one that is 
       await shows('')
       assert.equal((await call('/session')).projects.find(view => view.id === project.id).status.savedLocally, true)
     })
+  })
+
+for (const engine of [chromium, webkit]) it(`lets a person leave a project that is stuck, and keeps its requests from holding up the others, in ${engine.name()}`,
+  { timeout: 180000 }, async () => {
+    await withClientWorkspace(engine, { projectName: 'Open board' }, async ({ page, open, call, client, operate, newPage }) => {
+      await operate('task.create', { title: 'On the open board' })
+      const { project: other } = await call('/projects', { name: 'Other board', operationId: 'other' })
+      const held = new Map()
+      client.server.prependListener('request', (request, response) => {
+        if (!request.url.includes(`/projects/${other.id}`)) return
+        held.set(response, { since: Date.now(), what: `${request.method} ${request.url.split(other.id)[1]}` })
+        response.once('close', () => held.delete(response))
+      })
+      const card = page.locator('.task-card', { hasText: 'On the open board' })
+      const go = async (from, to) => {
+        await page.getByRole('button', { name: `Project: ${from}. Switch project` }).click()
+        await page.getByRole('menuitemradio', { name: new RegExp(`^${to}`) }).click()
+      }
+      await open()
+      await card.waitFor()
+      // Another tab has the other project's board open when that project gets stuck.
+      const tab = await newPage()
+      await open(tab)
+      await tab.getByRole('button', { name: 'Project: Open board. Switch project' }).click()
+      await tab.getByRole('menuitemradio', { name: /^Other board/ }).click()
+      await tab.getByRole('button', { name: 'New task', exact: true }).waitFor()
+      const { child } = await client.runtime(client.project(other.id))
+      process.kill(child.pid, 'SIGSTOP')
+      try {
+        for (let visit = 0; visit < 4; visit++) {
+          await go('Open board', 'Other board')
+          await page.getByText('Opening project…').waitFor()
+          // The way back is there long before the request gives up, which takes ten seconds.
+          await page.getByRole('button', { name: 'Project: Other board. Switch project' }).waitFor({ timeout: 5000 })
+          await go('Other board', 'Open board')
+          await card.waitFor({ timeout: 5000 })
+        }
+        // A browser allows six connections for all tabs. Leaving gave up what this page asked, and the other tab's polls,
+        // which each wait ten seconds, do not add up.
+        // Longer than its slowest poll, so each of them comes round. One that was just given up may still be closing.
+        await delay(500)
+        for (const end = Date.now() + 16000; Date.now() < end; await delay(100)) {
+          const waiting = [...held.values()].filter(({ since }) => Date.now() - since > 1000).map(({ what }) => what)
+          // A tab also looks at its project when the person comes back to it, which does not wait for the polls.
+          const polls = waiting.filter(what => what !== 'GET ' && what !== 'GET /api/automerge/status')
+          assert.ok(polls.length <= 1 && waiting.length <= 3, `requests to the stuck project held at once: ${waiting.join(', ')}`)
+        }
+      } finally { process.kill(child.pid, 'SIGCONT') }
+    })
+  })
+
+for (const engine of [chromium, webkit]) it(`shows the confirmation code to a person whose other projects keep changing beside a stuck one in ${engine.name()}`,
+  { timeout: 120000 }, async t => {
+    const { startClient } = await import(serviceModule)
+    const alice = await person(t, startClient, 'Alice'), bob = await person(t, startClient, 'Bob')
+    for (const [name, someone] of [['Alice', alice], ['Bob', bob]]) {
+      await someone.call('/identity', { name, email: `${name.toLowerCase()}@example.test`, operationId: 'identity' })
+    }
+    const { project } = await alice.call('/projects', { name: 'Garden', operationId: 'create' })
+    const { invitation } = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+    const { project: work } = await bob.call('/projects', { name: 'Work', operationId: 'work' })
+    const { project: stuck } = await bob.call('/projects', { name: 'Stuck', operationId: 'stuck' })
+    const { child } = await bob.client.runtime(bob.client.project(stuck.id))
+    const browser = await engine.launch({ headless: true })
+    t.after(() => browser.close())
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
+    let working = true
+    const agent = (async () => {
+      for (let n = 0; working; n++) {
+        await bob.call(`/projects/${work.id}/api/automerge/operations`, { operationId: `work-${n}`, type: 'task.create', payload: { title: `Work ${n}` } })
+        await delay(300)
+      }
+    })()
+    process.kill(child.pid, 'SIGSTOP')
+    try {
+      await page.goto(await bob.open())
+      // The page opens either project. A board that appears replaces the opening screen, and with it an open menu.
+      const [first] = (await bob.call('/session?wait=no')).projects
+      if (first.id === work.id) await page.getByRole('button', { name: 'New task', exact: true }).waitFor()
+      await page.getByRole('button', { name: `Project: ${first.name}. Switch project` }).click()
+      await page.getByRole('menuitem', { name: /Start or join/ }).click()
+      await page.getByRole('button', { name: 'Join a project' }).click()
+      await page.getByLabel('Invitation', { exact: true }).fill(invitation)
+      await page.getByRole('button', { name: 'Join project' }).click()
+      await page.getByRole('region', { name: 'Waiting for approval' }).waitFor({ timeout: 30000 })
+      const { requests: [request] } = await alice.call(`/projects/${project.id}/join-requests`)
+      const { request: { code } } = await alice.call(`/projects/${project.id}/join-requests/${request.id}/code`, {})
+      await page.getByTestId('join-code').waitFor({ timeout: 15000 })
+      assert.equal(await page.getByTestId('join-code').textContent(), code)
+    } finally {
+      process.kill(child.pid, 'SIGCONT')
+      working = false
+      await agent
+    }
   })
 
 // #166: a 120-character project name, with spaces or as one unbroken word, against a short-name baseline.

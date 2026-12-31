@@ -4,7 +4,7 @@ import { Workspace } from './Pardner.jsx'
 import { AvatarStack, ProfileDialog } from './Avatar.jsx'
 import Chevron from './Chevron.jsx'
 import {
-  consumeCapturedGrant, createClientApi, harnessLabel, invitationPreview, projectConfiguration, syncLabel, takeBootstrapGrant,
+  consumeCapturedGrant, createClientApi, createTurns, harnessLabel, invitationPreview, projectConfiguration, syncLabel, takeBootstrapGrant,
 } from './client-api.js'
 import { Failure } from './Failure.jsx'
 import { createOperationId } from './operation-id.js'
@@ -21,6 +21,8 @@ const HOST_RETRY_MS = [1000, 1000, 2000]
 const SESSION_POLL_MS = 1000
 const JOIN_POLL_MS = 1500
 const REQUESTS_POLL_MS = 5000
+// A project that opens sooner than this doesn't show the way back first: the menu would close as the board appears.
+const SLOW_OPEN_MS = 300
 const PAIRING_DISMISSED = projectId => `pardner:${projectId}:pairing-suggestion-dismissed`
 
 const readJson = (store, key) => { try { return JSON.parse(store.getItem(key)) } catch { return null } }
@@ -249,12 +251,15 @@ function JoinForm({ api, identityId, label, invitationLabel = 'Invitation', acti
   const [waiting, setWaiting] = useState(null)
   const joinAttempt = useRef(null)
   const preview = useMemo(() => invitationPreview(invitation), [invitation])
+  // The page redraws whenever a project's state changes, with a new `onReady`. That must not start the wait for the next poll again.
+  const ready = useRef(onReady)
+  useEffect(() => { ready.current = onReady }, [onReady])
   const finish = useCallback(async project => {
     writeJson(sessionStorage, PENDING_JOIN, null)
     joinAttempt.current = null
     setInvitation(''); setWaiting(null)
-    await onReady(project)
-  }, [onReady])
+    await ready.current(project)
+  }, [])
   const failed = useCallback(error => {
     setFailure(error); setWaiting(null)
     const retryable = !error.status || error.status >= 500 || error.code === 'AUTH_REQUIRED'
@@ -463,6 +468,12 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   const [waitingRequests, setWaitingRequests] = useState(0)
   const [pairingDismissed, setPairingDismissed] = useState(() => { try { return localStorage.getItem(PAIRING_DISMISSED(project.id)) === 'true' } catch { return false } })
   const reporter = useRef(null)
+  // The tasks the board has open. The board says so before the reporter exists.
+  const focus = useRef([])
+  // A browser keeps only a few connections to this client for all its tabs, and a silent project holds each request for
+  // seconds. So what this page asks again and again takes turns, and what still waits is given up when the person leaves.
+  const inTurn = useMemo(() => createTurns(), [])
+  const leaving = useRef(null)
   // Losing this project's membership is a project fact, shown as removed; only a lost browser session signs out (#154).
   const removed = useCallback(() => { void refreshSession().catch(() => {}) }, [refreshSession])
   const handle = useCallback(error => {
@@ -474,7 +485,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   const refusals = useRef(0)
   const load = useCallback(async options => {
     const before = refusals.current
-    const next = await api.project(project.id, options)
+    const next = await api.project(project.id, { ...options, signal: leaving.current?.signal })
     if (before !== refusals.current) return next
     if (next.hubAnswered) hostAnswered.current = true
     setDetails(next)
@@ -490,6 +501,16 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     return lateLoad.current
   }, [load])
   const mounted = useRef(false)
+  /** Asks every `ms` in this page's turn, unless the last time has not ended yet. Returns what stops it. */
+  const poll = useCallback((ms, ask) => {
+    let asking = false
+    const timer = setInterval(() => {
+      if (asking) return
+      asking = true
+      void inTurn(ask).finally(() => { asking = false })
+    }, ms)
+    return () => clearInterval(timer)
+  }, [inTurn])
   // A revoked or expired session ends here too, without waiting for the board's socket; so does a removal.
   const lost = useCallback(error => {
     if (!mounted.current) return
@@ -526,22 +547,31 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   useEffect(() => {
     let stopped = false
     mounted.current = true
-    const loadPresence = () => api.presence(project.id).then(next => { if (!stopped) setPresence(next) }).catch(lost)
+    const left = leaving.current = new AbortController()
     void open(() => stopped)
-    const presenceTimer = setInterval(loadPresence, PRESENCE_POLL_MS)
-    const projectTimer = setInterval(() => {
-      if (hostAnswered.current) load().catch(lost)
-      else loadLate().then(next => { if (!next.hubAnswered) askAgain() }).catch(lost)
-    }, PROJECT_POLL_MS)
-    // Requests this machine may approve; an outage or an agent-only client simply shows none.
-    const requests = () => api.joinRequests(project.id).then(result => { if (!stopped) setWaitingRequests(result.requests.length) }, () => {})
-    void requests()
-    const requestsTimer = setInterval(requests, REQUESTS_POLL_MS)
-    return () => { stopped = true; mounted.current = false; clearTimeout(retryTimer.current); clearInterval(presenceTimer); clearInterval(projectTimer); clearInterval(requestsTimer) }
-  }, [api, project.id, load, loadLate, open, askAgain, lost])
+    const stopPolling = poll(PROJECT_POLL_MS, () => hostAnswered.current ? load().catch(lost)
+      : loadLate().then(next => { if (!next.hubAnswered) askAgain() }).catch(lost))
+    return () => { stopped = true; mounted.current = false; left.abort(); clearTimeout(retryTimer.current); stopPolling() }
+  }, [load, loadLate, open, askAgain, lost, poll])
+  // The rest is asked only once the project has opened: until then its first request already waits for the same answer.
+  const opened = Boolean(details)
   useEffect(() => {
-    const instance = createPresenceReporter({ api, projectId: project.id, onError: () => {} })
+    if (!opened) return
+    let stopped = false
+    const { signal } = leaving.current
+    const stopPresence = poll(PRESENCE_POLL_MS, () => api.presence(project.id, { signal }).then(next => { if (!stopped) setPresence(next) }).catch(lost))
+    // Requests this machine may approve; an outage or an agent-only client simply shows none.
+    const requests = () => api.joinRequests(project.id, { signal }).then(result => { if (!stopped) setWaitingRequests(result.requests.length) }, () => {})
+    void inTurn(requests)
+    const stopRequests = poll(REQUESTS_POLL_MS, requests)
+    return () => { stopped = true; stopPresence(); stopRequests() }
+  }, [api, project.id, opened, lost, poll, inTurn])
+  useEffect(() => {
+    if (!opened) return
+    const reports = { ...api, startSession: (...input) => inTurn(() => api.startSession(...input)), report: (...input) => inTurn(() => api.report(...input)) }
+    const instance = createPresenceReporter({ api: reports, projectId: project.id, onError: () => {} })
     reporter.current = instance
+    instance.setFocus(focus.current)
     instance.start()
     const interaction = () => instance.interaction()
     const visibility = () => instance.visibilityChanged()
@@ -556,7 +586,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
       reporter.current = null
       void instance.stop()
     }
-  }, [api, project.id])
+  }, [api, project.id, opened, inTurn])
   const current = details?.project ?? project
   const config = useMemo(() => projectConfiguration(current),
     // The board remounts only when its identity or routes change.
@@ -619,11 +649,17 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   </div> : null
   const sessionProps = useMemo(() => ({
     actors, actorsById, index, presenceAvailable, focus: focusByTask(index), onOpenProfile: openProfile, requestedTask,
-    onFocusChange: taskIds => reporter.current?.setFocus(taskIds),
+    onFocusChange: taskIds => { focus.current = taskIds; reporter.current?.setFocus(taskIds) },
     onTasks: setTasks, onAuthLost, onRemoved: removed,
   }), [actors, actorsById, index, presenceAvailable, openProfile, requestedTask, onAuthLost, removed])
   // A project that is slow to open, or does not, must not keep the person from their other projects.
-  const canLeave = switcher.projects.length > 1 && (failure || project.settled === false)
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    if (opened) return
+    const timer = setTimeout(() => setSlow(true), SLOW_OPEN_MS)
+    return () => { clearTimeout(timer); setSlow(false) }
+  }, [opened])
+  const canLeave = switcher.projects.length > 1 && (failure || slow)
   if (!details) return <main className="connection">
     {canLeave ? <ProjectSwitcher {...switcher} current={project} /> : <h1>{project.name}</h1>}
     <p role="status">{failure ? 'This project didn’t open.' : 'Opening project…'}</p>
