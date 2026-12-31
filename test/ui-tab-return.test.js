@@ -390,7 +390,12 @@ it('keeps the connection when newer boards arrive after the one a return waits f
     await operate('task.create', { title: 'Next' })
     await page.getByRole('button', { name: 'Next', exact: true }).waitFor()
     await operate('task.create', { title: 'Last' })
-    await delay(11000)
+    // By now this return has asked for everything it asks. A page still waiting for the skipped board would ask once more.
+    await delay(1500)
+    let asked = 0
+    page.on('request', request => { if (request.url().endsWith('/automerge/status')) asked++ })
+    await delay(9500)
+    assert.equal(asked, 0, 'a newer board ends the wait')
     assert.equal(connection.seen.connections, counted.connections)
     assert.equal(connection.seen.boards, counted.boards)
   })
@@ -612,5 +617,12 @@ for (const engine of [chromium, webkit]) it(`starts from a whole board when an u
     await card('Later').waitFor()
     assert.equal(connection.seen.connections, 2)
     await lostNotice(page).waitFor({ state: 'detached' })
+
+    // Updates that never follow would otherwise make the page reconnect about every second.
+    const partial = connection.partial()
+    await operate('task.create', { title: 'Sent whole' })
+    await card('Sent whole').waitFor()
+    assert.equal(connection.partial(), partial, 'the new connection is sent whole boards')
+    assert.equal(connection.seen.connections, 2)
   })
 })

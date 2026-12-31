@@ -46,6 +46,31 @@ it('sends a page that asks only what changed, and every other page the whole boa
   })
 })
 
+it('compares a board once for all the pages that were shown it', { timeout: 45_000 }, async () => {
+  await withHub(async ({ server }) => {
+    await execute(server.store, 'Task')
+    await settled(server.store)
+    const pages = []
+    try {
+      for (let i = 0; i < 3; i++) {
+        const ws = new WebSocket(`ws://127.0.0.1:${server.wsPort}/?view=board&changes=1`, { headers: { Authorization: 'Bearer signed-changes-token' } })
+        pages.push(ws)
+        await once(ws, 'message')
+      }
+      const clients = [...server.connectedClients], board = server.store.getDoc({ paged: true })
+      for (const [sent, shown] of [['only changes', board], ['a whole board', { ...board, tasks: {} }]]) {
+        let compared = 0
+        const counted = new Proxy(shown, { get(target, name) { if (name === 'tasks') compared++; return target[name] } })
+        for (const client of clients) client.shownBoard = counted
+        const frames = Promise.all(pages.map(async ws => JSON.parse((await once(ws, 'message'))[0].toString())))
+        server.broadcastDocumentUpdate()
+        assert.deepEqual((await frames).map(frame => Boolean(frame.changes)), Array(3).fill(sent === 'only changes'))
+        assert.equal(compared, 1, sent)
+      }
+    } finally { for (const ws of pages) ws.terminate() }
+  })
+})
+
 it('keeps hostile IDs as data and refuses an update that does not follow the board shown', () => {
   const board = (heads, tasks) => ({ heads, tasks: Object.assign(Object.create(null), tasks), comments: {}, mentions: {}, readReceipts: {} })
   const a = { id: 'a' }, b = { id: 'b' }, c = { id: 'c' }, d = { id: 'd' }

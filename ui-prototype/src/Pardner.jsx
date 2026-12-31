@@ -585,6 +585,8 @@ export function Workspace({ config, reloadConfiguration, session }) {
   useEffect(() => {
     let stopped = false, socket, timer, openingTimer, attempt = 0, connecting = false
     let returnedAt = -Infinity, returnTimer, projectTimer, newest, namedWith
+    // Whether to ask for only what changes. After an update that did not follow, later connections send whole boards.
+    let changes = true
     // What the page asked over the open connection and has no answer to yet, oldest first. Answers come in the same order.
     const questions = []
     // Boards the service said it holds that have not reached this page. Each has its own time limit.
@@ -621,7 +623,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
         if (stopped) return
         const { ticket } = await request('/automerge/ws-ticket', {})
         if (stopped) return
-        socket = new WebSocket(websocketUrl(currentConfig, location.href, ticket, { changes: true }))
+        socket = new WebSocket(websocketUrl(currentConfig, location.href, ticket, { changes }))
         // The last board this socket sent: a later update can name only what differs from it.
         let sent = null
         openingTimer = setTimeout(() => socket?.close(), 10000)
@@ -649,8 +651,10 @@ export function Workspace({ config, reloadConfiguration, session }) {
             }
             if (message.doc) {
               const next = withBoardChanges(sent, message)
-              // An update that does not follow the last one: a new socket starts from the whole board.
-              if (!next) return socket.close()
+              if (!next) {
+                changes = false
+                return socket.close()
+              }
               sent = boardData(next)
               docUpdates.current++
               setDoc(sent)

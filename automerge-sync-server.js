@@ -1294,21 +1294,22 @@ class AutomergeSyncServer {
 
   broadcastDocumentUpdate() {
     if (this.connectedClients.size === 0) return
-    const docs = new Map(), payloads = new Map()
+    const docs = new Map(), updates = new Map(), payloads = new Map()
     for (const client of this.connectedClients) {
       if (client.readyState !== client.OPEN) continue
-      const paged = client.pagedBoard
+      const paged = client.pagedBoard, shown = client.shownBoard
       if (!docs.has(paged)) docs.set(paged, this.store.getDoc({ paged }))
       const doc = docs.get(paged)
-      // Pages shown the same board before are sent the same bytes now.
-      const changes = client.shownBoard ? boardChanges(client.shownBoard, doc) : null
-      const key = changes ? client.shownBoard : paged
+      // Pages shown the same board before are compared once and sent the same bytes now.
+      if (shown && !updates.has(shown)) updates.set(shown, boardChanges(shown, doc))
+      const changes = updates.get(shown)
+      const key = changes ? shown : paged
       if (!payloads.has(key)) payloads.set(key, JSON.stringify({
         type: 'document-update', ...(changes ?? { doc }),
         status: this.store.status(), timestamp: new Date().toISOString(),
       }))
       client.send(payloads.get(key))
-      if (client.shownBoard) client.shownBoard = doc
+      if (shown) client.shownBoard = doc
     }
   }
 
