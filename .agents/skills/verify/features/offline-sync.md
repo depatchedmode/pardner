@@ -41,7 +41,8 @@ one question at a time to the hub, and a removal still recorded. The same case i
 `test/client-onboarding-ui.test.js` drives the page.
 An awake hub that answers late or refuses is covered in both files too: expected,
 the late names on the open board, and the refusal shown as an error, never as an
-outage.
+outage and never again once it is over. A board that was open before the hub came
+back and refused stays open, with its unsaved text.
 
 A replica with unconfirmed work dials the sync socket as soon as the hub answers
 a save check, instead of waiting out the backoff of up to four seconds.

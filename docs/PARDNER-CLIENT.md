@@ -850,7 +850,8 @@ opens the board without waiting for the hub's answer, even from one that is
 asleep: it shows the saved people list and records, and the client asks the hub
 in the background. When the answer arrives, the page updates who is here and the
 names of people and computers. If the hub refuses, the page says so instead of
-showing the board. It takes about three seconds to find that a hub is silent.
+showing the board. A hub that was away when the board opened, and refuses once it
+is back, leaves the board open with that error above it. It takes about three seconds to find that a hub is silent.
 Until then several open tabs can still fill the few connections a browser allows,
 and hold up a reload for that long. A command asks once, so it waits longer for
 the hub than a page does. Local

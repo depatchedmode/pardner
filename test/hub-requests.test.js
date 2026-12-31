@@ -678,13 +678,13 @@ it('a page that asks again and waits gets what a slow hub answers', { timeout: 6
   const known = view => view.actors.some(actor => actor.harnessId === 'cursor')
   lag(400)
   const first = await page(base)
-  assert.deepEqual([first.presence, known(first)], [null, false])
+  assert.deepEqual([first.presence, first.hubAnswered, known(first)], [null, false, false])
   const second = await page(`${base}?wait=hub`)
-  assert.deepEqual([second.presence.available, known(second)], [true, true])
+  assert.deepEqual([second.presence.available, second.hubAnswered, known(second)], [true, true, true])
 })
 
 it('a refusal by the hub, or a people list that cannot be saved, is an error and not an outage', { timeout: 60000 }, async t => {
-  const { alice, bob, page, base, lag } = await hostedPair(t, 'Refused')
+  const { gate, alice, bob, page, base, lag } = await hostedPair(t, 'Refused')
   // Asked this way, a page waits for the hub, however busy this machine is.
   const waited = `${base}?wait=hub`
   assert.equal((await page(waited)).presence.available, true)
@@ -698,15 +698,52 @@ it('a refusal by the hub, or a people list that cannot be saved, is an error and
   saving.mock.restore()
   assert.equal((await page(waited)).presence.available, true)
 
-  const caller = t.mock.method(alice.client, 'caller', async () => { throw Object.assign(new Error('This machine is not a current member'), { code: 'NOT_MEMBER' }) })
+  const refuse = () => t.mock.method(alice.client, 'caller', async () => { throw Object.assign(new Error('This machine is not a current member'), { code: 'NOT_MEMBER' }) })
+  let caller = refuse()
   for (const ask of [bob.call, page]) for (const path of [waited, `${base}/presence`]) await refused(ask, path, 'NOT_MEMBER')
-  // On a slow link a refusal comes after the page stopped waiting. The next page that asks is told.
+  // On a slow link a refusal comes after the page stopped waiting, which is told that no answer came yet, also while sync is down.
   lag(400)
+  assert.equal((await page(base)).hubAnswered, false)
   await refused(page, waited, 'NOT_MEMBER')
-  await refused(page, base, 'NOT_MEMBER')
+  gate.partition()
+  gate.partition(false)
+  assert.equal((await page(base)).hubAnswered, false)
+  await refused(page, waited, 'NOT_MEMBER')
+  // A refusal that is over is not repeated, by a slow hub or beside a sleeping one.
   caller.mock.restore()
+  assert.equal((await page(base)).presence, null)
   assert.equal((await page(waited)).presence.available, true)
-  assert.equal((await page(base)).presence, null, 'a refusal is forgotten once the hub answers')
+  caller = refuse()
+  await refused(page, waited, 'NOT_MEMBER')
+  caller.mock.restore()
+  gate.silence()
+  assert.equal((await page(base)).hubAnswered, false)
+  const asleep = await page(waited)
+  assert.deepEqual([asleep.presence.available, asleep.hubAnswered], [false, false])
+})
+
+it('a page is told when the people list has not come yet, although who is here has', { timeout: 60000 }, async t => {
+  const { gate, alice, page, base } = await hostedPair(t, 'Half an answer')
+  const known = view => view.actors.some(actor => actor.harnessId === 'cursor')
+  assert.equal((await page(`${base}?wait=hub`)).hubAnswered, true)
+  await alice.call(`${base}/agent-grant`, { harnessId: 'cursor', name: 'Late agent' })
+  gate.slowResponses('/people', { chunks: 2, gapMs: 600 })
+  const first = await page(base)
+  assert.deepEqual([first.hubAnswered, known(first)], [false, false])
+  const second = await page(`${base}?wait=hub`)
+  assert.deepEqual([second.hubAnswered, known(second)], [true, true])
+})
+
+it('stopping ends a join that waits for a silent host', { timeout: 60000 }, async t => {
+  const { gate, alice, bob } = await hostedPair(t, 'Joined already')
+  const { project } = await alice.call('/projects', { name: 'Never answers', operationId: 'create-2' })
+  const { invitation } = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite-2' })
+  gate.silence()
+  const joining = timed(() => bob.call('/join', { invitation, operationId: 'join-2' }))
+  await delay(300)
+  const { ms } = await timed(() => bob.client.stop())
+  assert.ok(ms < 4000, `Stopping took ${Math.round(ms)} ms`)
+  assert.ok((await joining).error)
 })
 
 it('stopping ends requests that wait for a silent hub, and lets one that is being answered finish', { timeout: 60000 }, async t => {

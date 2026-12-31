@@ -270,6 +270,17 @@ test('requests that share a session the responder dropped all go on in the next 
   assert.deepEqual(answers.map(({ caller }) => caller), Array(3).fill(project.keys[0].machineId))
   assert.equal(hellos, 1, 'one new session serves them all')
   assert.equal(requests.length - before, 6, 'each request was refused once and sent once more')
+  // A request still held here, before it is sent, when another one opens the next session goes on in that one too.
+  server.clear()
+  let held = 0
+  client.send = async (url, request) => {
+    if (url.endsWith('/machines') && !held++) await delay(100)
+    client.checkUnsent(request.dispatcher)
+    return send(url, request)
+  }
+  const [, late] = await Promise.all([client.request('/people'), client.request('/machines')])
+  assert.equal(late.caller, project.keys[0].machineId)
+  assert.equal(held, 2)
   // A session that this client gave up itself, because the route changed, is not opened again.
   server.clear()
   client.send = async (url, request) => {

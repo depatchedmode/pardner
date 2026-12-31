@@ -697,7 +697,7 @@ for (const engine of [chromium, webkit]) it(`opens a member's board, saves to it
   })
 
 for (const engine of [chromium, webkit]) it(`names a new computer on the open board although the host answers late, and shows a late refusal, in ${engine.name()}`,
-  { timeout: 120000 }, async t => {
+  { timeout: 240000 }, async t => {
     const { startClient } = await import(serviceModule)
     const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
     t.after(() => gate.close())
@@ -739,6 +739,31 @@ for (const engine of [chromium, webkit]) it(`names a new computer on the open bo
     await page.reload()
     await page.getByText('This project didn’t open.').waitFor({ timeout: 8000 })
     await page.getByText('This machine is not a current member').first().waitFor()
+    // Beside sync that is down too, the refusal is no outage. Once it is over, Retry opens the board.
+    gate.partition()
+    gate.partition(false)
+    await page.reload()
+    await page.getByText('This project didn’t open.').waitFor({ timeout: 8000 })
+    alice.client.caller.mock.restore()
+    await page.getByRole('button', { name: 'Retry' }).click()
+    await page.getByRole('button', { name: 'New task' }).waitFor({ timeout: 8000 })
+    await page.getByText('Checking who is here…').waitFor({ state: 'detached' })
+    await page.waitForTimeout(1500)
+    assert.equal(await page.getByRole('alert').count(), 0)
+
+    // The host sleeps while the board opens, and refuses once it is back: the open board stays, and says so until that is over.
+    gate.silence()
+    await page.reload()
+    await page.getByRole('button', { name: 'New task' }).click()
+    await page.getByLabel('Title').fill('Not lost')
+    await page.getByText('Remote presence unavailable', { exact: true }).waitFor({ timeout: 8000 })
+    t.mock.method(alice.client, 'caller', async () => { throw Object.assign(new Error('This machine is not a current member'), { code: 'NOT_MEMBER' }) })
+    gate.partition()
+    gate.partition(false)
+    await page.getByRole('alert').getByText('This machine is not a current member').waitFor({ timeout: 45000 })
+    assert.equal(await page.getByLabel('Title').inputValue(), 'Not lost')
+    alice.client.caller.mock.restore()
+    await page.getByRole('alert').waitFor({ state: 'detached', timeout: 45000 })
     assert.deepEqual(errors, [])
   })
 

@@ -445,15 +445,22 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   const handle = useCallback(error => {
     if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed(); else setFailure(error)
   }, [onAuthLost, removed])
+  // Whether the host has answered this page since the project was opened.
+  const hostAnswered = useRef(false)
+  // How often a refusal closed the board. An answer asked for before that must not open it again.
+  const refusals = useRef(0)
   const load = useCallback(async options => {
+    const before = refusals.current
     const next = await api.project(project.id, options)
+    if (before !== refusals.current) return next
+    if (next.hubAnswered) hostAnswered.current = true
     setDetails(next)
     if (next.presence) setPresence(next.presence)
-    setFailure(null)
+    if (next.hubAnswered || options?.waitForHost) setFailure(null)
     return next
   }, [api, project.id])
-  // The board opens without waiting for the host. When the answer came before the host's, ask once more and wait for it:
-  // it brings who is here, and the names of people and computers this computer has not saved yet.
+  // The board opens without waiting for the host. When the answer came before all of the host's, ask once more and wait
+  // for it: it brings who is here, the names of people and computers this computer has not saved yet, or a refusal.
   const lateLoad = useRef(null)
   const loadLate = useCallback(() => {
     lateLoad.current ??= load({ waitForHost: true }).finally(() => { lateLoad.current = null })
@@ -461,30 +468,39 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   }, [load])
   const open = useCallback(async (stopped = () => false) => {
     const failed = error => { if (!stopped()) handle(error) }
+    hostAnswered.current = false
     let next
     try { next = await load() } catch (error) { failed(error); return }
-    if (next.presence || stopped()) return
+    if (stopped()) return
+    setFailure(null)
+    if (next.hubAnswered) return
     loadLate().catch(error => {
       if (error.code === 'CLIENT_UNREACHABLE' || stopped()) return
       // The host refused. That says the same as when it answers at once.
-      if (!['AUTH_REQUIRED', 'REVOKED'].includes(error.code)) setDetails(null)
+      if (!['AUTH_REQUIRED', 'REVOKED'].includes(error.code)) { refusals.current++; setDetails(null) }
       failed(error)
     })
   }, [load, loadLate, handle])
   useEffect(() => {
     let stopped = false
     // A revoked or expired session ends here too, without waiting for the board's socket; so does a removal.
-    const lost = error => { if (stopped) return; if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed() }
+    const lost = error => {
+      if (stopped) return
+      if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed()
+      // A host that was away when the board opened can still refuse once it is back. The board may hold unsaved text by
+      // then, so it stays open and says so.
+      else if (!hostAnswered.current && !['CLIENT_UNREACHABLE', 'HUB_UNAVAILABLE'].includes(error.code)) setFailure(error)
+    }
     const loadPresence = () => api.presence(project.id).then(next => { if (!stopped) setPresence(next) }).catch(lost)
     void open(() => stopped)
     const presenceTimer = setInterval(loadPresence, PRESENCE_POLL_MS)
-    const projectTimer = setInterval(() => load().catch(lost), PROJECT_POLL_MS)
+    const projectTimer = setInterval(() => (hostAnswered.current ? load() : loadLate()).catch(lost), PROJECT_POLL_MS)
     // Requests this machine may approve; an outage or an agent-only client simply shows none.
     const requests = () => api.joinRequests(project.id).then(result => { if (!stopped) setWaitingRequests(result.requests.length) }, () => {})
     void requests()
     const requestsTimer = setInterval(requests, REQUESTS_POLL_MS)
     return () => { stopped = true; clearInterval(presenceTimer); clearInterval(projectTimer); clearInterval(requestsTimer) }
-  }, [api, project.id, load, open, onAuthLost, removed])
+  }, [api, project.id, load, loadLate, open, onAuthLost, removed])
   useEffect(() => {
     const instance = createPresenceReporter({ api, projectId: project.id, onError: () => {} })
     reporter.current = instance
@@ -509,8 +525,8 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     [current.id, current.apiBase, current.wsPath, current.actorId]) // eslint-disable-line react-hooks/exhaustive-deps
   const reloadConfiguration = useCallback(async () => {
     try {
-      const { project, actors, presence } = await load()
-      if (!presence) loadLate().catch(() => {})
+      const { project, actors, hubAnswered } = await load()
+      if (!hubAnswered) loadLate().catch(() => {})
       return { ...projectConfiguration(project), actors }
     }
     catch (error) { if (error.code === 'AUTH_REQUIRED') onAuthLost(); else if (error.code === 'REVOKED') removed(); throw error }
@@ -557,7 +573,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   const suggestPairing = current.memberRole === 'owner' && ownMachines === 1 && !pairingDismissed
   const dismissPairing = () => { setPairingDismissed(true); try { localStorage.setItem(PAIRING_DISMISSED(project.id), 'true') } catch { /* optional convenience */ } }
   // Dismissing the board notice keeps the suggestion in the People panel until a second machine is paired.
-  const notice = suggestPairing ? <div className="notice" role="status" aria-label="Pair a second machine">
+  const notice = failure ? <Failure error={failure} /> : suggestPairing ? <div className="notice" role="status" aria-label="Pair a second machine">
     <p><strong>Pair a second machine with this project.</strong> If you lose every machine you own, nobody can remove or demote an admin any more, because only the owner can.</p>
     <div className="actions">
       <button onClick={event => openPeople(event.currentTarget)}>Open People</button>
