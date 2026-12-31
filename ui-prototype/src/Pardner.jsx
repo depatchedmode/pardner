@@ -7,6 +7,7 @@ import Chevron from './Chevron.jsx'
 import './pardner.css'
 import { boardIds, createOperationId } from './operation-id.js'
 import { createConnection, loadConfiguration, websocketUrl } from './connection.js'
+import { createBoardProgress } from './board-progress.js'
 import { AgentSetupDialog, TaskAgentRuns } from './ControlPane.jsx'
 import ClientApp from './ClientApp.jsx'
 import { Failure } from './Failure.jsx'
@@ -509,7 +510,12 @@ export function Workspace({ config, reloadConfiguration, session }) {
   // Requests for the status, numbered as they start, and the number of the one that is shown.
   const statusAsked = useRef(0)
   const statusShown = useRef(0)
-  const refreshGeneration = useRef(0)
+  const [progress] = useState(createBoardProgress)
+  // Whether to ask for only what changes. After an update that did not follow, every later connection sends whole boards.
+  const changes = useRef(true)
+  // Whole boards read, numbered as they start, and the number of the last one shown.
+  const readsAsked = useRef(0)
+  const readShown = useRef(0)
   const [retryGeneration, setRetryGeneration] = useState(0)
   // Focus: the control that opened the current panel ({ taskId } for a card, else
   // the element), and which open has already moved focus to its heading.
@@ -566,8 +572,10 @@ export function Workspace({ config, reloadConfiguration, session }) {
       setStatus(state)
     } }
   }, [request])
+  // Resolves to the version read, and whether the page shows it or a later read. A board that came over the live
+  // connection meanwhile stays, though it may be older.
   const refresh = useCallback(async () => {
-    const generation = ++refreshGeneration.current
+    const number = ++readsAsked.current
     const observedDoc = docUpdates.current
     const [{ doc: next }, status] = await Promise.all([
       request('/automerge/doc'),
@@ -577,16 +585,18 @@ export function Workspace({ config, reloadConfiguration, session }) {
       await reloadConfiguration()
       throw Object.assign(new Error('The service workspace changed. Reopening the current workspace.'), { code: 'WORKSPACE_MISMATCH' })
     }
-    if (generation !== refreshGeneration.current) return
-    if (observedDoc === docUpdates.current) setDoc(boardData(next))
+    const passed = number < readShown.current, current = observedDoc === docUpdates.current
+    if (!passed && current) {
+      readShown.current = number
+      setDoc(boardData(next))
+    }
     status.show()
+    return { heads: next.heads, shown: passed || current }
   }, [request, readStatus, config.workspaceId, reloadConfiguration])
   const namesChanged = useRef(() => {})
   useEffect(() => {
     let stopped = false, socket, timer, openingTimer, attempt = 0, connecting = false
     let returnedAt = -Infinity, returnTimer, projectTimer, newest, namedWith
-    // Whether to ask for only what changes. After an update that did not follow, later connections send whole boards.
-    let changes = true
     // What the page asked over the open connection and has no answer to yet, oldest first. Answers come in the same order.
     const questions = []
     // Boards the service said it holds that have not reached this page. Each has its own time limit.
@@ -623,7 +633,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
         if (stopped) return
         const { ticket } = await request('/automerge/ws-ticket', {})
         if (stopped) return
-        socket = new WebSocket(websocketUrl(currentConfig, location.href, ticket, { changes }))
+        socket = new WebSocket(websocketUrl(currentConfig, location.href, ticket, { changes: changes.current }))
         // The last board this socket sent: a later update can name only what differs from it.
         let sent = null
         openingTimer = setTimeout(() => socket?.close(), 10000)
@@ -652,7 +662,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
             if (message.doc) {
               const next = withBoardChanges(sent, message)
               if (!next) {
-                changes = false
+                changes.current = false
                 return socket.close()
               }
               sent = boardData(next)
@@ -670,6 +680,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
               if (number >= statusShown.current) { statusShown.current = number; setStatus(message.status) }
               else question.skippedStatus = true
             }
+            progress.received(message)
           } catch {
             setConnectionError(new Error('The service sent an unreadable update. Reconnecting…'))
             socket.close()
@@ -680,6 +691,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
           forgetReturns()
           connecting = false
           if (stopped) return
+          progress.lost()
           setConnected(false)
           setConnectionError(new Error('Live updates disconnected. Reconnecting automatically.'))
           schedule()
@@ -773,16 +785,16 @@ export function Workspace({ config, reloadConfiguration, session }) {
     void connect()
     return () => {
       stopped = true
-      refreshGeneration.current++
       clearTimeout(timer)
       clearTimeout(openingTimer)
       forgetReturns()
+      progress.lost()
       socket?.close()
       window.removeEventListener('online', resume)
       window.removeEventListener('focus', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [config, refresh, readStatus, request, reloadConfiguration, retryGeneration])
+  }, [config, refresh, readStatus, request, reloadConfiguration, retryGeneration, progress])
   // The people can also change without a return: the host's list can come after the board opened.
   const sessionActors = session.actors
   useEffect(() => { namesChanged.current(sessionActors) }, [sessionActors])
@@ -899,8 +911,20 @@ export function Workspace({ config, reloadConfiguration, session }) {
     try {
       const receipt = await request('/automerge/operations', operation)
       applyConfirmed(operation, { operationId: receipt.operationId, taskId: receipt.result?.taskId }, Boolean(replay))
-      // Keep the retry disabled until the view can reflect the confirmed write.
-      try { await refresh() } finally { setPending(null) }
+      // Keep the retry disabled until the view can reflect the confirmed write. The open socket brings it.
+      try {
+        const heads = receipt.status?.heads
+        if (!await progress.holds(heads)) {
+          let read
+          try {
+            read = await refresh()
+            if (!read.shown && !progress.shows(heads)) read = await refresh()
+          } finally {
+            // An open socket that never brought it has stopped working.
+            if (progress.behind(heads, read?.heads)) setRetryGeneration(value => value + 1)
+          }
+        }
+      } finally { setPending(null) }
       setError(null)
       return receipt
     } catch (failure) {
