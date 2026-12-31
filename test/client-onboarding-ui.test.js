@@ -725,14 +725,15 @@ for (const engine of [chromium, webkit]) it(`names a new computer on the open bo
     await page.getByRole('tab', { name: 'Activity', exact: true }).click()
     const named = (name, timeout) => page.locator('.event', { hasText: `By ${name}` }).getByText(`${name}’s laptop`).first().waitFor({ timeout })
     await named('Carol', 8000)
-    assert.ok(connections <= 2, `${connections} connections to learn one name`)
+    // The page reads the board with the new name first, and opens its new connection right after.
+    await eventually(() => connections === 2, 'the new name did not take a new connection')
     // The person stays on the board: the page learns of the next computer by itself.
     await joinAndWrite('Dave')
     await named('Dave', 45000)
     await page.getByText('Checking who is here…').waitFor({ state: 'detached' })
-    const settled = connections
+    await eventually(() => connections === 3, 'the next new name did not take a new connection')
     await page.waitForTimeout(3000)
-    assert.equal(connections, settled, 'the page keeps its connection once it knows the names')
+    assert.equal(connections, 3, 'the page keeps its connection once it knows the names')
 
     t.mock.method(alice.client, 'caller', async () => { throw Object.assign(new Error('This machine is not a current member'), { code: 'NOT_MEMBER' }) })
     await page.reload()
