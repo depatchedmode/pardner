@@ -63,10 +63,23 @@ const unreachable = cause => Object.assign(
   new Error('The local Pardner client did not respond. Check that it is still running, then retry.'),
   { code: 'CLIENT_UNREACHABLE', cause })
 
+/**
+ * A signal that aborts after `ms`, or when `signal` does. AbortSignal.any over AbortSignal.timeout would say the same, but
+ * WebKit can lose that timeout, so the request never ends, and Safari before 17.4 has no AbortSignal.any.
+ */
+function timeLimit(ms, signal) {
+  const controller = new AbortController()
+  const abort = () => controller.abort(signal.reason)
+  const timer = setTimeout(() => controller.abort(new DOMException('The request timed out', 'TimeoutError')), ms)
+  if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true })
+  return { signal: controller.signal, clear() { clearTimeout(timer); signal?.removeEventListener('abort', abort) } }
+}
+
 export function createClientApi(config, { fetcher = (...args) => fetch(...args) } = {}) {
   const base = config.clientApiBase
   const call = async (path, body, { keepalive = false, absolute = false, timeoutMs = 10000, signal } = {}) => {
-    let response
+    let response, result = null
+    const limit = keepalive ? null : timeLimit(timeoutMs, signal)
     try {
       response = await fetcher(absolute ? path : `${base}${path}`, {
         method: body === undefined ? 'GET' : 'POST',
@@ -74,11 +87,10 @@ export function createClientApi(config, { fetcher = (...args) => fetch(...args) 
         cache: 'no-store',
         headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        ...(keepalive ? { keepalive: true } : { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) }),
+        ...(keepalive ? { keepalive: true } : { signal: limit.signal }),
       })
-    } catch (failure) { throw unreachable(failure) }
-    let result = null
-    try { result = await response.json() } catch { /* handled below */ }
+      try { result = await response.json() } catch { /* handled below */ }
+    } catch (failure) { throw unreachable(failure) } finally { limit?.clear() }
     if (!response.ok) {
       throw Object.assign(new Error(result?.error || `The local client refused the request (${response.status}).`),
         { code: result?.code ?? (response.status === 401 ? 'AUTH_REQUIRED' : undefined), status: response.status, details: result?.details ?? null })
@@ -91,8 +103,9 @@ export function createClientApi(config, { fetcher = (...args) => fetch(...args) 
   const id = value => encodeURIComponent(value)
   return {
     bootstrap: grant => call(bootstrapPath(config), { grant }, { absolute: true }),
-    // Without waiting for any project; one marked `settled: false` has not answered yet, so ask again.
-    session: () => call('/session?wait=no'),
+    // Without waiting for any project; one marked `settled: false` has not answered yet, so ask again. `waitedMs` is how
+    // long the caller has been asking: an answer to a question from that time settles the project, an older one does not.
+    session: ({ waitedMs } = {}) => call(`/session?wait=no${waitedMs === undefined ? '' : `&waited=${Math.round(waitedMs)}`}`),
     setIdentity: ({ name, email, operationId }) => call('/identity', { name, email, operationId }),
     createProject: ({ name, operationId }) => call('/projects', { name, operationId }),
     join: ({ invitation, operationId }) => call('/join', { invitation, operationId }),
@@ -126,13 +139,29 @@ export function createClientApi(config, { fetcher = (...args) => fetch(...args) 
   }
 }
 
-/** Runs each task it is given after the one before has ended, and returns what that task does. */
-export function createTurns() {
-  let last = Promise.resolve()
+/**
+ * Starts each task it is given at once, unless an earlier one is still running and `isSilent()` says that nothing will
+ * answer now: then tasks start one at a time. Silence is checked again every `againMs`. Returns what the task does.
+ */
+export function createTurns(isSilent, { againMs = 1000 } = {}) {
+  const running = new Set()
+  let line = Promise.resolve()
+  const admit = async () => {
+    while (running.size && await isSilent()) {
+      let timer
+      await Promise.race([...running, new Promise(resolve => { timer = setTimeout(resolve, againMs) })])
+      clearTimeout(timer)
+    }
+  }
   return task => {
-    const turn = last.then(task)
-    last = turn.catch(() => {})
-    return turn
+    // A task leaves the line when it starts, not when it ends.
+    const started = line.then(admit).then(() => {
+      const result = Promise.resolve().then(task), ended = result.then(() => {}, () => {}).then(() => { running.delete(ended) })
+      running.add(ended)
+      return { result }
+    })
+    line = started.then(() => {}, () => {})
+    return started.then(({ result }) => result)
   }
 }
 

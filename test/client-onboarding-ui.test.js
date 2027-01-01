@@ -104,13 +104,48 @@ it('calls the client API with the session cookie only and preserves backend erro
   assert.equal(bootstrapPath({ clientApiBase: CLIENT_API, bootstrapPath: '//elsewhere.example/x' }), `${CLIENT_API}/bootstrap`)
 })
 
-it('asks one thing after another, also after one that failed', async () => {
-  const inTurn = createTurns(), log = []
+it('asks at once, and one thing after another only while the project is silent', async () => {
+  let silent = true
+  const inTurn = createTurns(async () => silent, { againMs: 20 }), log = []
   const ask = (name, outcome) => inTurn(async () => { log.push(`${name} asked`); await delay(5); log.push(`${name} ended`); return outcome() })
   const failed = ask('first', () => { throw new Error('no answer') }), answered = ask('second', () => 'answer')
   await assert.rejects(failed, /no answer/)
   assert.equal(await answered, 'answer')
   assert.deepEqual(log, ['first asked', 'first ended', 'second asked', 'second ended'])
+
+  // A slow answer holds up nothing once the project is known to answer, also for those already waiting.
+  const ends = [], started = [], slow = name => inTurn(() => { started.push(name); return new Promise(resolve => ends.push(resolve)) })
+  const all = [slow('one'), slow('two'), slow('three')]
+  await delay(50)
+  assert.deepEqual(started, ['one'])
+  silent = false
+  await delay(50)
+  assert.deepEqual(started, ['one', 'two', 'three'])
+  for (const end of ends) end()
+  await Promise.all(all)
+})
+
+it('gives up a request after its time or when its reader leaves, in a browser without AbortSignal.any', async t => {
+  const { any } = AbortSignal
+  AbortSignal.any = undefined
+  t.after(() => { AbortSignal.any = any })
+  const signals = []
+  const api = createClientApi({ mode: 'client', clientApiBase: CLIENT_API }, { fetcher: (url, { signal }) => new Promise((_resolve, reject) => {
+    signals.push(signal)
+    if (signal.aborted) reject(signal.reason); else signal.addEventListener('abort', () => reject(signal.reason))
+  }) })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const leaving = new AbortController()
+  const timed = assert.rejects(api.project('p', { signal: leaving.signal }), { code: 'CLIENT_UNREACHABLE' })
+  t.mock.timers.tick(9999)
+  assert.equal(signals[0].aborted, false)
+  t.mock.timers.tick(1)
+  await timed
+  assert.equal(signals[0].reason.name, 'TimeoutError')
+  const left = assert.rejects(api.presence('p', { signal: leaving.signal }), { code: 'CLIENT_UNREACHABLE' })
+  leaving.abort()
+  await left
+  await assert.rejects(api.joinRequests('p', { signal: leaving.signal }), { code: 'CLIENT_UNREACHABLE' })
 })
 
 it('keeps session-authenticated drafts and retries bound to project and Actor without token storage', async () => {
@@ -1247,7 +1282,83 @@ for (const engine of [chromium, webkit]) it(`opens a project beside one that is 
       })
       await shows('')
       assert.equal((await call('/session')).projects.find(view => view.id === project.id).status.savedLocally, true)
+
+      // A project that always answers just too late for the list settles it too, so the page does not ask for ever.
+      const late = await client.runtime(entry), { request } = late
+      late.request = async (...input) => { await delay(250); return request.apply(late, input) }
+      let lastAsked = Infinity, asks = 0
+      page.on('request', sent => { if (sent.url().includes('/session?')) { lastAsked = Date.now(); asks++ } })
+      await page.reload()
+      await card.waitFor()
+      for (const end = Date.now() + 30000; Date.now() - lastAsked < 4000 || !asks;) {
+        assert.ok(Date.now() < end, 'the page keeps asking for a project that has answered')
+        await delay(100)
+      }
+      assert.ok(asks > 1, 'the first list could not wait for it')
+      delete late.request
     })
+  })
+
+for (const engine of [chromium, webkit]) it(`gives up on a project that stays stuck, and counts the click that opens it as activity, in ${engine.name()}`,
+  { timeout: 120000 }, async () => {
+    await withClientWorkspace(engine, { projectName: 'Open board' }, async ({ page, open, call, client }) => {
+      const { project: other } = await call('/projects', { name: 'Other board', operationId: 'other' })
+      const { child } = await client.runtime(client.project(other.id))
+      await open()
+      await page.getByRole('button', { name: 'New task', exact: true }).waitFor()
+      process.kill(child.pid, 'SIGSTOP')
+      try {
+        await page.getByRole('button', { name: 'Project: Open board. Switch project' }).click()
+        await page.getByRole('menuitemradio', { name: /^Other board/ }).click()
+        await page.getByText('Opening project…').waitFor()
+        // One request gives up after ten seconds.
+        await page.getByText('This project didn’t open.').waitFor({ timeout: 20000 })
+      } finally { process.kill(child.pid, 'SIGCONT') }
+      await page.getByRole('button', { name: 'Retry' }).click()
+      await page.getByRole('button', { name: 'New task', exact: true }).waitFor()
+      const mine = () => client.presence.snapshot(other.id).actors.find(actor => actor.actorId === other.actorId)
+      await eventually(() => mine()?.sessions.length, 'the board did not report who is here')
+      // Nothing was pressed since the board opened. Its first report already knows about the click.
+      await eventually(() => mine()?.state === 'active', 'the person who just clicked Retry is not shown as active')
+    })
+  })
+
+for (const engine of [chromium, webkit]) it(`tells others what a person has open while the host is slow, and asks again when sync is not back yet, in ${engine.name()}`,
+  { timeout: 120000 }, async t => {
+    const { startClient } = await import(serviceModule)
+    const alice = await person(t, startClient, 'Alice')
+    await alice.call('/identity', { name: 'Alice', email: 'alice@example.test', operationId: 'identity' })
+    const { project } = await alice.call('/projects', { name: 'Slow host', operationId: 'create' })
+    await alice.call(`/projects/${project.id}/api/automerge/operations`, { operationId: 'card', type: 'task.create', payload: { title: 'Look at this' } })
+    const bob = await admitPerson(t, startClient, alice.call, project.id, 'Bob')
+    const { actorId } = (await bob.call('/session')).projects.find(view => view.id === project.id)
+    const browser = await engine.launch({ headless: true })
+    t.after(() => browser.close())
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
+    const details = url => url.pathname.endsWith(`/projects/${project.id}`), waits = url => url.searchParams.get('wait') === 'hub'
+    const change = (route, edit) => route.fetch().then(async response => route.fulfill({ response, json: edit(await response.json()) }))
+
+    // The host has answered nothing when the board opens, and the page's next look at the project stays open.
+    let release
+    const held = new Promise(resolve => { release = resolve })
+    await page.route(url => details(url) && !waits(url), route => change(route, body => ({ ...body, hubAnswered: false })))
+    await page.route(url => details(url) && waits(url), async route => { await held; await route.abort().catch(() => {}) })
+    await page.goto(await bob.open())
+    await page.locator('.task-card', { hasText: 'Look at this' }).click()
+    try {
+      // Sooner than the held request gives up, which takes ten seconds.
+      const seen = () => alice.client.presence.snapshot(project.id).actors.find(actor => actor.actorId === actorId)
+      await eventually(() => seen()?.state === 'active' && seen().focusTaskIds.length === 1, 'others do not see the open task', 7000)
+    } finally { release() }
+
+    // A host that just woke answers before this computer's sync is connected again. The page looks again soon, not at its
+    // next regular look after fifteen seconds.
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+    await page.route(details, route => change(route, body => ({ ...body, hubAnswered: true,
+      project: { ...body.project, status: { ...body.project.status, hubConnected: waits(new URL(route.request().url())) } } })))
+    await page.reload()
+    await page.getByText('Remote presence unavailable', { exact: true }).waitFor({ timeout: 8000 })
+    await page.getByText('Remote presence unavailable', { exact: true }).waitFor({ state: 'detached', timeout: 10000 })
   })
 
 for (const engine of [chromium, webkit]) it(`lets a person leave a project that is stuck, and keeps its requests from holding up the others, in ${engine.name()}`,

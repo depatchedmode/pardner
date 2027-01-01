@@ -1474,20 +1474,18 @@ test('a stuck, starting or failed project does not hold up the list of projects,
   const { project: open } = await call('/projects', { name: 'Open', operationId: 'open' })
   const { project: other } = await call('/projects', { name: 'Other', operationId: 'other' })
   const entry = client.project(other.id)
-  const listed = async () => {
-    const { projects } = await call('/session?wait=no')
+  const listed = async (waited = '') => {
+    const { projects } = await call(`/session?wait=no${waited}`)
     return { open: projects.find(project => project.id === open.id), other: projects.find(project => project.id === other.id) }
   }
-  const answers = () => eventually(listed, views => !Object.hasOwn(views.other, 'settled'), 30000)
-  // An answer that came late settles every list for a moment. What follows is about later than that.
+  // Asks the way a page does, which says how long it has been asking.
   const settles = async () => {
-    const views = await answers()
-    for (const { observed } of client.runtimes.values()) if (observed) observed.lateAt = -Infinity
-    return views
+    const from = performance.now()
+    return eventually(() => listed(`&waited=${Math.round(performance.now() - from)}`), views => !Object.hasOwn(views.other, 'settled'), 30000)
   }
   const answersOpenProject = async () => {
     // On a loaded computer its own answer can take longer than the list waits, so it may take another ask.
-    const { open: view } = await eventually(listed, views => !Object.hasOwn(views.open, 'settled'), 5000)
+    const { open: view } = await eventually(() => listed(), views => !Object.hasOwn(views.open, 'settled'), 5000)
     assert.equal(view.status.savedLocally, true)
     assert.equal(view.memberRole, 'owner')
   }
@@ -1532,7 +1530,7 @@ test('a stuck, starting or failed project does not hold up the list of projects,
   const { other: refused } = await settles()
   assert.deepEqual([refused.status.available, refused.memberRole], [false, null])
   delete runtime.request
-  assert.equal((await eventually(listed, views => views.other.status.savedLocally)).other.memberRole, 'owner')
+  assert.equal((await eventually(() => listed(), views => views.other.status.savedLocally)).other.memberRole, 'owner')
 
   // Whoever needs settled answers still waits for them.
   let settled = null
@@ -1574,15 +1572,18 @@ test('a stuck, starting or failed project does not hold up the list of projects,
   assert.ok(replaced.settled === false ? replaced.status.error === 'CHECKING' : replaced.status.savedLocally, JSON.stringify(replaced))
   assert.equal((await settles()).other.status.savedLocally, true)
 
-  // A process that never answers within the wait, only soon after it, still settles the list. Once it falls silent, it does not.
+  // A process that never answers within the wait, only soon after it, still settles the list for whoever kept asking.
   const { request } = replacement
   replacement.request = async (...input) => { await new Promise(resolve => setTimeout(resolve, 250)); return request.apply(replacement, input) }
   assert.equal((await listed()).other.settled, false)
-  const { other: late } = await answers()
+  const { other: late } = await settles()
   assert.deepEqual([late.status.savedLocally, late.memberRole], [true, 'owner'])
-  assert.equal(Object.hasOwn((await listed()).other, 'settled'), false, 'every page that asks soon after gets the same answer')
+  await eventually(() => client.observing.size, size => size === 0)
+  // Whoever asks only now may know of something newer than that answer, such as sync that has finished since.
+  assert.equal((await listed()).other.settled, false, 'an answer from before the reader asked settles nothing')
+  await eventually(() => client.observing.size, size => size === 0)
   delete replacement.request
-  await paused(replacement.child, () => eventually(listed, views => views.other.settled === false))
+  await paused(replacement.child, async () => assert.equal((await listed('&waited=1')).other.settled, false))
   await settles()
 
   // A silent process dies while its role is asked for, and somebody else has already begun to start the next one.

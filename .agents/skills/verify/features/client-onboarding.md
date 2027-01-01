@@ -110,10 +110,13 @@ The page, and commands that only look a project up by name, read `GET /session?w
 up. `client-onboarding` pauses, kills and breaks one project's process: the other project's entry stays complete, the
 silent one keeps its last known state or says that it is starting, also after a request to it has timed out, plain
 `GET /session` still waits for settled answers, and a remembered role lets neither a removed machine nor a revoked
-agent through. An answer that comes just too late settles the next list, and one cut short by the end of the process
-settles nothing. `client-onboarding-ui` checks in both engines that the switcher shows the silent project as ready by
+agent through. An answer that comes just too late settles the next list of a reader who was already asking and nobody
+else's, and one cut short by the end of the process settles nothing. `client-onboarding-ui` checks in both engines that the switcher shows the silent project as ready by
 itself, that a person can leave a stuck project while it opens and return to a board that opens at once, that a tab
 left on a stuck project polls it with one request at a time, and that a join still shows its code while other projects change.
+It also checks that a project that stays stuck is given up after ten seconds with a Retry, whose click counts as
+activity, that a slow host delays no report of what a person has open, and that the page looks again within seconds
+when a host that just woke answers before sync is back.
 
 `npm run test:ui` includes `test/client-onboarding-ui.test.js`. Its Chromium and
 WebKit journeys use two real local client services for private opening, identity,
