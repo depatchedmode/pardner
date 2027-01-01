@@ -1500,7 +1500,7 @@ atomicity note, anchor, invariant, witness or mutation text changed.
 ## Standalone service removal mapping review (2026-12-31)
 
 `pardner serve` is removed, so a board opens only through a client, always with a
-machine key. The branches for a board without one are gone. Three mapped files changed:
+machine key. The branches for a board without one are gone. Four mapped files changed:
 
 - `automerge-sync-server.js`: no environment settings, no mode without a password,
   no page of its own, no Actor credentials or registration routes, and no Git trace
@@ -1510,7 +1510,9 @@ machine key. The branches for a board without one are gone. Three mapped files c
   change, the acknowledgement, the membership gate and the open-time compaction. The
   in-memory Activity of an unsigned board is gone too.
 - `lib/workspace.js`: a comment only.
+- `lib/ack-step.js`: the round always covers both documents; the branch for a board
+  without signatures is gone.
 
 The model already described a signed board; its steps and their order in the code are
-the same. Six anchors changed text because a guard around them went away. No guard,
-effect, atomicity note, invariant, witness or mutation changed.
+the same. Seven anchors and one mutation changed text because a guard around them went
+away. No guard, effect, atomicity note, invariant or witness changed.
