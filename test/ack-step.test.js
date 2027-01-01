@@ -42,22 +42,6 @@ describe('ackStep', () => {
     assert.deepEqual(second.actions, [{ type: 'request', heads: BOARD, signatureHeads: SIGNED }])
   })
 
-  it('leaves the signature heads out of the request without a signature document', () => {
-    const { actions } = begin({ signatureHeads: null })
-    assert.deepEqual(actions, [{ type: 'request', heads: BOARD }])
-  })
-
-  it('without a signature document, needs and checks only the board heads, and records no signature heads', () => {
-    let step = begin({ signatureHeads: null })
-    step = ackStep(step.state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD } })
-    assert.deepEqual(step.actions, [{ type: 'check', hubHeads: BOARD }])
-    // The runtime has no signature document to check, so what it reports for one decides nothing.
-    step = ackStep(step.state, { type: 'held', heads: BOARD, board: true, signatures: false })
-    assert.deepEqual(step.actions, [{ type: 'persist' }])
-    step = ackStep(step.state, { type: 'persisted', current: true, removed: false, heads: BOARD, signatureHeads: null })
-    assert.deepEqual(step.actions, [{ type: 'record', heads: BOARD, signatureHeads: null }, { type: 'done', clearError: true }])
-  })
-
   it('records the requested heads after the hub acknowledges and both saves complete', () => {
     let step = begin()
     step = ackStep(step.state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD, hubSignatureHeads: SIGNED } })

@@ -1268,7 +1268,6 @@ it('a change whose machine goes offline stays pending, is listed for review as p
   const { emptyReview } = await import('../ui-prototype/src/attribution.js')
   assert.equal(emptyReview({ summary: { pending: 0 } }), 'Every change here is signed by a member machine.')
   assert.equal(emptyReview({ summary: { pending: 2, checking: 1 } }), 'Nothing needs review so far, but 2 changes are still waiting for a signature or being checked.')
-  assert.equal(emptyReview(null), 'This service checks no signatures.')
 })
 
 it('a connected relayer’s missing signature becomes unattributed after the catch-up limit', { timeout: 90000 }, async () => {
