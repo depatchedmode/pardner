@@ -27,7 +27,7 @@ import { boardChanges } from './shared/board-changes.js'
 const HOST = '127.0.0.1'
 const REQUEST_LIMIT = '100kb'
 /** Routes another machine may call with a signed request instead of the local API token. */
-const MACHINE_ROUTES = new Set([AUTOMERGE_PATHS.syncAck, '/automerge/attribution'])
+const MACHINE_ROUTES = new Set([AUTOMERGE_PATHS.syncAck])
 /** How long a second sync session for one machine waits for the first to answer a ping before the first is presumed gone. */
 const DUPLICATE_PROBE_MS = 3000
 const DOCUMENT_UPDATE_WINDOW_MS = 50
@@ -130,7 +130,7 @@ class AutomergeSyncServer {
     this.store.docHandle.on('change', this.onDocumentChange)
     this.store.on?.('status', this.onRuntimeStatus)
     this.store.on?.('membership', this.onMembership)
-    // A change's signature state moved (pending, attributed, unattributed): the board is shown again.
+    // What a change wrote, or who made it, is now known: the board is shown again.
     this.store.on?.('attribution', this.onDocumentChange)
     this.store.peerMachine = peerId => this.automergeWsAdapter?.sockets.get(peerId)?.machineId ?? null
     this.sessions = this.store.role === 'hub' ? new SessionServer({ key: this.store.machineKey,
@@ -584,7 +584,7 @@ class AutomergeSyncServer {
     })
     this.app.use((req, res, next) => this.authMiddleware(req, res, next))
     const commands = new Set([
-      AUTOMERGE_PATHS.operations, AUTOMERGE_PATHS.syncAck, '/automerge/attribution', AUTOMERGE_PATHS.wsTicket, '/automerge/membership/records',
+      AUTOMERGE_PATHS.operations, AUTOMERGE_PATHS.syncAck, AUTOMERGE_PATHS.wsTicket, '/automerge/membership/records',
       AUTOMERGE_PATHS.wait,
       AUTOMERGE_PATHS.deliveriesClaim, AUTOMERGE_PATHS.deliveriesAck, AUTOMERGE_PATHS.deliveriesRelease, '/automerge/machine/verify', '/automerge/hub/resume',
     ])
@@ -753,14 +753,7 @@ class AutomergeSyncServer {
 
     this.app.post(AUTOMERGE_PATHS.syncAck, async (req, res) => {
       try {
-        res.json(await this.store.acknowledge(req.body?.workspaceId, req.body?.heads, req.body?.signatureHeads ?? null))
-      } catch (error) { operationFailure(res, error) }
-    })
-
-    // A member machine asks the hub about changes it holds no valid signature for (lib/attribution.js).
-    this.app.post('/automerge/attribution', (req, res) => {
-      try {
-        res.json(this.store.attributionStates(req.body?.workspaceId, req.body?.hashes))
+        res.json(await this.store.acknowledge(req.body?.workspaceId, req.body?.heads))
       } catch (error) { operationFailure(res, error) }
     })
 

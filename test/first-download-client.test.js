@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer, connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -100,10 +100,14 @@ test('a slow first download continues past the old deadlines under one start, st
   const alice = await person(aliceDirectory, 'Alice', { port: hubRoute.port, publicUrl: slow.publicUrl, runtimeOptions: { compactionIdleMs: 600000 } })
   clients.push(alice.client)
   const { project } = await alice.call('/projects', { name: 'Large board', operationId: 'create' })
-  // Incompressible text gives the saved board enough bytes for a slow, several-part transfer.
-  for (let i = 0; i < 60; i++) {
+  // Incompressible text gives the saved board enough bytes for a slow transfer. The tasks after the large first one
+  // stay in files of their own beside it, each a part. One in 256 changes is stored with many before it, and then folded
+  // into the snapshot: go on until there are enough files again.
+  const repo = join(aliceDirectory, 'projects', alice.client.project(project.id).key, 'repo')
+  const loose = async () => (await readdir(repo, { recursive: true })).filter(name => /[/\\]incremental[/\\]./.test(name)).length
+  for (let i = 0; i < 20 || await loose() < 12; i++) {
     await alice.call(`/projects/${project.id}/api/automerge/operations`, { operationId: `task-${i}`, type: 'task.create',
-      payload: { title: `Task ${i}`, description: randomBytes(300).toString('hex') } })
+      payload: { title: `Task ${i}`, description: randomBytes(i ? 300 : 14000).toString('hex') } })
   }
   const { invitation } = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
 

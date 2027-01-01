@@ -9,7 +9,6 @@ import { once } from 'node:events'
 import { connect } from 'node:net'
 import { WebSocket } from 'ws'
 import { setTimeout as delay } from 'node:timers/promises'
-import { hasHeads } from '@automerge/automerge'
 import AutomergeSyncServer from '../automerge-sync-server.js'
 import { machineKeyPem } from '../lib/machine-key.js'
 import { requestJson } from '../lib/sync-client.js'
@@ -232,7 +231,7 @@ it('broadcasts native replica changes to every UI subscriber and rejects JSON mu
       && message.doc.activity.find(entry => entry.kind === 'operation' && entry.event.taskId === result.result.taskId && entry.event.type === 'task.create')?.changes[0]?.state === 'signed'
     await eventually(() => inboxes.every(inbox => inbox.some(signed)))
     for (const inbox of inboxes) {
-      // One update for the change itself, and at most one more when its signature has been checked.
+      // One update for the change itself, and at most one more when its Activity has been read.
       const updates = inbox.filter(message => message.type === 'document-update' && message.doc.tasks[result.result.taskId])
       assert.ok(updates.length >= 1 && updates.length <= 2, `${updates.length} updates`)
       assert.equal(updates.filter(signed).length, 1)
@@ -463,8 +462,6 @@ it('stops while a replica acknowledgement is still being answered', { timeout: 3
     const admittedReceipt = pendingReceipt
     assert.ok(admittedReceipt, 'the hub admitted the replica request')
     await eventually(() => Boolean(hub.store.getDoc().tasks[created.result.taskId]))
-    // The acknowledgement covers the change's signature too, which travels in the signature document.
-    await eventually(() => hasHeads(hub.store.workspace.signatures.doc(), replica.status().signatures.heads))
     stopping = hub.stop()
     release()
     const stopped = await Promise.race([stopping.then(() => true), delay(3000, false)])

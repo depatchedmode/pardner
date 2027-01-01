@@ -1,0 +1,134 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import * as A from '@automerge/automerge'
+import { NetworkAdapter } from '@automerge/automerge-repo'
+import { generateMachineKey } from '../lib/machine-key.js'
+import { changeSigned } from '../lib/signed-board.js'
+import { SignedRepo, decodeMessage, encodeMessage } from '../lib/signed-sync.js'
+import { eventually } from '../support/signed-hub.js'
+
+// How two machines bring a signed board level (lib/signed-sync.js), over an in-memory link that can be cut or lose
+// messages. The sealed connection between real machines is covered by the signed-hub tests.
+
+class Link extends NetworkAdapter {
+  constructor() { super(); this.sent = []; this.lose = () => false }
+  isReady() { return true }
+  whenReady() { return Promise.resolve() }
+  connect(peerId) { this.peerId = peerId }
+  disconnect() {}
+  send(message) {
+    const { heads, have, changes } = decodeMessage(message.data), entry = { heads, have, bytes: changes.length }
+    this.sent.push(entry)
+    if (this.open && !this.lose(entry)) setImmediate(() => this.other.emit('message', message))
+  }
+}
+
+/** Two machines' repos. `join(doc)` gives both the board `doc`, or the second one nothing, and connects them. */
+function pair(t) {
+  const repos = [generateMachineKey(), generateMachineKey()].map((key, index) => new SignedRepo({ key, peerId: `peer-${index}`, network: [] }))
+  const links = [new Link(), new Link()]
+  links.forEach((link, index) => { link.other = links[1 - index]; repos[index].networkSubsystem.addNetworkAdapter(link) })
+  t.after(() => Promise.all(repos.map(repo => repo.shutdown())))
+  const connect = () => links.forEach((link, index) => { link.open = true; link.emit('peer-candidate', { peerId: `peer-${1 - index}`, peerMetadata: {} }) })
+  const cut = () => links.forEach((link, index) => { link.open = false; link.emit('peer-disconnected', { peerId: `peer-${1 - index}` }) })
+  const first = repos[0].create({ notes: {} })
+  const second = shared => shared ? repos[1].import(A.save(first.doc()), { docId: first.documentId }) : repos[1].adopt(repos[1].empty(), first.documentId)
+  return { repos, links, connect, cut, first, second }
+}
+
+const write = (board, count, text = index => index) => { for (let index = 0; index < count; index++) board.change(doc => { doc.notes[`${text(index)}`.slice(0, 20) + index] = text(index) }) }
+const level = (...boards) => eventually(() => new Set(boards.map(board => A.getHeads(board.doc()).sort().join())).size === 1 && !A.getMissingDeps(boards[1].doc(), []).length, 'the two never held the same changes', 5000)
+const sentBytes = link => link.sent.reduce((sum, { bytes }) => sum + bytes, 0)
+
+test('a machine with nothing receives the whole board', async t => {
+  const { first, second, connect } = pair(t), board = second(false)
+  write(first, 60)
+  connect()
+  await level(first, board)
+  assert.equal(Object.keys(board.doc().notes).length, 60)
+})
+
+test('two machines that both wrote while apart end with every change, and send only what the other lacks', async t => {
+  const { first, second, connect, cut, links } = pair(t)
+  write(first, 600, () => randomBytes(50).toString('hex'))
+  const board = second(true)
+  write(first, 3); write(board, 2, index => `b${index}`)
+  connect()
+  await level(first, board)
+  assert.equal(A.getHeads(board.doc()).length, 2)
+  assert.ok(sentBytes(links[0]) < A.save(first.doc()).length / 2, `sent ${sentBytes(links[0])} bytes`)
+  cut()
+  write(first, 5, index => `later${index}`); write(board, 5, index => `too${index}`)
+  connect()
+  await level(first, board)
+})
+
+// Automerge's calls that list single changes leave out a change whose hash starts with a zero byte, and all before it.
+test('a change whose hash starts with a zero byte reaches a connected machine, as does everything after it', async t => {
+  const { repos, first, second, connect } = pair(t), board = second(true)
+  connect()
+  await level(first, board)
+  for (let round = 0; round < 3; round++) {
+    let next
+    for (let attempt = 0; !next || !A.getHeads(next)[0].startsWith('00'); attempt++) next = changeSigned(A.clone(first.doc()), repos[0].key, doc => { doc.notes.attempt = attempt })
+    first.update(doc => A.merge(doc, next))
+    await level(first, board)
+    write(first, 3, index => `round${round}-${index}`)
+    await level(first, board)
+  }
+})
+
+test('a lost message is asked for again when a later change arrives', async t => {
+  const { first, second, connect, links } = pair(t), board = second(true)
+  connect()
+  await level(first, board)
+  let lost = 0
+  links[0].lose = ({ bytes }) => { if (bytes) lost++; return bytes > 0 }
+  write(first, 1, () => 'lost')
+  await eventually(() => lost, 'nothing was lost')
+  links[0].lose = () => false
+  write(first, 1, () => 'after')
+  await level(first, board)
+  assert.ok(board.doc().notes.lost0)
+})
+
+test('a large history is sent in batches of about 1 MB, each of whole changes', async t => {
+  const { first, second, connect, links } = pair(t), board = second(false)
+  write(first, 30, () => randomBytes(100_000).toString('base64'))
+  connect()
+  await level(first, board)
+  const batches = links[0].sent.filter(({ bytes }) => bytes)
+  assert.ok(batches.length >= 3, `${batches.length} batches`)
+  assert.ok(batches.every(({ bytes }) => bytes < 1.5 * 1024 * 1024))
+})
+
+test('two level machines go quiet', async t => {
+  const { first, second, connect, links } = pair(t), board = second(true)
+  write(first, 20)
+  connect()
+  await level(first, board)
+  await new Promise(resolve => setTimeout(resolve, 200))
+  const counts = links.map(link => link.sent.length)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.deepEqual(links.map(link => link.sent.length), counts)
+  assert.ok(counts.every(count => count < 8), `sent ${counts}`)
+})
+
+test('a machine is not served a board it may not have', async t => {
+  const repo = new SignedRepo({ key: generateMachineKey(), peerId: 'hub', network: [], allow: () => false }), link = new Link()
+  t.after(() => repo.shutdown())
+  const board = repo.create({ notes: {} })
+  repo.networkSubsystem.addNetworkAdapter(link)
+  Object.assign(link, { open: true, other: { emit() {} } })
+  link.emit('peer-candidate', { peerId: 'stranger', peerMetadata: {} })
+  link.emit('message', { type: 'sync', senderId: 'stranger', targetId: 'hub', documentId: board.documentId, data: encodeMessage({ heads: [], have: [] }) })
+  await new Promise(resolve => setTimeout(resolve, 200))
+  assert.deepEqual(link.sent, [])
+})
+
+test('a message with malformed hashes is refused', () => {
+  for (const header of [{}, { heads: 'x' }, { heads: ['zz'] }, { heads: [], have: [1] }, { heads: Array(10001).fill('ab'.repeat(32)) }]) assert.throws(() => decodeMessage(encodeMessage(header)), /Invalid sync message/)
+  const { heads, have, changes } = decodeMessage(encodeMessage({ heads: ['ab'.repeat(32)] }, new Uint8Array([1, 2])))
+  assert.deepEqual([heads, have, [...changes]], [['ab'.repeat(32)], null, [1, 2]])
+})

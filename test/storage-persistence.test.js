@@ -6,7 +6,10 @@ import { fork } from 'node:child_process'
 import { once } from 'node:events'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { DurableRepo } from '../lib/durable-repo.js'
+import { changeSigned, signedAs } from '../lib/signed-board.js'
 import { withStorage, noise, storedChunks, fileHashes } from '../support/storage-fixtures.js'
+import '../support/no-bundles.js'
+import { machineKey } from '../support/test-key.js'
 
 // Automerge names snapshot chunks by a SHA-256 hex hash.
 const key = ['abcdef', 'snapshot', 'a1'.repeat(32)]
@@ -22,7 +25,7 @@ describe('local persistence qualification', () => {
           return fs.rename(...args)
         },
       } })
-      const repo = new DurableRepo({ storage, saveDebounceRate: 0 })
+      const repo = new DurableRepo({ key: machineKey, storage, saveDebounceRate: 0 })
       try {
         await repo.ready
         fail = true
@@ -35,7 +38,7 @@ describe('local persistence qualification', () => {
         await repo.flush()
         assert.equal(repo.storageError, null)
         await repo.shutdown()
-        const reopened = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+        const reopened = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
         try {
           assert.equal((await reopened.find(handle.url)).doc().title, 'must survive retry')
         } finally {
@@ -158,14 +161,12 @@ describe('local persistence qualification', () => {
   })
 })
 
-it('reopening preserves upstream heads and board views across kills during and immediately after open', { timeout: 20000 }, async () => {
-  const { Repo } = await import('@automerge/automerge-repo')
+it('reopening preserves the board across kills during and immediately after open', { timeout: 20000 }, async () => {
   const { hubRuntime, projectFor } = await import('../support/machines.js')
   const { machineKeyPem } = await import('../lib/machine-key.js')
-  const { Workspace } = await import('../lib/workspace.js')
   await withStorage(async directory => {
     const runtime = await hubRuntime(directory, { actors: [{ id: 'writer', handle: 'writer', kind: 'human' }] }).init()
-    let expected, url
+    let expected
     try {
       for (let index = 0; index < 20; index++) {
         const receipt = await runtime.execute({ operationId: `open-${index}`, actorId: 'writer', type: 'task.create',
@@ -174,18 +175,10 @@ it('reopening preserves upstream heads and board views across kills during and i
           payload: { taskId: receipt.result.taskId, text: 'This acknowledged comment must survive.' } })
       }
       expected = runtime.getDoc()
-      url = runtime.docHandle.url
     } finally { await runtime.close() }
-    // Independent upstream loader, against identical persisted chunks. Activity and who signed are the runtime's own
-    // derivation from each change, not part of the stored board, so only the reopened runtime below is compared on them.
+    // Activity and who signed are derived from each change after the board opens.
     const { activity, attribution: _signers, ...board } = expected
     assert.ok(activity.length >= 40, 'every operation has an Activity entry')
-    const upstream = new Repo({ storage: new NodeFSStorageAdapter(join(directory, 'repo')) })
-    try {
-      const handle = await upstream.find(url)
-      const workspace = new Workspace({ repo: upstream, handle, replicaId: 'comparison' })
-      assert.deepEqual(workspace.snapshot(), board)
-    } finally { await upstream.shutdown() }
     for (const phase of ['during', 'after', 'derived', 'after']) {
       const child = fork(new URL('../support/open-process.js', import.meta.url), [directory, machineKeyPem(projectFor(directory).owner), phase],
         { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
@@ -215,7 +208,7 @@ it('reopening preserves upstream heads and board views across kills during and i
 
 it('does not rewrite a loaded document, but barriers the first edit and retries a failed save', async () => {
   await withStorage(async directory => {
-    const writer = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+    const writer = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
     let url
     try {
       const handle = writer.create({ value: 'acknowledged', padding: 'snapshot'.repeat(1000) })
@@ -232,7 +225,7 @@ it('does not rewrite a loaded document, but barriers the first edit and retries 
       if (fail) throw new Error('injected first-save failure')
       return save(...args)
     }
-    const reopened = new DurableRepo({ storage })
+    const reopened = new DurableRepo({ key: machineKey, storage })
     try {
       const handle = await reopened.find(url)
       await reopened.flush()
@@ -246,7 +239,7 @@ it('does not rewrite a loaded document, but barriers the first edit and retries 
       await reopened.flush()
       assert.notDeepEqual(reopened.persistedHeads.get(handle.documentId), before)
       await reopened.shutdown()
-      const final = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+      const final = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
       try { assert.equal((await final.find(url)).doc().value, 'after-reopen') }
       finally { await final.shutdown() }
     } finally { fail = false; await reopened.shutdown() }
@@ -258,17 +251,17 @@ it('loads overlapping snapshots and concurrent incremental tails without droppin
   const { createHash } = await import('node:crypto')
   await withStorage(async directory => {
     const storage = new NodeFSStorageAdapter(directory)
-    const writer = new DurableRepo({ storage })
+    const writer = new DurableRepo({ key: machineKey, storage })
     const handle = writer.create({ left: 0, right: 0 })
     await writer.flush()
     const base = handle.doc()
-    const left = A.change(A.clone(base), doc => { doc.left = 1 })
-    const right = A.change(A.clone(base), doc => { doc.right = 2 })
+    const left = changeSigned(A.clone(base), machineKey, doc => { doc.left = 1 })
+    const right = changeSigned(A.clone(base), machineKey, doc => { doc.right = 2 })
     const expected = A.merge(A.clone(left), right)
     await writer.shutdown()
     const chunks = [['snapshot', A.save(base)], ['snapshot', A.save(left)], ['incremental', A.saveSince(right, A.getHeads(base))]]
     for (const [kind, bytes] of chunks) await storage.save([handle.documentId, kind, createHash('sha256').update(bytes).digest('hex')], bytes)
-    const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+    const reader = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
     try {
       const reopened = await reader.find(handle.url)
       assert.deepEqual(A.getHeads(reopened.doc()), A.getHeads(expected))
@@ -278,68 +271,44 @@ it('loads overlapping snapshots and concurrent incremental tails without droppin
   })
 })
 
-it('reopens a signed board and its signature document without rewriting either, and saves the first edit and its signature', { timeout: 60000 }, async () => {
-  const { Repo } = await import('@automerge/automerge-repo')
-  const { getHeads } = await import('@automerge/automerge')
-  const { shardOf, signaturesDocumentUrl, storedSignatures, verifyChange } = await import('../lib/change-signatures.js')
+it('reopens a signed board without rewriting it, and saves the first edit and its signature', { timeout: 60000 }, async () => {
   const { hubRuntime, testProject } = await import('../support/machines.js')
-  const { eventually, operationOf, stateOf } = await import('../support/signed-hub.js')
+  const { operationOf, settled, stateOf } = await import('../support/signed-hub.js')
   const actors = [{ id: 'writer', handle: 'writer', kind: 'human' }]
   const project = testProject({ members: 1 })
-  const open = directory => hubRuntime(directory, { actors, project, attribution: { quietMs: 400, pollMs: 100 } }).init()
-  const chunks = async directory => (await fs.readdir(join(directory, 'repo'), { recursive: true, withFileTypes: true }))
-    .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name)).sort()
-  const signed = (runtime, taskId) => stateOf(runtime, operationOf(runtime, taskId)?.operationId) === 'signed'
+  const create = (runtime, title) => runtime.execute({ operationId: title.replaceAll(' ', '-'), actorId: 'writer', type: 'task.create', payload: { title } })
   await withStorage(async directory => {
-    let first, written
-    let runtime = await open(directory)
-    try {
-      first = await runtime.execute({ operationId: 'signed-before-reopen', actorId: 'writer', type: 'task.create', payload: { title: 'Signed before reopen' } })
-      await eventually(() => signed(runtime, first.result.taskId) && storedSignatures(runtime.workspace.signatures.doc(), first.heads[0]).length,
-        'the first signature never reached the signature document')
-    } finally { await runtime.close() }
-    const stored = await chunks(directory)
+    const taskIds = []
+    const opened = async check => {
+      const runtime = await hubRuntime(directory, { actors, project }).init()
+      try {
+        await settled(runtime)
+        for (const taskId of taskIds) assert.equal(stateOf(runtime, operationOf(runtime, taskId)?.operationId), 'signed')
+        await check(runtime)
+      } finally { await runtime.close() }
+    }
+    let first
+    await opened(async runtime => { first = await create(runtime, 'Before reopen') })
+    taskIds.push(first.result.taskId)
+    const stored = await fileHashes(join(directory, 'repo'))
 
-    runtime = await open(directory)
-    try {
-      const status = runtime.status()
-      assert.equal(status.savedLocally, true)
-      assert.equal(status.signatures.savedLocally, true)
-      assert.deepEqual(status.heads, first.heads)
-      await eventually(() => signed(runtime, first.result.taskId), 'the reopened board lost its signer')
-      assert.deepEqual(await chunks(directory), stored, 'reopening rewrote a stored document')
-
-      const second = await runtime.execute({ operationId: 'signed-after-reopen', actorId: 'writer', type: 'task.create', payload: { title: 'Signed after reopen' } })
+    await opened(async runtime => {
+      assert.equal(runtime.status().savedLocally, true)
+      assert.deepEqual(runtime.status().heads, first.heads)
+      assert.deepEqual(await fileHashes(join(directory, 'repo')), stored, 'reopening rewrote the board')
+      const second = await create(runtime, 'After reopen')
       assert.equal(second.savedLocally, true)
       assert.deepEqual(runtime.repo.persistedHeads.get(runtime.workspace.handle.documentId), second.heads)
-      written = { taskId: second.result.taskId, hash: second.heads[0] }
-      // The signature document is saved in the background, then again by close().
-      await eventually(() => storedSignatures(runtime.workspace.signatures.doc(), written.hash).length, 'the signature was never written')
-    } finally { await runtime.close() }
-
-    // Both documents as an independent upstream loader reads them from disk.
-    const upstream = new Repo({ storage: new NodeFSStorageAdapter(join(directory, 'repo')) })
-    try {
-      const board = await upstream.find(runtime.manifest.url)
-      assert.deepEqual(getHeads(board.doc()), [written.hash])
-      const signatures = await upstream.find(signaturesDocumentUrl(project.projectId))
-      const [signature] = storedSignatures(signatures.doc(), written.hash)
-      assert.ok(shardOf(written.hash) in signatures.doc())
-      assert.equal(verifyChange(project.owner.publicKey, project.projectId, written.hash, signature), true)
-    } finally { await upstream.shutdown() }
-
-    runtime = await open(directory)
-    try {
-      assert.equal(runtime.getDoc().tasks[written.taskId].title, 'Signed after reopen')
-      await eventually(() => signed(runtime, first.result.taskId) && signed(runtime, written.taskId), 'a change lost its signer after the second reopen')
-    } finally { await runtime.close() }
+      taskIds.push(second.result.taskId)
+    })
+    await opened(runtime => { assert.equal(runtime.getDoc().tasks[taskIds[1]].title, 'After reopen') })
   })
 })
 
 it('opens a stored document without announcing every patch, and computes any later diff', async () => {
   const A = await import('@automerge/automerge')
   await withStorage(async directory => {
-    const writer = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+    const writer = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
     let url
     try {
       const handle = writer.create({ tasks: {}, order: [] })
@@ -352,17 +321,17 @@ it('opens a stored document without announcing every patch, and computes any lat
       url = handle.url
       await writer.flush()
     } finally { await writer.shutdown() }
-    const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+    const reader = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
     try {
       const events = []
       reader.findWithProgress(url).handle.on('change', event => events.push(event))
       const handle = await reader.find(url)
-      // Pins Automerge 3.2.3: DocHandle's first diff was answered from the patch cache. An event here means the
+      // DocHandle's first diff was answered from the patch cache. An event here means the
       // whole document is being diffed on every open again, and lib/durable-repo.js needs another look.
       assert.deepEqual(events, [], 'the whole document was diffed on open')
       const doc = handle.doc()
       const heads = A.getHeads(doc)
-      const everything = A.diff(A.load(A.save(doc)), [], heads)
+      const everything = A.diff(A.load(A.save(doc), signedAs(machineKey.publicKey)), [], heads)
       assert.ok(everything.length > 40)
       // The shortcut was for that one question; the same question asked again is computed.
       assert.deepEqual(A.diff(doc, [], heads), everything)
@@ -383,7 +352,7 @@ it('reopens a published snapshot and saves later edits while obsolete files cann
       storage.remove = async () => { throw Object.assign(new Error('injected removal failure'), { code: 'EIO' }) }
       return storage
     }
-    const writer = new DurableRepo({ storage: storageWithBlockedRemoval() })
+    const writer = new DurableRepo({ key: machineKey, storage: storageWithBlockedRemoval() })
     const handle = writer.create({ count: 0 })
     const { url, documentId } = handle
     await writer.flush()
@@ -395,7 +364,7 @@ it('reopens a published snapshot and saves later edits while obsolete files cann
       assert.equal((await storedChunks(directory, documentId)).length, 2)
     } finally { await writer.shutdown() }
 
-    const reopened = new DurableRepo({ storage: storageWithBlockedRemoval() })
+    const reopened = new DurableRepo({ key: machineKey, storage: storageWithBlockedRemoval() })
     let expected
     try {
       const doc = await reopened.find(url)
@@ -417,7 +386,7 @@ it('reopens a published snapshot and saves later edits while obsolete files cann
       if (key[1] === 'incremental-compaction') throw Object.assign(new Error('injected journal read failure'), { code: 'EIO' })
       return load(key)
     }
-    const recoveredWithUnreadableJournal = new DurableRepo({ storage: unreadableJournal })
+    const recoveredWithUnreadableJournal = new DurableRepo({ key: machineKey, storage: unreadableJournal })
     try {
       const found = await recoveredWithUnreadableJournal.find(url)
       await recoveredWithUnreadableJournal.flush()
@@ -426,7 +395,7 @@ it('reopens a published snapshot and saves later edits while obsolete files cann
     } finally { await recoveredWithUnreadableJournal.shutdown() }
 
     const adapter = new NodeFSStorageAdapter(directory)
-    const final = new DurableRepo({ storage: adapter })
+    const final = new DurableRepo({ key: machineKey, storage: adapter })
     try {
       const doc = await final.find(url)
       await final.flush()
@@ -442,7 +411,7 @@ it('reopens a published snapshot and saves later edits while obsolete files cann
 
 it('rejects an oversized first save before publishing any history', async () => {
   await withStorage(async directory => {
-    const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), snapshotMaxOps: 1 })
+    const repo = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), snapshotMaxOps: 1 })
     const handle = repo.create({ left: 1, right: 2 })
     try {
       await assert.rejects(repo.flush(), { code: 'INITIAL_DOCUMENT_TOO_LARGE' })
@@ -455,9 +424,8 @@ it('rejects an oversized first save before publishing any history', async () => 
 })
 
 it('refuses to open a document with a damaged stored chunk and leaves every chunk as it was', async () => {
-  const { Repo } = await import('@automerge/automerge-repo')
   await withStorage(async directory => {
-    const writer = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+    const writer = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
     let url, documentId
     try {
       const handle = writer.create({ padding: noise(8000), tasks: {} });
@@ -479,7 +447,7 @@ it('refuses to open a document with a damaged stored chunk and leaves every chun
     await fs.writeFile(file, damaged)
     const before = await fileHashes(directory)
 
-    const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+    const reader = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
     const timeout = new AbortController()
     try {
       await assert.rejects(reader.find(url, { signal: timeout.signal }), error => {
@@ -499,14 +467,8 @@ it('refuses to open a document with a damaged stored chunk and leaves every chun
     } finally { await reader.shutdown() }
     assert.deepEqual(await fileHashes(directory), before)
 
-    // Why this loader stops: Repo 2.5.1's own loader opens the same files without any of the three saved tasks and
-    // without an error, and its next compaction would remove all four chunks, the intact ones included.
-    const upstream = new Repo({ storage: new NodeFSStorageAdapter(directory) })
-    try { assert.deepEqual(Object.keys((await upstream.find(url)).doc().tasks), []) } finally { await upstream.shutdown() }
-    assert.deepEqual(await fileHashes(directory), before)
-
     await fs.writeFile(file, intact)
-    const repaired = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+    const repaired = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
     try { assert.deepEqual(Object.keys((await repaired.find(url)).doc().tasks), ['one', 'three', 'two']) } finally { await repaired.shutdown() }
   })
 })
@@ -541,93 +503,5 @@ it('does not start a board whose stored chunk is damaged, leaves its stored docu
       assert.equal(Object.keys(restored.getDoc().tasks).length, 12)
       assert.equal(restored.status().savedLocally, true)
     } finally { await restored.close() }
-  })
-})
-
-it('does not start a signed board whose signature document has a damaged chunk, and starts it once the chunk is restored', { timeout: 30000 }, async t => {
-  const { openRuntime, SOFT_DUE_ACTORS } = await import('../support/soft-due-board.js')
-  await withStorage(async directory => {
-    const runtime = await openRuntime(directory).init()
-    let boardId, signaturesId
-    try {
-      for (let index = 0; index < 3; index++) {
-        await runtime.execute({ operationId: `signed-${index}`, actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: `Task ${index}` } })
-      }
-      boardId = runtime.workspace.handle.documentId
-      signaturesId = runtime.workspace.signatures.documentId
-    } finally { await runtime.close() }
-    const adapter = new NodeFSStorageAdapter(join(directory, 'repo'))
-    const chunks = [...await adapter.loadRange([signaturesId, 'snapshot']), ...await adapter.loadRange([signaturesId, 'incremental'])]
-    const file = adapter.getFilePath(chunks.at(-1).key)
-    const intact = await fs.readFile(file)
-    const damaged = Buffer.from(intact)
-    damaged[damaged.length - 3] ^= 0xff
-    await fs.writeFile(file, damaged)
-    const before = await fileHashes(join(directory, 'repo'))
-
-    // Keep the board read in flight through the turn in which the signature load fails.
-    const releaseBoardRead = Promise.withResolvers()
-    const loadRange = NodeFSStorageAdapter.prototype.loadRange
-    t.mock.method(NodeFSStorageAdapter.prototype, 'loadRange', async function (prefix) {
-      if (prefix[0] === boardId) await releaseBoardRead.promise
-      return loadRange.call(this, prefix)
-    })
-    const find = DurableRepo.prototype.find
-    t.mock.method(DurableRepo.prototype, 'find', function (id, options) {
-      const opening = find.call(this, id, options)
-      if (id !== `automerge:${signaturesId}`) return opening
-      return opening.finally(() => { setImmediate(releaseBoardRead.resolve) })
-    })
-
-    await assert.rejects(openRuntime(directory).init(), error => {
-      assert.equal(error.code, 'DAMAGED_STORAGE')
-      assert.match(error.message, new RegExp(`^Stored document ${signaturesId} failed validation and was not opened`))
-      return true
-    })
-    assert.deepEqual(await fileHashes(join(directory, 'repo')), before)
-
-    // The failed open released the directory's lease: the same directory opens once the chunk is restored.
-    await fs.writeFile(file, intact)
-    const restored = await openRuntime(directory).init()
-    try {
-      assert.equal(Object.keys(restored.getDoc().tasks).length, 3)
-      assert.equal(restored.status().savedLocally, true)
-    } finally { await restored.close() }
-  })
-})
-
-it('gives the board and its signature document one shared deadline, so a slow board decode does not use up the second\'s', { timeout: 30000 }, async () => {
-  const { openRuntime, SOFT_DUE_ACTORS } = await import('../support/soft-due-board.js')
-  await withStorage(async directory => {
-    const runtime = await openRuntime(directory).init()
-    let boardId
-    try {
-      await runtime.execute({ operationId: 'deadline', actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: 'Deadline' } })
-      boardId = runtime.workspace.handle.documentId
-    } finally { await runtime.close() }
-    // Time runs twenty times faster for the open's deadlines: 8 seconds is 400 ms, 16 seconds 800 ms. The board's
-    // load blocks the thread for 600 ms, as a large board's synchronous decode does, before its disk read even starts.
-    const timeout = AbortSignal.timeout
-    const loadRange = NodeFSStorageAdapter.prototype.loadRange
-    let blocked = false
-    AbortSignal.timeout = ms => timeout.call(AbortSignal, ms / 20)
-    NodeFSStorageAdapter.prototype.loadRange = function (prefix) {
-      if (prefix[0] === boardId && !blocked) {
-        blocked = true
-        const until = performance.now() + 600
-        while (performance.now() < until) { /* a synchronous decode */ }
-      }
-      return loadRange.call(this, prefix)
-    }
-    const reopened = openRuntime(directory)
-    try {
-      await reopened.init()
-      assert.equal(blocked, true)
-      assert.equal(Object.keys(reopened.getDoc().tasks).length, 1)
-    } finally {
-      AbortSignal.timeout = timeout
-      NodeFSStorageAdapter.prototype.loadRange = loadRange
-      await reopened.close()
-    }
   })
 })

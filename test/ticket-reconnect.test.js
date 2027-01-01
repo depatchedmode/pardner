@@ -16,6 +16,7 @@ import {
   withStartedServer, createTask, createTempDir, cleanupTempDir,
   nativeAutomergeWsUrl, waitFor,
 } from '../support/resources.js'
+import { machineKey } from '../support/test-key.js'
 
 it('renews its ticket after a stalled handshake and connects without restarting', { timeout: 5000 }, async () => {
   const server = createServer()
@@ -97,7 +98,7 @@ it('shuts down safely while a WebSocket handshake is still pending', { timeout: 
   await once(server, 'listening')
   const adapter = new TicketNetworkAdapter({ getUrl: async () => `ws://127.0.0.1:${server.address().port}/`,
     handshake: () => assert.fail('The socket never opens') })
-  const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), network: [adapter] })
+  const repo = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), network: [adapter] })
   try {
     await waitFor(() => adapter.child?.socket?.readyState === 0)
     await repo.shutdown()
@@ -256,9 +257,11 @@ it('native transport runs a fresh machine handshake after repeated disconnects w
         tickets.push(welcome.transcript.responder.nonce)
         return welcome
       } })
-    const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), network: [adapter] })
+    const repo = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), network: [adapter] })
     try {
-      const handle = await repo.find(server.store.docHandle.url)
+      // Pardner installs a board before it syncs. This Repo starts from an empty one.
+      const handle = repo.adopt(repo.empty(), server.store.docHandle.documentId)
+      await waitFor(() => handle.doc().threads?.[taskId])
       const workspace = new Workspace({ repo, handle, replicaId: 'ticket-test-replica' })
       for (let index = 0; index < 3; index++) {
         await waitFor(() => adapter.state === 'connected')
@@ -272,9 +275,6 @@ it('native transport runs a fresh machine handshake after repeated disconnects w
       assert.equal(new Set(tickets).size, tickets.length)
       assert.ok(tickets.length >= 4, 'initial connection plus three fresh authenticated connections')
       assert.equal(server.securityCounters.wsUnauthorized, 0)
-      // The hub also offers a document this Repo never opened. Let it arrive before shutting down: automerge-repo
-      // waits up to 60 s for a document a peer has, and that wait outlives shutdown and then rejects unhandled.
-      await Promise.all(Object.values(repo.handles).map(handle => handle.whenReady()))
     } finally {
       await repo.shutdown()
       cleanupTempDir(directory)

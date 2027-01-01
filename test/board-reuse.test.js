@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
-import { change, clone, getHeads, ImmutableString, merge } from '@automerge/automerge'
+import { clone, getHeads, ImmutableString, merge } from '@automerge/automerge'
 import { ActivityIndex } from '../lib/activity-index.js'
 import { WRITTEN_BUDGET, WrittenRecords } from '../lib/change-log.js'
-import { machineActor, signChange } from '../lib/change-signatures.js'
 import { actorId } from '../lib/client-identity.js'
 import { generateMachineKey } from '../lib/machine-key.js'
+import { changeSigned } from '../lib/signed-board.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { canonical } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
-import { eventually, execute, withHub } from '../support/signed-hub.js'
+import { copyFor } from '../support/activity-fixture.js'
+import { eventually, execute, settled, withHub } from '../support/signed-hub.js'
 
 const same = (actual, expected, message) => assert.equal(canonical(actual), canonical(expected), message)
-const settled = runtime => eventually(() => !runtime.attribution.unsigned.size && !runtime.attribution.activityStale, 'Activity did not finish checking')
 
 /** The board built from the previous one equals the same board read whole. */
 function compare(runtime, message) {
@@ -73,7 +73,7 @@ it('builds each board from the one before it exactly as it would be read whole',
 
     // A change outside the operations every write is made of: everything is read again.
     const altered = await step('a comment changed outside its operation', async () => {
-      runtime.boardChange(doc => { doc.commentBodies[commentId].value = new ImmutableString('Changed by hand') })
+      runtime.docHandle.change(doc => { doc.commentBodies[commentId].value = new ImmutableString('Changed by hand') })
       await runtime.repo.flush([runtime.docHandle.documentId])
     })
     assert.equal(altered.after.comments[commentId].content, 'Changed by hand')
@@ -112,7 +112,7 @@ it('keeps a comment known to be its author’s own only until a change writes it
 
     // Another machine rewrites one of them outside any operation: all are looked up again, and only that one is listed.
     const peer = await replica(0)
-    peer.boardChange(doc => { doc.commentBodies[first].value = new ImmutableString('Not what I said') })
+    peer.docHandle.change(doc => { doc.commentBodies[first].value = new ImmutableString('Not what I said') })
     await eventually(() => runtime.getDoc({ paged: true }).comments[first].content === 'Not what I said', 'the change never arrived')
     await settled(runtime)
     assert.deepEqual(Object.keys(runtime.getDoc({ paged: true }).attribution.comments), [first])
@@ -123,14 +123,10 @@ it('keeps a comment known to be its author’s own only until a change writes it
 it('lists a comment again when only the verdict on its change is different', { timeout: 60_000 }, async () => {
   await withHub(async ({ project, server }) => {
     const runtime = server.store, { attribution } = runtime, guest = generateMachineKey(), owner = actorId(project.owner.machineId)
-    /** Changes made on `key`'s computer from the board as it was at `from`, given to the hub with their signatures. */
+    /** Changes made on `key`'s computer from the board as it was at `from`, given to the hub. */
     const write = async (key, from, changes) => {
-      let doc = clone(from, { actor: machineActor(key) })
-      for (const make of changes) {
-        doc = change(doc, make(doc))
-        const [hash] = getHeads(doc)
-        attribution.writeEntries([{ hash, signature: signChange(key, project.projectId, hash) }])
-      }
+      let doc = copyFor(key, from)
+      for (const make of changes) doc = changeSigned(doc, key, make(doc))
       runtime.docHandle.update(held => merge(held, doc))
       await settled(runtime)
     }
@@ -179,11 +175,11 @@ it('reads a board whole while anything on it cannot be read', { timeout: 60_000 
     await settled(runtime)
     const clean = runtime.getDoc({ paged: true })
     // The comment is still shown, without its text. What could not be read is found only by reading it again.
-    runtime.boardChange(doc => { doc.commentBodies[commentId].value = 7; doc.comments.broken = 7 })
+    runtime.docHandle.change(doc => { doc.commentBodies[commentId].value = 7; doc.comments.broken = 7 })
     const whole = runtime.workspace.snapshot({ paged: true })
     assert.deepEqual(whole.unreadable.map(({ id }) => id).sort(), ['broken', commentId])
     same(runtime.workspace.snapshot({ paged: true, since: { snapshot: clean, records: new Set(['broken']) } }), whole, 'something new cannot be read')
-    runtime.boardChange(doc => { delete doc.comments.broken })
+    runtime.docHandle.change(doc => { delete doc.comments.broken })
     await settled(runtime)
     const { unreadable } = runtime.getDoc({ paged: true })
     assert.deepEqual(unreadable.map(({ id }) => id), [commentId])

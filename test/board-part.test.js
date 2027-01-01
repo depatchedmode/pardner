@@ -10,17 +10,17 @@ import { setTimeout as delay } from 'node:timers/promises'
 import * as A from '@automerge/automerge'
 import { ACTIVITY_INDEX_FILE } from '../lib/activity-index.js'
 import { BOARD_PARTS, readBoardPart } from '../lib/board-part.js'
-import { shardOf, signChange } from '../lib/change-signatures.js'
 import { activityItems, runCommand } from '../lib/cli.js'
 import { actorId as humanActor } from '../lib/client-identity.js'
 import { startClient } from '../lib/client-service.js'
+import { generateMachineKey } from '../lib/machine-key.js'
 import { plain, recordState } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
 import { Workspace } from '../lib/workspace.js'
 import { ALICE, BOB, everyOperation, run } from '../support/activity-fixture.js'
 import { agentGrant, startClientFront } from '../support/client-front.js'
 import { hubRuntime } from '../support/machines.js'
-import { eventually, relay, unsignedTiming, withHub, writeTask } from '../support/signed-hub.js'
+import { eventually, relay, settled, withHub, writeTask } from '../support/signed-hub.js'
 import { withWorkspaceServer } from '../support/workspace-test.js'
 
 // The commands that list goals, veins, tasks, Actors, branches or Activity read only that part of the board
@@ -40,10 +40,10 @@ function random(seed) {
 const JUNK = [null, 7, 'text', ['x'], { x: 1 }, true, [{ toString: 7 }]]
 
 /** One random write no operation makes: a record, a field of one, or a whole top-level map replaced by any value. */
-function vandalise(doc, { next, pick }, actor) {
+function vandalise(doc, { next, pick }, change) {
   const maps = ['actors', 'threads', 'threadFields', 'veinLinks', 'supersededRevisions', 'mergedBranches', 'operations', 'comments']
   const map = pick(maps), roll = next(), junk = storageValue(pick(JUNK))
-  return A.change(A.clone(doc, { actor }), draft => {
+  return change(draft => {
     if (roll < 0.04) { draft[map] = junk; return }
     const keys = Object.keys(draft[map] ?? {})
     if (!keys.length) return
@@ -85,7 +85,7 @@ it('every part shows exactly the maps the whole board shows, over concurrent edi
         right = edit(right, chance, `${BOB}${String(seed).padStart(4, '0')}${'1'.repeat(12)}`)
       }
       // Two boards in three also hold writes no Pardner makes.
-      if (seed % 3) right = vandalise(right, chance, `${BOB}${String(seed).padStart(4, '0')}${'2'.repeat(12)}`)
+      if (seed % 3) right = vandalise(right, chance, fn => A.change(A.clone(right, { actor: `${BOB}${String(seed).padStart(4, '0')}${'2'.repeat(12)}` }), fn))
       left = A.merge(A.clone(left), right); right = A.merge(A.clone(right), left)
       const workspace = workspaceOf(left), whole = workspace.snapshot()
       const label = `seed ${seed}, round ${round}`
@@ -159,7 +159,7 @@ const compareActivity = async (store, filters, label) => {
   return part.activity.length
 }
 
-it('every command prints from a part exactly what it printed from the whole board: conflicts, flagged and unsigned changes, unreadable records, straight after an edit and after a reopen', { timeout: 300000 }, async () => {
+it('every command prints from a part exactly what it printed from the whole board: conflicts, flagged changes, changes by unknown signers, unreadable records, straight after an edit and after a reopen', { timeout: 300000 }, async () => {
   await withHub(async ({ root, project, server, replica, bare }) => {
     const hub = server.store, front = await startClientFront(server, root)
     const chance = random(20)
@@ -180,7 +180,6 @@ it('every command prints from a part exactly what it printed from the whole boar
         ['activity', '--limit', '100000'], ['activity', '--limit', '1e21'], ['activity', '--actor', 'builder'], ['activity', '--actor', 'BUILDER', '--limit', '1'], ['activity', '--actor', 'nobody'], ['activity', '--actor', 'nobody', '--limit', '0'],
         ['timeline', '--task', tasks[0], '--limit', '100'], ['activity', '--task', goalId, '--actor', 'alice'], ['activity', '--task', 'task-none'], ['diff', tasks[0]], ['diff', branchId], ['diff', 'task-none'],
         ['trace', 'task', tasks[0]], ['trace', 'task', tasks[1]], ['mentions', 'pickups'], ['mentions', 'pickups', asked.mentionIds[0], '--task', tasks[1]], ['mentions', 'pickups', '--task', tasks[0]]]
-      const settled = store => eventually(() => store.attribution.summary().checking === 0 && !store.attribution.activityStale, 'the changes were never checked')
       // The index files a membership record under the Actor of the person who signed it; no command lists it as theirs.
       const owner = humanActor(hub.activity().find(entry => entry.kind === 'record').record.signer)
       const everywhere = async (store, label) => {
@@ -207,30 +206,25 @@ it('every command prints from a part exactly what it printed from the whole boar
       await compareCommands(front, root, commands, 'conflicting edits')
       await everywhere(hub, 'conflicting edits'); await everywhere(other, 'conflicting edits, on the replica')
 
-      // A member machine writes as another person's Actor, sends changes it never signs, and writes over records.
-      const member = await bare(1)
-      const sign = async hash => { member.signatures.change(doc => { doc[shardOf(hash)][hash] = signChange(member.key, project.projectId, hash) })
-        await eventually(() => A.hasHeads(hub.docHandle.doc(), [hash]) && hub.attribution.stateOf(hash).state === 'signed', 'never signed') }
-      await sign(writeTask(member, 'Written as someone else').hash)
-      const unsigned = writeTask(member, 'Never signed')
-      await eventually(() => A.hasHeads(hub.docHandle.doc(), [unsigned.hash]), 'never arrived')
-      await compareCommands(front, root, commands, 'an unsigned change')
-      await eventually(() => hub.attribution.stateOf(unsigned.hash).state === 'unattributed', 'never given up on')
+      // A member machine writes as another person's Actor and over records, and so does a key that belongs to no member.
+      const member = await bare(1), stranger = await bare(2, generateMachineKey())
+      const arrived = async (hash, state) => { await eventually(() => A.hasHeads(hub.docHandle.doc(), [hash]), 'never arrived'); assert.equal(hub.attribution.stateOf(hash).state, state) }
+      await arrived(writeTask(member, 'Written as someone else').hash, 'signed')
+      await arrived(writeTask(stranger, 'By an unknown signer').hash, 'unattributed')
       await settled(hub)
       assert.ok(hub.getDoc().activity.filter(entry => entry.review).length >= 2, 'nothing is in review')
       await compareCommands(front, root, commands, 'changes in review')
       for (let round = 0; round < 8; round++) {
-        const before = A.getHeads(member.board.doc())
-        member.board.update(doc => vandalise(doc, chance, A.getActorId(doc)))
-        const [hash] = A.getHeads(member.board.doc())
+        const { board } = round % 2 ? member : stranger, before = A.getHeads(hub.docHandle.doc())
+        await eventually(() => A.hasHeads(board.doc(), before), 'the last round never came back')
+        vandalise(board.doc(), chance, fn => board.change(fn))
+        const [hash] = A.getHeads(board.doc())
         if (before.includes(hash)) continue
-        if (round % 2) await sign(hash)
-        else await eventually(() => A.hasHeads(hub.docHandle.doc(), [hash]), 'never arrived')
+        await arrived(hash, round % 2 ? 'signed' : 'unattributed')
         await everywhere(hub, `unreadable records ${round}, straight after they arrive`)
       }
-      member.board.change(doc => { doc.actors.bad = null; doc.threads['task-bad'] = 7; doc.threadFields[`${tasks[2]}:title`].value = storageValue(['x']); doc.threads[branchId].branch = 7 })
-      await sign(A.getHeads(member.board.doc())[0])
-      await eventually(() => hub.attribution.summary().pending === 0, 'changes are still pending')
+      await eventually(() => A.hasHeads(member.board.doc(), A.getHeads(hub.docHandle.doc())), 'the last round never came back')
+      await arrived(member.change(doc => { doc.actors.bad = null; doc.threads['task-bad'] = 7; doc.threadFields[`${tasks[2]}:title`].value = storageValue(['x']); doc.threads[branchId].branch = 7 }), 'signed')
       await settled(hub)
       assert.ok(hub.getDoc().unreadable.length >= 3)
       await compareCommands(front, root, commands, 'unreadable records')
@@ -239,7 +233,7 @@ it('every command prints from a part exactly what it printed from the whole boar
 
     // Reopened from disk, before and after its index is current.
     await server.stop()
-    const reopened = hubRuntime(join(root, 'hub'), { actors: [], project, retryMs: 100, attribution: unsignedTiming })
+    const reopened = hubRuntime(join(root, 'hub'), { actors: [], project, retryMs: 100 })
     try {
       await reopened.init()
       for (const filters of [{}, { limit: '5' }, { performer: 'alice' }]) await compareActivity(reopened, filters, 'just reopened')
@@ -251,7 +245,7 @@ it('every command prints from a part exactly what it printed from the whole boar
         for (const map of BOARD_PARTS[part]) same(read[map], whole[map], `reopened: ${part}`)
       }
     } finally { await reopened.close() }
-  }, { hubOptions: { attribution: unsignedTiming } })
+  })
 })
 
 it('Activity is read in full while its index is rebuilt, falls behind or cannot be read', { timeout: 120000 }, async () => {

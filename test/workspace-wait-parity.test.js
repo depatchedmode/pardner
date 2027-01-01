@@ -156,7 +156,7 @@ const diffKeys = (doc, before, after) => A.diff(doc, before, after)
 
 describe('a board read as of an older version', () => {
   it('holds what a copy of the document at that version holds, and finds the keys a whole comparison finds', { timeout: 120000 }, async () => {
-    let compared = 0, conflicts = 0, exact = 0
+    let compared = 0, conflicts = 0, exact = 0, beneath = 0
     for (let seed = FIRST_SEED; seed < FIRST_SEED + SEEDS; seed++) {
       await history(seed, ({ doc, versions, rand, step }) => {
         if (step % 5) return
@@ -185,11 +185,18 @@ describe('a board read as of an older version', () => {
         if (patches.some(({ path }) => path.length !== 2 || !WATCHED.includes(path[0]))) return
         // Automerge calls a conflict that ended a put, with the same value picked; both mean the key changed.
         const settled = list => list.map(key => JSON.parse(key)).map(([map, key, action]) => `${map} ${key} ${action === 'conflict' ? 'put' : action}`).sort()
-        assert.deepEqual(settled(patches.map(({ action, path }) => JSON.stringify([...path, action]))), settled([...new Set(diffKeys(doc, older, heads))]), `seed ${seed} step ${step}`)
+        const found = settled(patches.map(({ action, path }) => JSON.stringify([...path, action]))), whole = settled([...new Set(diffKeys(doc, older, heads))])
+        assert.deepEqual(whole.filter(key => !found.includes(key)), [], `seed ${seed} step ${step}: missed`)
+        // Automerge leaves out a conflict whose other values changed beneath the one picked. Anything more found must be one.
+        const [was, is] = [older, heads].map(at => savedBoard(doc, at)), values = (board, [map, key]) => JSON.stringify(plain(board[map][CONFLICTS](key) ?? [board[map][key] ?? null]))
+        for (const { path, action } of patches) if (!whole.includes(settled([JSON.stringify([...path, action])])[0])) {
+          assert.ok(action === 'conflict' && values(was, path) !== values(is, path), `seed ${seed} step ${step}: ${path} did not change`)
+          beneath++
+        }
         exact++
       })
     }
-    assert.ok(compared > 1000 && conflicts > 20 && exact > SEEDS * 4, JSON.stringify({ compared, conflicts, exact }))
+    assert.ok(compared > 1000 && conflicts > 20 && exact > SEEDS * 4 && beneath > 0, JSON.stringify({ compared, conflicts, exact, beneath }))
   })
 
   it('holds a record as it stood before a later edit inside it, and reports that edit', () => {
@@ -245,7 +252,7 @@ describe('a board read as of an older version', () => {
     for (const copy of copies) copy.free()
   })
 
-  it('asks the whole comparison when a conflict stays one with the same value picked', () => {
+  it('reports a change to any value of a conflict, whichever is picked', () => {
     const { doc, taskIds: [taskId] } = watchedBoard(), key = `${taskId}:assignee`
     const claim = (value, actor, from = doc) => A.change(A.clone(from, { actor: actor.repeat(16) }), draft => { draft.threadFields[key] = { operationId: im(`op-${value}`), value: im(value), actorId: im('alice') } })
     const [low, middle, high] = [claim('alice', '01'), claim('bob', '02'), claim('builder', '03')]
@@ -254,17 +261,13 @@ describe('a board read as of an older version', () => {
     // The one picked is the write with the most history behind it, so the others can change beneath it.
     const busy = A.change(A.clone(doc, { actor: '05'.repeat(16) }), draft => { for (let index = 0; index < 40; index++) draft.readReceipts[`r${index}`] = { index } })
     const picked = A.merge(A.clone(low), claim('builder', '06', busy)), changed = A.merge(A.clone(picked), claim('reviewer', '07', low))
-    let reported = 0
     for (const [older, newer] of [[two, three], [low, three], [picked, changed], [picked, claim('bob', '08', changed)]]) {
       // The same two versions, seen when newer ones exist and when they do not.
       for (const held of [newer, claim('alice', '09', newer)]) {
         const heads = [older, newer].map(A.getHeads), keys = patches => [...new Set(patches.map(({ path }) => JSON.stringify(path.slice(0, 2))))].filter(path => path.includes('threadFields')).sort()
-        const found = keys(A.diff(held, ...heads))
-        assert.deepEqual(keys(changedKeys(held, ...heads, WATCHED)), found)
-        if (older === picked && newer === changed) reported += found.length
+        assert.deepEqual(keys(changedKeys(held, ...heads, WATCHED)), [JSON.stringify(['threadFields', key])])
       }
     }
-    assert.ok(reported, 'the comparison does report a change beneath the value picked')
   })
 
   it('leaves a key named __proto__ out, and reads a top-level map that is no longer one as empty', () => {

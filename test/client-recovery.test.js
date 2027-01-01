@@ -65,8 +65,7 @@ test('cold backups restore both client and authority to fresh directories with i
     assert.equal(claim.claimed, true)
     await bob.api(path + '/deliveries/ack', { mentionId: claim.mention.id, claimToken: claim.claimToken }, { token: agent.token })
     await eventually(() => bob.api(path + '/status'), s => s.savedLocally && !s.syncPending)
-    const beforeContext = await bob.api(`${path}/task/${saved.result.taskId}/context`)
-    assert.equal(beforeContext.comments.length, 1)
+    const beforeContext = await eventually(() => bob.api(`${path}/task/${saved.result.taskId}/context`), context => context.comments.length === 1)
     const unusedInvite = await invite(alice, project.id, 'device', 'unused-device')
     const aliceUrl = alice.client.url
     await bob.client.stop(); bob = null

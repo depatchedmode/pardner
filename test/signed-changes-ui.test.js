@@ -1,22 +1,25 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { storageValue } from '../lib/workspace-values.js'
 import { chromium, webkit } from 'playwright'
 import { collectPageErrors, withClientReplicas, showTaskActions } from '../support/client-workspace.js'
 import * as A from '@automerge/automerge'
-import { alterEntry, signedWrite, unsignedWrite } from '../support/unsigned-peer.js'
+import { generateMachineKey } from '../lib/machine-key.js'
+import { prepareOperation } from '../lib/workspace-commands.js'
+import { signedWrite } from '../support/bare-peer.js'
 import { enrollAgentHere } from '../lib/client-projects.js'
 
 // Who made each change, on real clients in Chromium and WebKit (#197): Activity names the signing person and
-// machine, membership records appear with their signer, and a change without a valid signature is announced on
+// machine, membership records appear with their signer, and a change by no machine of the project is announced on
 // the board with a way to review it. Every entry is derived from the change that wrote it: an entry another change
 // altered is shown as it was signed, and the altering change is listed under its own signer. Nothing is hidden.
 
 const row = (page, text) => page.locator('article.event').filter({ hasText: text })
 
-for (const engine of [chromium, webkit]) it(`names who made each change, lists membership records, announces an unsigned change, and shows an altered entry as it was signed in ${engine.name()}`,
+for (const engine of [chromium, webkit]) it(`names who made each change, lists membership records, announces a change by no machine of the project, and shows an altered entry as it was signed in ${engine.name()}`,
   { timeout: 180000 }, async () => {
-    await withClientReplicas(engine, { humans: ['Alice', 'Bob'], hubRuntimeOptions: { attribution: { catchUpMs: 1500 } } }, async ({ people, newPage, eventually, project }) => {
+    await withClientReplicas(engine, { humans: ['Alice', 'Bob'] }, async ({ people, newPage, eventually, project }) => {
       const [alice, bob] = people
       // A change Bob's machine made, relayed to Alice by her own hub.
       const { result } = await bob.operate('task.create', { title: 'Written on Bob’s machine' })
@@ -39,18 +42,20 @@ for (const engine of [chromium, webkit]) it(`names who made each change, lists m
       await page.getByRole('combobox', { name: 'Show' }).selectOption('changes')
       assert.equal(await page.locator('.review-notice').count(), 0, 'nothing to review yet')
 
-      // A modified client on Bob's machine writes a change without signing it.
+      // A modified client on Bob's machine writes a change with a key of its own making.
       const nativeUrl = `${alice.client.url.replace(/^http/, 'ws')}/pardner/client/v1/replica/${project.id}/native`
       const { url: boardUrl } = await alice.call(`/projects/${project.id}/api/automerge/url`)
-      const unsigned = await unsignedWrite({ key: bob.client.registry.machineKey, projectId: project.id, nativeUrl, boardUrl, actorId: bob.actorId,
-        title: 'Never signed' })
+      let prepared
+      const outside = await signedWrite({ key: bob.client.registry.machineKey, author: generateMachineKey(), projectId: project.id, nativeUrl, boardUrl,
+        write: doc => (prepared = prepareOperation(doc, { operationId: randomUUID(), actorId: bob.actorId, type: 'task.create', payload: { title: 'Made by nobody here' } },
+          { replicaId: 'replica-modified', timestamp: new Date().toISOString() })).change(doc) })
       try {
         const notice = page.locator('.review-notice')
         await notice.getByText('One change needs review', { exact: false }).waitFor({ timeout: 30000 })
         await notice.getByRole('button', { name: 'Review changes' }).click()
         assert.equal(await page.getByRole('combobox', { name: 'Show' }).inputValue(), 'review')
-        const flagged = row(page, 'Never signed')
-        await flagged.locator('.event-signer').getByText('Unattributed: no signature arrived · relayed by Bob · Bob’s laptop').waitFor({ timeout: 30000 })
+        const flagged = row(page, 'Made by nobody here')
+        await flagged.locator('.event-signer').getByText('Unattributed: its signer isn’t a machine of this project · relayed by Bob · Bob’s laptop').waitFor({ timeout: 30000 })
         assert.equal(await flagged.locator('.event-signer').getAttribute('data-tone'), 'flag')
         assert.equal(await row(page, 'Written on Bob’s machine').count(), 0, 'only changes that need review are listed')
         // A filter that hides every listed change says so, rather than that every change is signed.
@@ -62,16 +67,16 @@ for (const engine of [chromium, webkit]) it(`names who made each change, lists m
         await performedBy.selectOption({ label: 'Any Actor' })
         await flagged.waitFor({ timeout: 30000 })
         // Applied, not hidden: the task is on Alice's board and, through her hub, on Bob's.
-        await eventually(async () => (await bob.doc()).activity.find(entry => entry.key === unsigned.operationId)?.changes[0]?.state === 'unattributed', 'Bob never learned it is unattributed')
+        await eventually(async () => (await bob.doc()).activity.find(entry => entry.key === prepared.event.operationId)?.changes[0]?.state === 'unattributed', 'Bob never learned it is unattributed')
         await page.getByRole('tab', { name: 'Tasks', exact: true }).click()
-        await page.locator('.task-card').filter({ hasText: 'Never signed' }).waitFor()
-      } finally { await unsigned.repo.shutdown() }
+        await page.locator('.task-card').filter({ hasText: 'Made by nobody here' }).waitFor()
+      } finally { await outside.repo.shutdown() }
 
       // Bob's modified client rewrites Alice's comment inside her signed Activity entry, and signs its own edit.
       const { result: comment } = await alice.operate('comment.add', { taskId: result.taskId, text: 'Alice’s own words' })
       const entry = Object.values((await alice.doc()).operations).find(event => event.result?.commentId === comment.commentId)
-      const altered = await alterEntry({ key: bob.client.registry.machineKey, projectId: project.id, nativeUrl, boardUrl, operationId: entry.operationId,
-        edit: event => { event.payload.text = new A.ImmutableString('Bob’s words') } })
+      const altered = await signedWrite({ key: bob.client.registry.machineKey, projectId: project.id, nativeUrl, boardUrl,
+        write: doc => { doc.operations[entry.operationId].payload.text = new A.ImmutableString('Bob’s words') } })
       try {
         await page.getByRole('tab', { name: 'Activity', exact: true }).click()
         await page.getByRole('combobox', { name: 'Show' }).selectOption('changes')
@@ -99,8 +104,8 @@ for (const engine of [chromium, webkit]) it(`later changes by another member nev
       const signedAt = Object.values((await alice.doc()).operations).find(event => event.result?.commentId === doomed.commentId).timestamp
       // Bob renames the task through his own client, then his modified client rewrites one comment's text and marks
       // the other deleted, in one change it signs.
-      const revisions = (await bob.call(`/projects/${project.id}/api/automerge/task/${encodeURIComponent(task.taskId)}/context`)).revisions
       await eventually(async () => (await bob.doc()).comments[doomed.commentId], 'Bob never received the comments')
+      const revisions = (await bob.call(`/projects/${project.id}/api/automerge/task/${encodeURIComponent(task.taskId)}/context`)).revisions
       await bob.operate('task.update', { taskId: task.taskId, updates: { title: 'Renamed by Bob' }, expectedRevisions: { title: revisions.title } })
       const nativeUrl = `${alice.client.url.replace(/^http/, 'ws')}/pardner/client/v1/replica/${project.id}/native`
       const { url: boardUrl } = await alice.call(`/projects/${project.id}/api/automerge/url`)

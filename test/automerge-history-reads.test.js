@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import * as A from '@automerge/automerge'
 import { ChangeEncoder } from '../support/change-encoder.js'
 
-// Which of Automerge 3.2.3's reads are faithful at a past head, measured in the pinned version. lib/change-log.js
-// reads a change's content with exactly the faithful ones: getAll, keys and length with explicit heads (and objInfo
-// for where an object sits). It never reads a view through getConflicts, materialize or the document proxy.
+// Which of the pinned Automerge's reads are faithful at a past head. lib/change-log.js reads a change's content with
+// getAll, keys and length with explicit heads (and objInfo for where an object sits), never through materialize or the
+// document proxy.
 
 const actor = n => `${String(n).repeat(32).slice(0, 32)}${'01'.repeat(8)}`
 
@@ -35,11 +35,12 @@ test('getAll, keys and length with explicit heads read exactly the state at thos
   assert.deepEqual(backend.objInfo(list, [head]).path, ['operations', 'k', 'list'], 'objInfo gives where an object sat at the head')
 })
 
-test('getConflicts on a view reports the current document’s conflicts, not the view’s', () => {
+test('getConflicts on a view reports the view’s conflicts, not the current document’s', () => {
   const { now, head } = history()
   const past = A.view(now, [head])
+  assert.equal(Object.keys(A.getConflicts(now.operations, 'k')).length, 2)
   assert.equal(past.operations.k.x.toString(), 'one', 'the view’s value is the past one')
-  assert.equal(Object.keys(A.getConflicts(past.operations, 'k') ?? {}).length, 2, 'but its conflicts are the current ones')
+  assert.equal(Object.keys(A.getConflicts(past.operations, 'k') ?? {}).length, 0, 'and so are its conflicts')
 })
 
 test('materialize applies a key named __proto__ as a prototype, so it is never used to read content', () => {

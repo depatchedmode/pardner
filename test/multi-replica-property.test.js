@@ -8,10 +8,12 @@ import * as A from '@automerge/automerge'
 import { ACTIVITY_INDEX_FILE } from '../lib/activity-index.js'
 import { deriveAll } from '../lib/change-log.js'
 import { activityView } from '../lib/activity.js'
+import { generateMachineKey } from '../lib/machine-key.js'
+import { changeSigned } from '../lib/signed-board.js'
 import { OperationError, commentView, issueLinkIndex, linkAlternatives, plain, recordState, taskState } from '../lib/workspace-schema.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { storageValue } from '../lib/workspace-values.js'
-import { ACTORS, ALICE, BOB, actorsOf, board, signedByActor } from '../support/activity-fixture.js'
+import { ACTORS, ALICE, BOB, actorsOf, board, copyFor, signedByActor } from '../support/activity-fixture.js'
 import { hubRuntime, projectFor } from '../support/machines.js'
 
 // Rule: honest work is never flagged. Over seeded random histories of several replicas working as the real write path
@@ -37,9 +39,15 @@ const HANDLES = ['alice', 'bob', 'builder', 'scout', 'scouter']
 const OUTCOMES = [null, 'completed', 'dead-end', 'abandoned']
 const WORDS = ['plan', 'draft', 'check', 'ship', 'review', 'fix', 'note', 'idea']
 
-/** One replica's history: its own document, its Automerge actor, the Actors it acts as, and whether it is online. */
-function replicas(start) {
-  return REPLICAS.map(replica => ({ ...replica, doc: A.clone(start, { actor: replica.actor }), online: true, clock: 0 }))
+/**
+ * One replica's history: its own document, its Automerge actor, the Actors it acts as, and whether it is online. A
+ * replica of a real project's signed board signs its changes with a key of its own, and Automerge draws its actor.
+ */
+function replicas(start, signed = false) {
+  return REPLICAS.map(replica => {
+    const key = signed ? generateMachineKey() : null
+    return { ...replica, key, doc: key ? copyFor(key, start) : A.clone(start, { actor: replica.actor }), online: true, clock: 0 }
+  })
 }
 
 /** A generator of plausible requests for one replica's board as it now is. */
@@ -135,7 +143,7 @@ function perform(replica, request, operationId) {
     throw error
   }
   if (prepared.replayed) return null
-  replica.doc = A.change(replica.doc, prepared.change)
+  replica.doc = replica.key ? changeSigned(replica.doc, replica.key, prepared.change) : A.change(replica.doc, prepared.change)
   return A.getHeads(replica.doc)[0]
 }
 
@@ -247,7 +255,7 @@ test('one record reads the same from the operation index as from every operation
     let runtime = await open()
     try {
       const rand = random(seed), next = requests(rand)
-      const all = replicas(runtime.docHandle.doc())
+      const all = replicas(runtime.docHandle.doc(), true)
       const receive = replica => runtime.docHandle.update(doc => A.merge(doc, A.clone(replica.doc)))
       const compare = (label, ids = threadsOf(runtime)) => { indexed += compareReads(runtime, `seed ${seed}, ${label}`, ids); checked += ids.length }
       for (let step = 0; step < STEPS; step++) {
@@ -322,14 +330,14 @@ async function withRecords(run) {
 test('one record reads the same from the index beside operations no write path makes', { timeout: 60000 }, () => withRecords(async ({ runtime, taskId }) => {
   const stored = type => Object.values(plain(runtime.docHandle.doc().operations)).find(event => event.type === type)
   const link = stored('task.link-issue'), commit = stored('task.link-commit')
-  const put = (key, event) => runtime.boardChange(doc => { doc.operations[key] = storageValue({ ...event, operationId: event.operationId ?? key }) })
+  const put = (key, event) => runtime.docHandle.change(doc => { doc.operations[key] = storageValue({ ...event, operationId: event.operationId ?? key }) })
   const check = (label, used = 3) => assert.equal(compareReads(runtime, label), used, `${label}: reads from the index`)
   const step = (label, write, used) => { write(); check(label, used) }
   check('as written')
 
   // Unreadable entries are listed in the order a scan meets them: JavaScript sorts these two the other way from SQLite.
   step('unreadable entries', () => { for (const key of ['\uE000', '\u{1F600}', 'plain']) put(key, { ...link, operationId: undefined, requestId: key, recordIds: 'not a list' }) })
-  step('an entry that is not a map', () => runtime.boardChange(doc => { doc.operations.text = storageValue('not an entry') }))
+  step('an entry that is not a map', () => runtime.docHandle.change(doc => { doc.operations.text = storageValue('not an entry') }))
   step('an entry with no operation ID', () => put('nameless', { ...link, operationId: 7 }))
   // Node cuts a text column off at a NUL character, so this key must not be read back as one.
   step('a key that holds a NUL character', () => put('cut\0off', { ...link, operationId: undefined, requestId: 'cut\0off', recordIds: threadsOf(runtime), result: { ...link.result, number: 8 } }))
@@ -339,16 +347,16 @@ test('one record reads the same from the index beside operations no write path m
   step('a commit that is not a map', () => put('bad-commit', { ...commit, operationId: undefined, requestId: 'bad-commit', payload: { ...commit.payload, commit: 'abc1234' } }))
   step('a request ID reused by an operation on nothing', () => put('reused', { ...commit, operationId: undefined, fingerprint: 'other', recordIds: [] }))
   assert.equal(runtime.taskContext(taskId, 'alice', false).integrityConflicts.length, 1)
-  step('a stored operation altered', () => runtime.boardChange(doc => { doc.operations[commit.operationId].recordIds = [] }))
-  step('a stored operation deleted', () => runtime.boardChange(doc => { delete doc.operations[link.operationId] }))
+  step('a stored operation altered', () => runtime.docHandle.change(doc => { doc.operations[commit.operationId].recordIds = [] }))
+  step('a stored operation deleted', () => runtime.docHandle.change(doc => { delete doc.operations[link.operationId] }))
   // Two keys that name one operation are read together: the index cannot say which, so every operation is read.
   step('an operation under another key', () => put('alias', commit), 0)
-  step('that key removed', () => runtime.boardChange(doc => { delete doc.operations.alias }))
+  step('that key removed', () => runtime.docHandle.change(doc => { delete doc.operations.alias }))
   // One that cannot be read in full is listed after the others that sort before it, on every read.
   step('an unreadable operation under another key', () => put('zz', { ...commit, operationId: 'other', requestId: 'zz', recordIds: 'not a list' }), 0)
   step('that operation under its own key', () => put('zz', { ...commit, operationId: 'zz', requestId: 'zz', recordIds: 'not a list' }))
   step('the index damaged', () => runtime.activityIndex.db.exec('DROP TABLE operation_keys'), 0)
-  step('operations that are not a map', () => runtime.boardChange(doc => { doc.operations = storageValue('gone') }), 0)
+  step('operations that are not a map', () => runtime.docHandle.change(doc => { doc.operations = storageValue('gone') }), 0)
 }))
 
 test('one record reads the same from an index that names an operation the board does not hold', { timeout: 60000 }, () => withRecords(async ({ runtime, taskId }) => {

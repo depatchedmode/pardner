@@ -4,13 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { WebSocket } from 'ws'
-import { Repo } from '@automerge/automerge-repo'
 
 import AutomergeSyncServer from '../automerge-sync-server.js'
-import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
-import { AUTOMERGE_PATHS, NATIVE_AUTOMERGE_WS_PATH } from '../lib/sync-protocol.js'
+import { NATIVE_AUTOMERGE_WS_PATH } from '../lib/sync-protocol.js'
 import { randomUUID } from 'node:crypto'
-import { admitMembers, handshakeSocket, hubRuntime, memberAdapter, projectFor } from './machines.js'
+import { admitMembers, handshakeSocket, hubRuntime, projectFor } from './machines.js'
 
 export const noopLogger = {
   log() {},
@@ -30,7 +28,6 @@ export function cleanupTempDir(dir) {
 // ─── Sync Server Helpers ───
 
 export const TEST_TOKEN = 'test-token'
-export const NATIVE_AUTOMERGE_RETRY_MS = 60_000
 export const SYNC_WAIT_TIMEOUT_MS = 5000
 export const POLL_INTERVAL_MS = 25
 
@@ -221,53 +218,4 @@ export function nativeAutomergeWsUrl(server, query = {}) {
 export async function memberSocket(server, { member = 0 } = {}) {
   const project = await admitMembers(server.store, projectFor(server.store.directory))
   return handshakeSocket(nativeAutomergeWsUrl(server), { key: project.keys[member], projectId: project.projectId, records: project.all })
-}
-
-/**
- * A bare Automerge Repo syncing with `server` as one of its member machines:
- * its socket opens with the machine handshake, as a replica's does.
- */
-export async function openNativePeer(server, storagePath = createTempDir('pardner-peer-'), { member = 0 } = {}) {
-  const project = await admitMembers(server.store, projectFor(server.store.directory))
-  const { url: documentUrl } = await authedGet(server, AUTOMERGE_PATHS.url)
-  const adapter = memberAdapter(project, member, nativeAutomergeWsUrl(server), { retryMs: NATIVE_AUTOMERGE_RETRY_MS })
-  const repo = new Repo({
-    storage: new NodeFSStorageAdapter(storagePath),
-    network: [adapter],
-  })
-  const handle = await repo.find(documentUrl)
-  await handle.whenReady(['ready'])
-  return { adapter, documentUrl, handle, repo, storagePath }
-}
-
-export async function disconnectNativePeer(peer) {
-  const socket = peer?.adapter?.child?.socket ?? peer?.adapter?.socket
-  if (!socket || socket.readyState === WebSocket.CLOSED) return
-
-  const closed = once(socket, 'close').catch(() => {})
-  socket.terminate()
-  await Promise.race([closed, delay(100)])
-}
-
-export async function closeNativePeer(peer, { removeStorage = true } = {}) {
-  if (!peer) return
-
-  try {
-    await disconnectNativePeer(peer)
-  } catch {
-    // Ignore socket shutdown errors during teardown.
-  }
-
-  try {
-    await peer.repo?.shutdown()
-  } catch {
-    // Ignore repo shutdown errors during teardown.
-  }
-
-  // Repo shutdown can leave a final async sync-state write in flight.
-  await delay(50)
-
-  if (removeStorage) {
-    cleanupTempDir(peer.storagePath)
-  }
 }

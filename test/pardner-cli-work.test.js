@@ -203,7 +203,7 @@ it('reads issue links without the operation index when it cannot be used, says s
     } finally { store.activityIndex.issueKeys = issueKeys }
 
     // A stored operation filed under another operation's key: the index cannot narrow the read, so it is not used.
-    store.boardChange(doc => {
+    store.docHandle.change(doc => {
       doc.operations['filed-elsewhere'] = { operationId: 'another-operation', requestId: 'another-operation', type: 'comment.add', actorId: 'alice',
         replicaId: 'raw-writer', timestamp: new Date().toISOString(), fingerprint: 'raw', payload: {}, recordIds: [], changes: [], result: {} }
     })

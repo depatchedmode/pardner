@@ -3,15 +3,16 @@ import assert from 'node:assert/strict'
 import { cp } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { change, clone, getHeads, merge } from '@automerge/automerge'
+import { clone, getHeads, merge } from '@automerge/automerge'
 import { activityView } from '../lib/activity.js'
-import { machineActor, signChange } from '../lib/change-signatures.js'
 import { actorId } from '../lib/client-identity.js'
 import { agentNameRecord } from '../lib/enrollment.js'
 import { generateMachineKey } from '../lib/machine-key.js'
+import { changeSigned } from '../lib/signed-board.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { canonical } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
+import { copyFor } from '../support/activity-fixture.js'
 import { hubRuntime } from '../support/machines.js'
 import { eventually, withHub } from '../support/signed-hub.js'
 import { forge } from '../support/trust-records.js'
@@ -54,7 +55,7 @@ function assertRendered(runtime, message) {
 /** The board view's warnings, authorship and task History against the reads that use no index. */
 function assertBoard(runtime, taskId, message) {
   const board = runtime.getDoc({ paged: true }), full = runtime.getDoc()
-  const { review, waiting, ...attribution } = full.attribution
+  const { review, ...attribution } = full.attribution
   same(board.attribution, attribution, `${message}: signers, authorship and counts`)
   same(board.unreadable, full.unreadable, `${message}: what could not be read`)
   // The paged board keeps every record that no later change wrote (Workspace.snapshot).
@@ -81,18 +82,18 @@ function watch(runtime, name) {
 }
 
 const holds = runtime => canonical([getHeads(runtime.docHandle.doc()).sort(), runtime.records.size])
-const quiet = ({ attribution, harvestQueued }) => !harvestQueued && attribution.log.complete && !attribution.activityStale && !attribution.queue.length && !attribution.outbox.length
+const quiet = ({ attribution, harvestQueued }) => !harvestQueued && attribution.log.complete && !attribution.activityStale
 /** Waits until every computer holds the same board and records, and shows current Activity. */
 const settled = runtimes => eventually(() => runtimes.every(runtime => quiet(runtime) && holds(runtime) === holds(runtimes[0])),
   () => `the computers never agreed: ${runtimes.map(runtime => `${quiet(runtime)} ${holds(runtime)}`).join('\n')}`)
 
 const operate = (runtime, by, type, payload) => runtime.execute({ operationId: randomUUID(), actorId: by, type, payload })
-const writeRecord = (runtime, record, key = record.recordId) => runtime.boardChange(doc => { doc.membership[key] = storageValue(record) })
+const writeRecord = (runtime, record, key = record.recordId) => runtime.docHandle.change(doc => { doc.membership[key] = storageValue(record) })
 
 /** `from` with one more comment, written on `guest`'s own computer. */
 function commentBy(guest, from, taskId, text) {
-  const doc = clone(from, { actor: machineActor(guest.key) })
-  return change(doc, prepareOperation(doc, { operationId: randomUUID(), actorId: guest.actor, type: 'comment.add', payload: { taskId, text } },
+  const doc = copyFor(guest.key, from)
+  return changeSigned(doc, guest.key, prepareOperation(doc, { operationId: randomUUID(), actorId: guest.actor, type: 'comment.add', payload: { taskId, text } },
     { replicaId: 'replica-guest', timestamp: new Date().toISOString() }).change)
 }
 
@@ -126,14 +127,8 @@ async function team({ project, server, replica }, pick) {
   const guestWrites = (guest, through, from) => {
     const next = commentBy(guest, from, some(tasks), `Guest ${++count}`)
     through.docHandle.update(held => merge(held, next))
-    guest.unsent.push(getHeads(next)[0])
     return next
   }
-  const sendSignatures = guest => {
-    const { attribution } = some(people).runtime
-    attribution.writeEntries(guest.unsent.splice(0).map(hash => ({ hash, signature: signChange(guest.key, project.projectId, hash) })))
-  }
-
   const add = {
     'operations': async () => { for (const person of people) { await comment(person); await retitle(person) } },
     'a new agent': async () => {
@@ -170,29 +165,25 @@ async function team({ project, server, replica }, pick) {
       for (const { runtime } of people.slice(1)) writeRecord(runtime, record)
     },
     'a guest who writes before anyone holds their record': async () => {
-      const guest = { key: generateMachineKey(), unsent: [] }
+      const guest = { key: generateMachineKey() }
       guest.actor = actorId(guest.key.machineId)
       await register(guest.actor, 'human')
       guestWrites(guest, some(people).runtime, hub.docHandle.doc())
       if (pick() < 0.5) writeRecord(some(people).runtime, profile(guest.key, guest.key.machineId))
-      if (pick() < 0.5) sendSignatures(guest)
       guests.push(guest)
     },
     'the guest’s record': async () => {
       const guest = guests.find(({ admitted }) => !admitted)
       if (!guest) return
-      if (pick() < 0.5) sendSignatures(guest)
       await hub.addRecords([project.admit(guest.key, 9)])
       guest.admitted = true
-      sendSignatures(guest)
     },
   }
   const full = {
     'a computer for agents only, later a full one': async () => {
-      const [, owner] = people, laptop = { key: generateMachineKey(), actor: owner.actors[0], unsent: [] }
+      const [, owner] = people, laptop = { key: generateMachineKey(), actor: owner.actors[0] }
       await hub.addRecords([project.trust.pair(owner.key, laptop.key, owner.id, { agentsOnly: true })])
       guestWrites(laptop, owner.runtime, hub.docHandle.doc())
-      sendSignatures(laptop)
       await settled(runtimes)
       await hub.addRecords([project.trust.pair(owner.key, laptop.key, owner.id)])
     },
@@ -202,23 +193,21 @@ async function team({ project, server, replica }, pick) {
       const [guest] = guests.splice(at, 1), before = clone(hub.docHandle.doc())
       await hub.addRecords([pick() < 0.5 ? project.remove(guest.key) : project.trust.remove(project.owner, guest.key.machineId)])
       guestWrites(guest, some(people).runtime, before)
-      sendSignatures(guest)
       removed.push(guest)
     },
     'a removal also written by a computer that had not heard of it': async () => {
-      const guest = { key: generateMachineKey(), unsent: [] }, { runtime } = some(people)
+      const guest = { key: generateMachineKey() }, stranger = generateMachineKey(), { runtime } = some(people)
       guest.actor = actorId(guest.key.machineId)
       await register(guest.actor, 'human')
       await hub.addRecords([project.admit(guest.key, 9)])
       const before = clone(hub.docHandle.doc()), removal = project.trust.remove(project.owner, guest.key.machineId)
       await hub.addRecords([removal])
       const written = guestWrites(guest, runtime, before)
-      sendSignatures(guest)
       await settled(runtimes)
       const verdicts = () => hub.activityPage({ actor: guest.actor }).entries.flatMap(entry => entry.changes.map(({ state }) => state))
       assert.deepEqual(verdicts(), ['removed'])
       // That computer holds the guest's comment, so its copy of the removal shows that the comment came first.
-      const late = change(clone(written, { actor: machineActor(generateMachineKey()) }), doc => { doc.membership[removal.recordId] = storageValue(removal) })
+      const late = changeSigned(copyFor(stranger, written), stranger, doc => { doc.membership[removal.recordId] = storageValue(removal) })
       runtime.docHandle.update(held => merge(held, late))
       await settled(runtimes)
       assert.deepEqual(verdicts(), ['signed'])
@@ -226,12 +215,12 @@ async function team({ project, server, replica }, pick) {
     'a removed guest admitted again': async () => { if (removed.length) writeRecord(some(people).runtime, project.admit(removed[0].key, 9)) },
     'a record that cannot be read': async () => {
       const { runtime, key, id } = some(people)
-      runtime.boardChange(doc => { doc.membership[`broken-${++count}`] = pick() < 0.5 ? 7 : { recordId: 'nothing', of: ['the', 'kind'] } })
+      runtime.docHandle.change(doc => { doc.membership[`broken-${++count}`] = pick() < 0.5 ? 7 : { recordId: 'nothing', of: ['the', 'kind'] } })
       writeRecord(runtime, forge(generateMachineKey(), profile(key, id)))
       writeRecord(runtime, { ...profile(key, id), displayName: 'Not what was signed' })
     },
     'a record at another key': async () => { const { runtime, key, id } = some(people); writeRecord(runtime, profile(key, id), `misfiled-${++count}`) },
-    'a deleted record': async () => { some(people).runtime.boardChange(doc => { delete doc.membership[project.records[2].recordId] }) },
+    'a deleted record': async () => { some(people).runtime.docHandle.change(doc => { delete doc.membership[project.records[2].recordId] }) },
   }
   const retitle = ({ runtime, actors }) => {
     const taskId = some(tasks), { title } = runtime.taskContext(taskId, null, true).revisions, value = `Title ${++count}`
@@ -286,7 +275,7 @@ async function flaggedAgent(run) {
 
 it('renders what a computer wrote again as soon as its record arrives', { timeout: 60_000 }, async () => {
   await withHub(async ({ project, server }) => {
-    const hub = server.store, { attribution } = hub
+    const hub = server.store
     const { taskId } = (await operate(hub, 'alice', 'task.create', { title: 'A task' })).result
     await settled([hub])
     const seen = watch(hub, 'the hub')
@@ -305,22 +294,16 @@ it('renders what a computer wrote again as soon as its record arrives', { timeou
       await settled([hub])
       assertRendered(hub, 'after the record')
     }
-    const first = generateMachineKey(), unsigned = await write(first, 'alice')
-    assert.equal(entry(unsigned).changes[0].claimed, null)
-    await admit(first)
-    assert.equal(entry(unsigned).changes[0].claimed, first.machineId)
-
-    const second = generateMachineKey(), own = actorId(second.machineId)
-    await operate(hub, 'alice', 'actor.register', { id: own, handle: 'guest', kind: 'human' })
-    const signed = await write(second, own)
-    // This hub lost the record but kept a signature it had verified, as when one of its files is restored.
-    attribution.cache.add([{ hash: signed, machineId: second.machineId, signature: signChange(second, project.projectId, signed) }])
-    attribution.settle(signed)
-    attribution.schedule()
-    await settled([hub])
-    assert.equal(entry(signed).flags.actorMismatch, true)
-    await admit(second)
-    assert.equal(entry(signed).review, false)
+    // One guest writes as someone else's Actor and one as their own; only the second is in order once both are members.
+    for (const own of [false, true]) {
+      const guest = generateMachineKey(), actor = own ? actorId(guest.machineId) : 'alice'
+      if (own) await operate(hub, 'alice', 'actor.register', { id: actor, handle: 'guest', kind: 'human' })
+      const hash = await write(guest, actor)
+      assert.deepEqual([entry(hash).changes[0].state, entry(hash).review], ['unattributed', true])
+      await admit(guest)
+      assert.deepEqual([entry(hash).changes[0].state, entry(hash).changes[0].machineId], ['signed', guest.machineId])
+      assert.deepEqual([entry(hash).review, entry(hash).flags.actorMismatch ?? false], [!own, !own])
+    }
     assert.equal(seen.rebuilds, 0)
   }, { members: 1 })
 })

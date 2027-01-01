@@ -5,7 +5,6 @@ import * as A from '@automerge/automerge'
 import { runCommand } from '../lib/cli.js'
 import { agentGrant, startClientFront } from '../support/client-front.js'
 import { reviewView } from '../lib/client-review.js'
-import { shardOf, signChange } from '../lib/change-signatures.js'
 import { Workspace } from '../lib/workspace.js'
 import { commentView, plain, taskState } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
@@ -265,14 +264,14 @@ it('a write still names an Actor while the board holds an Actor record that is n
   const doc = write(start.doc, draft => { draft.actors.bad = null })
   let current = doc
   const handle = { doc: () => current, documentId: 'board', change: fn => { current = A.change(current, fn) } }
-  const workspace = new Workspace({ repo: { flush: async () => {}, persistedHeads: new Map([['board', []]]) }, handle, replicaId: 'replica-test', workspaceId: plain(doc.workspaceId), change: handle.change })
+  const workspace = new Workspace({ repo: { flush: async () => {}, persistedHeads: new Map([['board', []]]) }, handle, replicaId: 'replica-test', workspaceId: plain(doc.workspaceId) })
   const receipt = await workspace.execute({ operationId: randomUUID(), actorId: 'alice', type: 'comment.add', payload: { taskId: start.taskId, text: 'Still possible, @bob' } })
   assert.equal(receipt.actorId, 'alice')
   assert.equal(current.actors.bad, null)
 })
 
 it('a board holding records of the wrong kind leaves the hub, Activity, its Actors, the review list and every CLI read command readable, and says what it could not read', { timeout: 300000 }, async () => {
-  await withHub(async ({ project, server, bare }) => {
+  await withHub(async ({ server, bare }) => {
     const hub = server.store
     const step = async (type, payload) => (await hub.execute({ operationId: randomUUID(), actorId: 'alice', type, payload })).result
     const { taskId } = await step('task.create', { title: 'Still here', tags: ['one'] })
@@ -290,9 +289,7 @@ it('a board holding records of the wrong kind leaves the hub, Activity, its Acto
     const reads = [['tasks'], ['goals'], ['veins'], ['actors', 'list'], ['show', taskId], ['show', branchId], ['comments', taskId], ['goal', 'show', goalId], ['vein', 'show', veinId],
       ['activity', '--limit', '50'], ['timeline', '--limit', '50'], ['diff', taskId], ['trace', 'task', taskId], ['branches', taskId], ['status'], ['mentions', 'pending']]
     const writeSigned = async change => {
-      member.board.change(change)
-      const [hash] = A.getHeads(member.board.doc())
-      member.signatures.change(doc => { doc[shardOf(hash)][hash] = signChange(member.key, project.projectId, hash) })
+      const hash = member.change(change)
       await eventually(() => A.hasHeads(hub.docHandle.doc(), [hash]) && hub.attribution.log.entries.has(hash) && hub.attribution.stateOf(hash).state === 'signed', `change ${hash.slice(0, 12)} never reached the hub`)
       return hash
     }

@@ -137,8 +137,8 @@ export class ExpectedOperations {
    * its writes differ from what its event implies, and the Actors a creation registered), and that change's verdict
    * (its state, the signing machine, that machine's person, whether it signed an Actor it may not act as, and whether
    * its time can be shown). Also the changes listed for review. Left out, because they name this replica or what it
-   * happened to observe: which machine is "this computer", machine names, who relayed a verdict to it, what a pending
-   * change is waiting for, and the reason recorded for an unsigned one.
+   * happened to observe: which machine is "this computer", machine names, who relayed a verdict to it, and
+   * the reason a change is unattributed.
    */
   stableAttribution(snapshot) {
     const { attribution } = snapshot
@@ -167,7 +167,7 @@ export class ExpectedOperations {
    */
   attributed(snapshot) {
     const summary = snapshot.attribution?.summary
-    if (!summary || summary.notDerived || summary.checking) return false
+    if (!summary || summary.notDerived) return false
     const { changes, review } = this.stableAttribution(snapshot)
     return review.length === 0 && Object.keys(changes).length === summary.changes && Object.values(changes).flat()
       .every(change => change.state === 'signed' && isMachineId(change.machineId) && isPersonId(change.personId) && !change.actorMismatch && !Object.keys(change.flags).length
