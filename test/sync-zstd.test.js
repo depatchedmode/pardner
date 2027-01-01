@@ -330,7 +330,6 @@ test('a member sending a zip-bomb or corrupted zstd frame to the live hub closes
   const dir = await mkdtemp(join(tmpdir(), 'pardner-sync-zstd-sec-'))
   const server = new AutomergeSyncServer({
     store: hubRuntime(dir, { actors: ACTORS }),
-    env: {},
     apiToken: 'test-token',
     httpPort: 0,
     wsPort: 0,
@@ -385,7 +384,6 @@ test('hub-replica 600-task catch-up compresses >5x on LAN, converges cleanly ove
   const hubDir = join(dir, 'hub')
   const server = new AutomergeSyncServer({
     store: hubRuntime(hubDir, { actors: ACTORS }),
-    env: {},
     apiToken: 'test-token',
     httpPort: 0,
     wsPort: 0,
