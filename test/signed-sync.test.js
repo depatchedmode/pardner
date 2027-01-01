@@ -37,7 +37,14 @@ function pair(t) {
   return { repos, links, connect, cut, first, second }
 }
 
+// Long values are bytes: Automerge keeps text letter by letter, and megabytes of it take seconds.
 const write = (board, count, text = index => index) => { for (let index = 0; index < count; index++) board.change(doc => { doc.notes[`${text(index)}`.slice(0, 20) + index] = text(index) }) }
+/** One change whose hash starts with a zero byte, or one whose hash does not. Automerge packs everything before such a change into one piece. */
+function writeOne(board, { key }, zero, fn) {
+  let next, attempt = 0
+  do next = changeSigned(A.clone(board.doc()), key, doc => fn(doc, attempt++)); while (A.getHeads(next)[0].startsWith('00') !== zero)
+  board.update(doc => A.merge(doc, next))
+}
 const level = (...boards) => eventually(() => new Set(boards.map(board => A.getHeads(board.doc()).sort().join())).size === 1 && !A.getMissingDeps(boards[1].doc(), []).length, 'the two never held the same changes', 5000)
 const sentBytes = link => link.sent.reduce((sum, { bytes }) => sum + bytes, 0)
 
@@ -52,12 +59,15 @@ test('a machine with nothing receives the whole board', async t => {
 test('two machines that both wrote while apart end with every change, and send only what the other lacks', async t => {
   const { first, second, connect, cut, links } = pair(t)
   write(first, 600, () => randomBytes(50).toString('hex'))
-  const board = second(true)
+  const board = second(true), shared = A.getHeads(first.doc())
+  // A machine opens its board before it connects.
+  await board.whenReady()
   write(first, 3); write(board, 2, index => `b${index}`)
+  const lacking = A.saveSince(first.doc(), shared).length
   connect()
   await level(first, board)
   assert.equal(A.getHeads(board.doc()).length, 2)
-  assert.ok(sentBytes(links[0]) < A.save(first.doc()).length / 2, `sent ${sentBytes(links[0])} bytes`)
+  assert.equal(sentBytes(links[0]), lacking)
   cut()
   write(first, 5, index => `later${index}`); write(board, 5, index => `too${index}`)
   connect()
@@ -70,9 +80,7 @@ test('a change whose hash starts with a zero byte reaches a connected machine, a
   connect()
   await level(first, board)
   for (let round = 0; round < 3; round++) {
-    let next
-    for (let attempt = 0; !next || !A.getHeads(next)[0].startsWith('00'); attempt++) next = changeSigned(A.clone(first.doc()), repos[0].key, doc => { doc.notes.attempt = attempt })
-    first.update(doc => A.merge(doc, next))
+    writeOne(first, repos[0], true, (doc, attempt) => { doc.notes.attempt = attempt })
     await level(first, board)
     write(first, 3, index => `round${round}-${index}`)
     await level(first, board)
@@ -116,7 +124,7 @@ test('two machines end level whichever message between them is lost, once either
 
 test('a machine that asks again and again without reading is sent the board once', async t => {
   const { repos, first, second, connect, links } = pair(t), board = second(false)
-  write(first, 20, () => randomBytes(100_000).toString('base64'))
+  write(first, 20, () => randomBytes(110_000))
   let unread = 0
   links[0].unsent = () => unread
   links[0].lose = ({ bytes }) => { unread += bytes; return true }
@@ -149,8 +157,8 @@ test('thousands of changes written side by side reach every machine, which then 
 })
 
 test('a large history is sent in batches of about 1 MB, each of whole changes', async t => {
-  const { first, second, connect, links } = pair(t), board = second(false)
-  write(first, 30, () => randomBytes(100_000).toString('base64'))
+  const { repos, first, second, connect, links } = pair(t), board = second(false)
+  for (let index = 0; index < 30; index++) writeOne(first, repos[0], false, doc => { doc.notes[index] = randomBytes(110_000) })
   connect()
   await level(first, board)
   const batches = links[0].sent.filter(({ bytes }) => bytes)
