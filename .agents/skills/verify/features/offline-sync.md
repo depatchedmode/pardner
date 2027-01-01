@@ -115,6 +115,10 @@ overlapping snapshots, a read-only reopen, an open that does not announce every
 patch, the first-edit barrier, a failed unlink after a published replacement,
 the refusal of an oversized first save, damaged chunks, and the deadline the
 board and its signature document share.
+It also covers the sync state saved for each peer: only the latest is written, an
+edit waits for at most one, a failed write is not a storage error, and one that
+names a change the document lacks is ignored. `test/native-peer-storage-security.test.js`
+shows a member with such a sync state catching up with a real hub.
 `test/storage-compaction.test.js` covers what a reopened document saves, idle
 and backstop compaction, and interrupted packing with a pinned checkpoint.
 `test/storage-open-compaction.test.js` covers compaction of a store opened

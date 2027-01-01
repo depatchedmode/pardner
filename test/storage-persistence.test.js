@@ -4,6 +4,8 @@ import fs from 'node:fs/promises'
 import { join } from 'node:path'
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
+import * as A from '@automerge/automerge'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { DurableRepo } from '../lib/durable-repo.js'
 import { withStorage, noise, storedChunks, fileHashes } from '../support/storage-fixtures.js'
@@ -629,5 +631,167 @@ it('gives the board and its signature document one shared deadline, so a slow bo
       NodeFSStorageAdapter.prototype.loadRange = loadRange
       await reopened.close()
     }
+  })
+})
+
+describe('sync state saved for each peer', () => {
+  // A repo whose sync-state writes are listed, in order, with each one taking `slowMs`.
+  const open = (directory, { slowMs = 0, failing = false, ...options } = {}) => {
+    const notes = []
+    const storage = new NodeFSStorageAdapter(directory, { io: {
+      ...fs,
+      rename: async (from, to) => {
+        if (!to.includes('sync-state')) return fs.rename(from, to)
+        if (slowMs) await delay(slowMs)
+        if (failing) throw Object.assign(new Error('disk failure'), { code: 'EIO' })
+        notes.push(to.split(/[\\/]/).at(-1))
+        return fs.rename(from, to)
+      },
+    } })
+    return { repo: new DurableRepo({ storage, saveDebounceRate: 0, syncStateSaveMs: 50, ...options }), notes, storage }
+  }
+  const at = doc => ({ ...A.initSyncState(), sharedHeads: A.getHeads(doc) })
+
+  it('keeps only the latest per peer, and an edit waits for at most the one being written', async () => {
+    await withStorage(async directory => {
+      const { repo, notes } = open(directory, { slowMs: 20 })
+      try {
+        const handle = repo.create({ n: 0 })
+        await repo.flush()
+        const peers = Array.from({ length: 20 }, (_, index) => `peer-${index}`)
+        for (let round = 1; round <= 5; round++) {
+          handle.change(doc => { doc.n = round })
+          for (const peer of peers) void repo.storageSubsystem.saveSyncState(handle.documentId, peer, at(handle.doc()))
+        }
+        while (!notes.length) await delay(2)
+        handle.change(doc => { doc.n = 6 })
+        const latest = A.getHeads(handle.doc()), before = notes.length
+        await repo.flush() // this small document's save writes and removes four files
+        assert.deepEqual(repo.persistedHeads.get(handle.documentId), latest)
+        assert.ok(notes.length - before <= 1, `the edit waited for ${notes.length - before} of ${peers.length} sync states`)
+        while (notes.length < peers.length) await delay(5)
+        await delay(150)
+        assert.deepEqual(notes, peers, 'each peer once, with no repeat of the states it replaced')
+      } finally { await repo.shutdown() }
+    })
+  })
+
+  it('writes a newer one that arrives while the others are being written', async () => {
+    await withStorage(async directory => {
+      const { repo, notes } = open(directory, { slowMs: 10 })
+      try {
+        const handle = repo.create({ n: 0 })
+        await repo.flush()
+        const peers = Array.from({ length: 5 }, (_, index) => `peer-${index}`)
+        const save = () => { for (const peer of peers) void repo.storageSubsystem.saveSyncState(handle.documentId, peer, at(handle.doc())) }
+        save()
+        while (!notes.length) await delay(1)
+        handle.change(doc => { doc.n = 1 })
+        save()
+        await delay(500)
+        for (const peer of peers) {
+          const { sharedHeads } = await repo.storageSubsystem.loadSyncState(handle.documentId, peer)
+          assert.deepEqual(sharedHeads, A.getHeads(handle.doc()), peer)
+        }
+      } finally { await repo.shutdown() }
+    })
+  })
+
+  it('writes none for a document that was removed', async () => {
+    await withStorage(async directory => {
+      const { repo, notes } = open(directory)
+      try {
+        const handle = repo.create({ n: 0 })
+        await repo.flush()
+        void repo.storageSubsystem.saveSyncState(handle.documentId, 'peer', at(handle.doc()))
+        await repo.storageSubsystem.removeDoc(handle.documentId)
+        await delay(150)
+        assert.deepEqual(notes, [])
+      } finally { await repo.shutdown() }
+    })
+  })
+
+  it('writes none once the store is closing, after the one it was writing', async () => {
+    await withStorage(async directory => {
+      const { repo, notes } = open(directory, { slowMs: 30 })
+      const handle = repo.create({ n: 0 })
+      await repo.flush()
+      for (let index = 0; index < 10; index++) void repo.storageSubsystem.saveSyncState(handle.documentId, `peer-${index}`, at(handle.doc()))
+      while (!notes.length) await delay(2)
+      await repo.shutdown()
+      const written = notes.length
+      assert.ok(written < 10)
+      await repo.storageSubsystem.saveSyncState(handle.documentId, 'late-peer', at(handle.doc()))
+      await delay(200)
+      assert.equal(notes.length, written, 'nothing is written after shutdown returned')
+    })
+  })
+
+  it('a shutdown whose save fails also waits for the one being written', async () => {
+    await withStorage(async directory => {
+      const { repo, notes } = open(directory, { slowMs: 100, snapshotMaxOps: 5 })
+      const handle = repo.create({ n: 0 })
+      await repo.flush()
+      for (const peer of ['first', 'second', 'third']) void repo.storageSubsystem.saveSyncState(handle.documentId, peer, at(handle.doc()))
+      while (!notes.length) await delay(2)
+      await delay(20) // the second is being written
+      repo.create({ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 })
+      await assert.rejects(repo.shutdown(), { code: 'INITIAL_DOCUMENT_TOO_LARGE' })
+      assert.deepEqual(notes, ['first', 'second'])
+      await delay(200)
+      assert.deepEqual(notes, ['first', 'second'], 'nothing is written after shutdown returned')
+    })
+  })
+
+  it('reports a failed write on its own: the saved work is not in doubt', async () => {
+    await withStorage(async directory => {
+      const { repo } = open(directory, { failing: true })
+      try {
+        const handle = repo.create({ n: 0 })
+        await repo.flush()
+        const failed = once(repo, 'sync-state-error', { signal: AbortSignal.timeout(5000) })
+        void repo.storageSubsystem.saveSyncState(handle.documentId, 'peer', at(handle.doc()))
+        const [{ documentId, error }] = await failed
+        assert.equal(documentId, handle.documentId)
+        assert.equal(error.code, 'EIO')
+        assert.equal(repo.storageError, null)
+      } finally { await repo.shutdown() }
+    })
+  })
+
+  it('ignores a saved one that names a change the document lacks, or that is damaged', async () => {
+    await withStorage(async directory => {
+      const { repo, storage } = open(directory)
+      try {
+        const handle = repo.create({ n: 0 })
+        await repo.flush()
+        const load = async bytes => {
+          await storage.save([handle.documentId, 'sync-state', 'peer'], bytes)
+          return repo.storageSubsystem.loadSyncState(handle.documentId, 'peer')
+        }
+        const heads = A.getHeads(handle.doc())
+        assert.deepEqual((await load(A.encodeSyncState(at(handle.doc())))).sharedHeads, heads)
+        assert.equal(await load(A.encodeSyncState({ ...A.initSyncState(), sharedHeads: [...heads, 'ab'.repeat(32)] })), undefined)
+        assert.equal(await load(new Uint8Array()), undefined)
+        assert.equal(await load(new Uint8Array(40)), undefined)
+      } finally { await repo.shutdown() }
+    })
+  })
+
+  it('uses a saved one that Repo asks for while the document is still loading', async () => {
+    await withStorage(async directory => {
+      const first = open(directory), { url, documentId } = first.repo.create({ n: 0 })
+      await first.repo.flush()
+      const heads = A.getHeads(first.repo.handles[documentId].doc())
+      await first.storage.save([documentId, 'sync-state', 'peer'], A.encodeSyncState({ ...A.initSyncState(), sharedHeads: heads }))
+      await first.repo.shutdown()
+      const { repo } = open(directory)
+      try {
+        const found = repo.find(url)
+        assert.equal(repo.handles[documentId].isReady(), false)
+        assert.deepEqual((await repo.storageSubsystem.loadSyncState(documentId, 'peer'))?.sharedHeads, heads)
+        await found
+      } finally { await repo.shutdown() }
+    })
   })
 })
