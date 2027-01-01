@@ -288,8 +288,7 @@ nav label {
 .workspace-filters > label {
   flex: 1 1 var(--filter-min);
 }
-.workspace-filter-toggle,
-.task-agent-runs > button {
+.workspace-filter-toggle {
   --chevron-stroke: 2px;
   align-items: center;
   gap: 6px;
@@ -1286,8 +1285,7 @@ code, pre {
 .task-action-disclosure > summary:active {
   background: var(--surface);
 }
-.task-action-disclosure > summary > .chevron,
-.task-agent-runs > button > .chevron {
+.task-action-disclosure > summary > .chevron {
   inline-size: 1em;
   block-size: 1em;
 }

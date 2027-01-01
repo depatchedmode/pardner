@@ -70,7 +70,7 @@ const groups = [
   },
   {
     name: 'loopback', scripts: ['test:runtime'], files: ['lib/loopback.js'],
-    focused: [{ command: 'node --test test/loopback.test.js', note: 'Loopback peer, listener, host and origin checks for local administration' }],
+    focused: [{ command: 'node --test test/loopback.test.js', note: 'Which addresses count as this computer' }],
   },
   {
     name: 'acceptance-harness', scripts: ['test:qualification', 'test:runtime', 'test:cli', 'test:ui'],
@@ -113,6 +113,17 @@ const groups = [
     name: 'onboarding-invitation', scripts: ['test:cli', 'test:ui'], files: ['lib/onboarding-invitation.js'],
     qualification: 'Enrollment data parsing and the recipient setup entry point',
     focused: [{ command: 'node --test test/onboarding-invitation.test.js', note: 'Raw and prompted versioned invitation parsing; real redemption is exercised separately' }],
+  },
+  {
+    // The features that started agents are gone; their files stay listed so the change removing them is classified.
+    name: 'retired-dispatchers', scripts: ['test:runtime', 'test:cli', 'test:ui'],
+    files: names(`lib/agent-bridge.js lib/bridge-inbox.js lib/bridge-paths.js lib/bridge-retirement.js lib/codex-bridge-adapter.js
+      lib/control-pane.js lib/cursor-cloud-client.js lib/cursor-cloud-execution.js lib/local-endpoint.js lib/t3-execution.js lib/t3-mcp-client.js
+      scripts/bridge-approval-rehearsal.js scripts/bridge-codex-smoke.js scripts/bridge-real-rehearsal.js scripts/bridge-three-agent-rehearsal.js
+      scripts/selfhost79-cloud.js scripts/selfhost79.py scripts/t3-qualification.js
+      support/bridge-completion-rehearsal.js support/bridge-rehearsal.js support/coordinator-process.js support/fake-cursor-cloud.js
+      support/fake-t3-server.js support/selfhost79/checker.py support/selfhost79/fixture.json support/selfhost79/probe.mjs
+      support/t3-fake-codex.mjs support/three-agent-coordinator.js support/three-agent-review.js`),
   },
   // Which typed @names match no Actor, read by the composer and by the CLI after a save.
   { name: 'mention-names', scripts: ['test:cli', 'test:ui'], files: ['shared/mentions.js'],
