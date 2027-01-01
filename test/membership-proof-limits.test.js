@@ -133,14 +133,17 @@ function httpSession(hub, evaluator) {
     .request('/automerge/sync-ack', { method: 'POST', body: { workspaceId: project.projectId, heads: [] } })
 }
 
+/** A welcome's records: those every member here holds, which it is not sent again (#421), and the ones `records` adds. */
+const welcomed = records => [...project.all, ...records([])]
+
 /** Every session-setup path that carries membership records to a replica, with the answer that puts a proof there. */
 const paths = [
   ...['sync', 'download'].flatMap(phase => [
-    { name: `socket ${phase} welcome`, open: (hub, evaluator) => socketSession(hub, phase, evaluator), answer: records => ({ records: records(project.all) }) },
-    { name: `socket ${phase} restore`, open: (hub, evaluator) => socketSession(hub, phase, evaluator), answer: records => ({ records: records(project.all), restore: true }) },
+    { name: `socket ${phase} welcome`, open: (hub, evaluator) => socketSession(hub, phase, evaluator), answer: records => ({ records: welcomed(records) }) },
+    { name: `socket ${phase} restore`, open: (hub, evaluator) => socketSession(hub, phase, evaluator), answer: records => ({ records: welcomed(records), restore: true }) },
     { name: `socket ${phase} refusal`, open: (hub, evaluator) => socketSession(hub, phase, evaluator), answer: records => ({ records: records(removal), refuse: true }) },
   ]),
-  { name: 'HTTP welcome', open: httpSession, answer: records => ({ records: records(project.all) }) },
+  { name: 'HTTP welcome', open: httpSession, answer: records => ({ records: welcomed(records) }) },
   { name: 'HTTP refusal', open: httpSession, answer: records => ({ records: records(removal), refuse: true }) },
 ]
 
@@ -200,7 +203,7 @@ async function eventually(check, message, timeout = 15000) {
 /** A replica directory in `root` that joined the project through a real hub, which is then stopped. */
 async function joinedReplica(root) {
   const directory = join(root, 'replica')
-  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100 }), env: {}, apiToken: 'proof-limits',
+  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100 }), apiToken: 'proof-limits',
     httpPort: 0, wsPort: 0, logger: {} })
   try {
     await server.start()
@@ -226,7 +229,7 @@ it('a replica refuses an oversized proof from its hub as its own state, keeps sa
   }
   try {
     const directory = await joinedReplica(root)
-    for (const [name, answer] of [['welcome', { records: oversized(project.all, 'records') }], ['removal', { records: oversized(removal, 'bytes'), refuse: true }]]) {
+    for (const [name, answer] of [['welcome', { records: welcomed(base => oversized(base, 'records')) }], ['removal', { records: oversized(removal, 'bytes'), refuse: true }]]) {
       const hub = await hostileHub(answer)
       const member = replicaRuntime(directory, project, 0, { hubUrl: hub.httpUrl, hubWsUrl: hub.wsUrl, actors, retryMs: 50 })
       let learned = 0, taskId = null
@@ -283,7 +286,7 @@ function holdBound(window, retryMs) {
 
 it('after an oversized proof only the sync socket asks the hub again, on a growing interval, until a welcome within the limits', { timeout: 120000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-proof-hold-'))
-  const answer = { records: oversized(project.all, 'records') }
+  const answer = { records: welcomed(base => oversized(base, 'records')) }
   let hub = null
   try {
     const directory = await joinedReplica(root)
@@ -337,6 +340,52 @@ it('after an oversized proof only the sync socket asks the hub again, on a growi
     } finally { await member.close() }
   } finally {
     await hub?.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('a member keeps connecting to a project whose history has passed the limit, because it is sent only what it lacks', { timeout: 120000 }, async () => {
+  const history = [...atLimit(project.all), ...Array.from({ length: 50 }, (_, index) => profile(PROOF_MAX_RECORDS + index))]
+  const hub = await hostileHub({ records: history })
+  try {
+    for (const open of [(...args) => socketSession(args[0], 'sync', args[1]), httpSession]) {
+      const offers = []
+      const member = known => ({ knownRecords: () => known, onRemoval: () => null,
+        membershipWith: offered => { offers.push(offered.length); return computeMembership([...known, ...offered], { projectId: project.projectId }) } })
+      await open(hub, member(history.slice(0, -1)))
+      assert.equal(Math.max(...offers), 1)
+      await assert.rejects(open(hub, member(project.all)), { code: 'PROOF_TOO_LARGE' }, 'a machine that lacks more than the limit is still refused')
+    }
+  } finally { await hub.close() }
+})
+
+it('a machine that was away while another joined is sent that one record, not the history, and learns of the newcomer', { timeout: 120000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-away-')), crowd = testProject({ members: 60 })
+  const late = crowd.records.at(-1)
+  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors, project: crowd, retryMs: 100 }), env: {}, apiToken: 'away', httpPort: 0, wsPort: 0, logger: {} })
+  let member = null
+  const open = async () => {
+    member = replicaRuntime(join(root, 'replica'), crowd, 0, { hub: server, actors, retryMs: 100 })
+    const welcomes = [], admit = member.admitRecords
+    member.admitRecords = function (records) { welcomes.push(records.length); return admit.call(this, records) }
+    await member.init()
+    await eventually(() => member.status().hubConnected && !member.status().syncPending, 'the replica never caught up')
+    return welcomes
+  }
+  try {
+    await server.start()
+    for (let index = 0; index < 59; index += 16) await server.store.addRecords(crowd.records.slice(index, Math.min(index + 16, 59)))
+    await open()
+    await member.close()
+    assert.deepEqual(await open(), [0], 'nothing new: no records')
+    await member.close()
+    await server.store.addRecords([late])
+    assert.deepEqual(await open(), [1])
+    assert.ok(member.records.get(late.recordId))
+    assert.equal(member.records.size, server.store.records.size)
+  } finally {
+    await member?.close()
+    await server.stop()
     await rm(root, { recursive: true, force: true })
   }
 })

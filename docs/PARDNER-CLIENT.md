@@ -77,8 +77,7 @@ not an execution harness.
 credential. The UI clears the fragment and remembers an HttpOnly session cookie.
 If a platform has no supported browser launcher, `--output-file FILE` writes the
 private launch URL for the local operator. Normal command output has no grant.
-The local client is the only way people open the board; the standalone
-`pardner serve` is an agent and integration service and serves no board.
+The local client is the only way to open a project, for people and for agents.
 
 Confirm the profile suggested by the local Git configuration. Git name and email
 are profile defaults, not proof of identity; Pardner generates the identity and
@@ -145,49 +144,24 @@ replica keeps a removed admin's earlier admissions.
 
 ## Signed changes
 
-Every Automerge change carries an actor ID with the first 16 bytes of the
-SHA-256 of the machine's raw public key, followed by 8 random bytes drawn each
-time the project's documents are loaded. The project runtime signs each change its own write path
-makes (operations, the record gate, record write-backs and the board's creation)
-at once with the machine key, over the project ID and the change's hash; it never
-signs a change because of the actor it carries. It saves the signature
-in the project's signature cache, `signatures.sqlite`, before the change can be
-saved. It then writes the signature into the project's **signature document**, a
-second Automerge document beside the board. Every member derives that document's
-ID from the project ID, so no member can point a project at another one; the hub
-creates it with the board, and the client serves only those two documents. The
-signature document is saved in the background at most once a second and synced
-like the board, off the acknowledgement path: a write is acknowledged once the
-board is on disk. When a project runtime starts, and whenever an entry it verified
-is deleted or overwritten, it writes back every signature in its cache that the
-shared document lacks, its own included. A change that carries this machine's own
-actor but has no signature here is unattributed, and the board and `client review`
-say so: another machine may have used this computer's actor, or this computer lost
-power or stopped before saving the signature.
+Every change on a board names its author, the public key of the machine that made
+it, and carries that key's Ed25519 signature over the change's hash. The project
+runtime makes and signs a change in one step, and Automerge never saves or sends an
+unsigned one. Signatures are kept in the board's own files: there is nothing else
+to save, sync or back up. A write is acknowledged once the board is on disk.
 
-**Checking.** Every change that arrives is applied first, as before, then
-checked: its signature must verify under the machine its actor names, and that
-machine must be or have been a member. Each signature this machine verifies goes
-into its cache, which only grows, so an entry deleted from the shared document
-does not unattribute a change here, and is written back. A change is never
-refused, dropped or hidden. Each one is in one of four states:
+**Checking.** Automerge checks every signature, when a change arrives and when the
+board opens. It refuses a received batch that holds an unsigned or badly signed
+change. Any other change is applied, and is never dropped or hidden. Each one is
+in one of three states as soon as it arrives:
 
 - **Signed** by its machine, shown as that machine's person (or the agent the
   machine names) and the machine.
-- **Signature pending**, while the signature may still be on its way. The hub
-  waits while the machine that sent the change is disconnected, and for a second
-  on a live connection after the change arrived; a member machine asks the hub,
-  and waits while the hub does or while the hub holds a signature that has not
-  arrived yet. Pending lasts milliseconds normally, or the length of an outage.
-  The board shows nothing for the first moment and then "Signature pending". A
-  change pending for more than a minute is listed under review as pending, not
-  flagged, and the review never says every change is signed while one is pending.
-  A connected machine that has not caught up gets five minutes at most.
-- **Unattributed: relayed by** a named machine, once that wait is over and no
-  valid signature exists, for example because the change was never signed or its
-  signature doesn't check out. Only the machine that delivered the change is
-  named: for one found in storage after a restart it says "relayer unknown". It
-  becomes signed if a valid signature arrives later.
+- **Unattributed: relayed by** a named machine, with the reason: its signer isn't a
+  machine of this project, or it was made for another project. Each change names
+  the project it was made for, and its signature covers that. Only the machine
+  that delivered the change is named, and after a restart it says "relayer
+  unknown". It becomes signed if the project's records later name its signer.
 - **Made by a removed machine**, for a signed change by a machine this computer
   holds as removed that does not come before the removal in the board's history.
   Its earlier work stays signed and attributed.
@@ -221,9 +195,11 @@ an event naming an Actor its machine is not certified for, is its own entry,
 flagged. An entry a later change altered or replaced stays shown as its own change
 wrote it. Until every change has been derived, for a while after a new replica first
 syncs, Activity says how many changes it is still reading. Inside an entry, Actor
-names and task, goal and vein titles are as they are now, marked with a dotted
-underline; times, words, values and IDs are as signed. A membership record's signer
-line is the record's own signature.
+names and task, goal and vein titles are as they are now, shown as links or
+marked with a dotted underline; times, words, values and IDs are as signed. In
+Activity, the people, agents and machines in an entry's sentence link to a profile
+(a machine to its owner's); in task history they are plain text. A membership
+record's signer line is the record's own signature.
 
 **What has no signer line.** The board, a task's fields, a comment's current text
 and the alternatives of a conflicted field or comment are the board as it is now.
@@ -236,20 +212,12 @@ deleted later keeps its signed words in Activity; its note names who deleted it 
 when the deleting change is that Actor's own signed, unflagged `comment.delete`, and
 otherwise names the change's signer and points to Activity.
 
-**Malformed data.** What a peer reads from the signature document is checked for
-shape; every concurrent shard map and value is read, so no member can hide a valid
-signature behind others, and the hub makes a shard that holds more than one value
-into one map holding every entry. Every value stored for a change is read, and
-candidates are verified in passes of at most 32 for one change, each resumed where
-the last stopped, so no number of copies hides a genuine signature or holds up the
-board. Candidates for a change whose signer cannot be established yet are all kept,
-up to 16 (what may be genuine first), until it can. One change's data never stops a
+**Malformed data.** One change's data never stops a
 view: an entry, row or CLI item that cannot be read fails on its own and says so; a
 board record that is not a map is left out and named ("Not shown: …"), and a field
 holding a value of the wrong kind is shown empty and named ("Shown empty: …"),
 without changing the board; and a change time no date can show is shown as unknown
-and flagged. A shard that is not a map is made again as one
-with its entries kept. A failure in a background attribution task is contained,
+and flagged. A refused batch, or a failure in a background attribution task, is
 logged and shown in the project's status as `attribution.failures`; it never stops
 the project runtime.
 
@@ -259,31 +227,32 @@ same entries.
 Membership records appear in Activity under **People and machines**: admissions,
 pairings, removals, role changes, agent names and profiles, each with the machine
 that signed it and the time a machine wrote it to the board (labelled so: the
-record's signer did not sign that time). Every CLI item carries its entry's flags,
+record's signer did not sign that time). A record whose own signature fails is
+shown as an **Unverified membership record**: it says what the record claims,
+credits nobody with it, names the machine that wrote it to the board, and is
+listed under **Any Actor** only. Known people and machines in it link to a
+profile; a name only the record proposes is highlighted and opens nothing.
+Every CLI item carries its entry's flags,
 its review state and each signer as data. When changes need review, the
 board shows a notice with **Review changes**, which opens Activity's **Needs
 review** filter. `pardner client review --project ID` lists the same changes as
 text, or as data with `--json`.
 
 **Equivocation.** Two different changes with one actor and sequence number can't
-both be in a document: Automerge refuses the second, and automerge-repo then
-applies nothing from any message that carries it. The machine that refuses keeps
-the report on its own board with both change hashes and the machine the actor
-names; other members are not promised to see it ([#336](https://github.com/depatchedmode/pardner/issues/336)).
-When both changes carry
-valid signatures, that machine signed both, and the board and `client review` say
-so. The report is kept in the signature cache with the signatures that prove it
-(a failed save is retried until it succeeds), so it survives a restart and the entries' deletion from the signature document. Board
-changes from the peer that carries the conflicting change stop applying here until
-that machine is removed and its copy rebuilt; every other peer keeps syncing.
+both be on a board: Automerge refuses the second and the batch it came in. When one
+machine signed both, the machine that refuses reports it on its own board and in
+`client review`, with both change hashes and the machine that signed them. Other
+members are not promised to see it ([#336](https://github.com/depatchedmode/pardner/issues/336)).
+The report is kept in `records.sqlite`, so it survives a restart. Changes that
+arrive with the conflicting one, or build on it, stop applying here until that
+machine is removed and its copy rebuilt; every other peer keeps syncing.
 
 **Hub acknowledgement.** A member machine's change counts as synced only when the
-hub acknowledges that it has persisted the heads of both the board and the
-signature document. The member asks only once every signature it made is written
-into the signature document whose heads it sends, so each of its acknowledged
-changes has its signature on the hub's disk too.
+hub acknowledges that it has persisted the board's heads, which covers the
+signatures too.
 
-Current clients use registry version 6 and board schema 14. Membership records
+Current clients use registry version 7 and board schema 16. A board made by an
+earlier version does not open, and is left untouched. Membership records
 and join requests use version 3 and carry public keys in machine DIDs. Pardner
 refuses older directories and preserves their registry, keys and project data.
 It can create an empty lock file when checking an older directory. Start with a
@@ -593,10 +562,11 @@ sync as soon as the hub serves it again. If the hub later offers records this
 computer accepts, it treats the machine as removed at once.
 
 **When the hub sends more membership records than this version accepts
-(#316).** Each time this computer connects, the hub sends the project's
-membership records with its welcome, or with a removal notice. This computer
-checks at most 4,000 records and 16 MiB of them in one session. Larger proofs
-are refused before any record is checked or saved.
+(#316).** Each time this computer connects, the hub sends the membership
+records this computer lacks with its welcome (#421), or those that prove a
+removal with a removal notice. A computer that is joining gets them all. This
+computer checks at most 4,000 records and 16 MiB of them in one session. Larger
+proofs are refused before any record is checked or saved.
 
 Taking a welcome holds up this computer's local service. On the sync socket,
 checking the records, saving them and checking the saved set run as one
@@ -635,11 +605,15 @@ the limits clears `proofTooLarge` and sync resumes. A computer joining such a
 project stops with `PROOF_TOO_LARGE`.
 
 A project's records only grow: every admission, pairing, profile, agent name
-and removal stays. When a legitimate history passes 4,000 records, this
-version of Pardner cannot join or sync that project, and nothing on this
-computer or the hub can shrink the history. Keep each copy's work with export.
-A later version could raise the limit by sending only the records a computer
-lacks or by checking them without blocking local work.
+and removal stays. When a legitimate history passes 4,000 records, no new
+computer can join that project, and nothing on any computer or the hub can
+shrink the history. A computer that already belongs keeps syncing, unless the
+records it must be sent pass the limit themselves, or its version or the hub's
+predates #421. It names at most 8,000 records it holds and is sent the rest
+again, so past 12,000 records it stops syncing too. A hub restored from a backup cannot catch up from such a
+computer by itself, because it asks for the whole list; its operator resumes it
+by hand. Keep each copy's work with export. A later version could raise
+the limit by checking records without blocking local work.
 
 A paired machine has its own machine DID and acts for the existing person DID.
 If the first machine is lost or removed, other paired machines keep that
@@ -767,9 +741,8 @@ for a new agent).
 Keep that file private; it is distinct from the operator credential and native
 replica admission. Coordination commands use it with `pardner --token-file FILE
 task create …` (or `mentions pending`, `show`, …): the token stays out of
-arguments, `--server` defaults to the file's `apiBase`, and the agent is the
-author without `--actor`. A file holding only the token works with an explicit
-`--server PROJECT_API_BASE`. If the client is not running at that URL, the
+arguments, the file's `apiBase` says which client and project to call, and the
+agent is the author. If the client is not running at that URL, the
 command says so and to open it with `pardner up`; if the client refuses the
 grant, it says to ask for a new one with `client agent-grant`. The [API contract](PARDNER-ONBOARDING-CONTRACT.md#browserserver-contract)
 documents operation, session, report and end routes.
@@ -838,7 +811,19 @@ existing hub/WebSocket synchronization path. See the plan's
 [connectivity decisions](PARDNER-ONBOARDING-PLAN.md#connectivity-outage-and-recovery).
 
 Enrolled clients retain local work during a hub outage. New enrollment and
-delivery leases need the authority. Remote presence becomes unavailable. Local
+delivery leases need the authority. Remote presence becomes unavailable. A page
+opens the board without waiting for the hub's answer, even from one that is
+asleep: it shows the saved people list and records, and the client asks the hub
+in the background. When the answer arrives, the page updates who is here and the
+names of people and computers. If the hub refuses, the page says so instead of
+showing the board. A hub that was away when the board opened, and refuses once it
+is back, leaves the board open with that error above it. A page that got no
+answer asks again three times in the next four seconds or so, so it soon hears
+from a hub that has just woken. It takes about three seconds to find that a
+hub is silent, and a page waits no longer than that for a people list that is
+still arriving. Until then several open tabs can still fill the few connections a
+browser allows, and hold up a reload or a save for that long. A command asks once, so it waits longer for
+the hub than a page does. Local
 save acknowledgement follows the existing disk barrier; synchronization requires
 the hub's acknowledgement. An outage is any failure that is not an explicit hub
 decision: an unreachable address, a gateway error page, a non-JSON body or a hub
@@ -854,7 +839,7 @@ saving through an outage. Issuing an agent credential (`agent-grant`) uses the s
 local check. A removal takes effect locally when this machine holds the proof.
 The hub stops syncing with it from the moment the hub applies the removal.
 
-The replica opens a v2 sync channel and checks the hub's membership in the
+The replica opens a sync channel and checks the hub's membership in the
 project the invitation named. The handshake binds the project, roles, both
 machine IDs, fresh keys and the advertised route. Sync uses protected frames.
 Short HTTP sessions sign their requests and answers. Enrollment verifies signed
@@ -883,8 +868,9 @@ Keep the complete private client directory for recovery: registry and sidecars,
 the machine key, project directories with their record stores, metadata,
 credentials and delivery state. A backup holding the machine key is a credential. Stop the client
 before a cold backup and keep only one restored copy active. Synchronization is
-not a backup. External files referenced by tasks need their own backup. Existing
-standalone `.pardner` installations are preserved; use a fresh client directory.
+not a backup. External files referenced by tasks need their own backup. Data
+written by the removed `pardner serve` is refused and left as it is; use a fresh
+client directory.
 Use the [client recovery procedures](PARDNER-CLIENT-RECOVERY.md) for private
 content export, complete cold backup/restoration, owned-device revocation and
 authority replacement at the same address. Qualification and real-agent rehearsal

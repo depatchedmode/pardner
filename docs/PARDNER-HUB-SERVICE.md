@@ -42,7 +42,7 @@ pardner client hubs --project ID
 ```
 
 The machine signs a promise to stay reachable, store the full accepted
-board, signatures and project records, and forward them unchanged to current
+board and project records, and forward them unchanged to current
 members. It can read all of this data. The note lists limits and whether the
 machine also handles enrollment and delivery leases. It grants no rights.
 Members can run the second command offline. Add `--json` to inspect the
@@ -367,10 +367,9 @@ hosts:
   registry: projects, saved port and public address, browser and agent
   credentials) and `client-connection.json`;
 - for each project, under `projects/`: `workspace.json`, the board in `repo/`,
-  membership records and saved hub notes in `records.sqlite`, `signatures.sqlite`, the delivery
+  membership records and saved hub notes in `records.sqlite`, the delivery
   ledger and its leases in `deliveries.sqlite`, the restore state in
-  `hub-state.json`, first-download `pins/`, `control.sqlite`,
-  `cursor-cloud.sqlite` and the rebuildable `activity-v4.sqlite`.
+  `hub-state.json`, first-download `pins/` and the rebuildable `activity-v4.sqlite`.
 
 A backup holds the machine key, so it is a credential: keep it as private as the
 hub. Pardner stores no attachments. Files that tasks refer to need their own

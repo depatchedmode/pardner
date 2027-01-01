@@ -1,4 +1,4 @@
-# Hub channel v2
+# Hub channel
 
 [#215](https://github.com/depatchedmode/pardner/issues/215) extends the native
 WebSocket on the existing client gateway. The owner chose the signed X25519
@@ -8,8 +8,8 @@ probe established message boundaries, keepalive and close behavior independently
 of this implementation. [Owner decision and proxy probe](https://github.com/depatchedmode/pardner/issues/215)
 
 The hub is a member machine that stores and forwards. That role confers no
-membership authority. This release speaks v2 for native sync and HTTP between
-machines, and revision 3 only for a joining machine's first download. Enrolled
+membership authority. This release speaks version 4 for native sync and HTTP between
+machines, and version 5 only for a joining machine's first download. Enrolled
 storage and identity follow [the existing identity profile](PARDNER-IDENTITY-SPEC.md).
 On a version refusal the board and CLI advise updating both ends. The browser
 continues to read and write through its local service.
@@ -23,7 +23,7 @@ signature domain is its literal UTF-8 string followed immediately by the
 canonical encoded value. The signature is Ed25519.
 
 The only clear WebSocket messages are the opening JSON text hello and reply,
-and a possible early refusal. The hello has `type: "hello"`, `v: 2`,
+and a possible early refusal. The hello has `type: "hello"`, `v: 4`,
 `transport: "ws"`, `projectId`, `route`, `initiator` and an optional
 `checkpoint`. The route is the URL dialled, including pathname and any query;
 the hub checks it against its advertised routes. Each party has `machineId`
@@ -35,9 +35,10 @@ second pair describes the wire shape; this build serves the replica → hub rout
 The transcript object has exactly `checkpoint` (null when absent),
 `initiator`, `projectId`, `responder`, `route`, `transport` and `v`. The
 responder sends `{type:"hello-reply",responder,signature}` under
-`pardner/hello/v2/responder`. The initiator verifies it against its own hello
+`pardner/hello/v4/responder`. The initiator verifies it against its own hello
 and sends sealed `{type:"hello-confirm",signature}` under
-`pardner/hello/v2/initiator`. The responder verifies the confirmation before
+`pardner/hello/v4/initiator`, with `encodings: ["zstd"]` when it can read
+compressed sync messages (see [Compression](#compression)). The responder verifies the confirmation before
 applying the checkpoint or replying with records. The checkpoint's own
 signature is separately checked. Including its full value in both signatures
 prevents stripping or substituting it en route.
@@ -52,7 +53,8 @@ with no project records. Before sharing its records, the replica checks
 that the pinned responder is still a member. A joiner without records
 can recognize the enrollment signer and return an empty list. The hub evaluates
 membership and its restore checkpoint again before serving.
-A sealed `welcome` carries records, checkpoint and the board document URL.
+A sealed `welcome` carries records, checkpoint and the board document URL,
+and `encoding: "zstd"` when the responder accepts an offer to compress.
 The initiator computes membership from the invitation's project root using
 the union of its own and offered records. Both machines must still be members
 after the initiator saves the records it can admit.
@@ -70,6 +72,27 @@ reconnects and HTTP acknowledgement polling. An opaque close code, including
 4403, carries no authority. The hub omits a close reason and keeps internal
 failure details in local diagnostics. The hub stops serving as soon as it learns the
 removal. Work already on disk remains there.
+
+**Records the initiator holds (#421).** The initiator's confirmation, sealed
+over WebSocket and bound to the signed answer over HTTP, carries `holds`: the
+records it has saved, so the `welcome` need not repeat them. Each is named by the
+first eight bytes of the SHA-256 of `pardner/records-held/v1`, the session ID
+and its `recordId`, concatenated as UTF-8 text. The session ID is the one an
+HTTP session of the same transcript would have. `holds` is the base64url of up
+to 8,000 names one after another. It is left out when nothing is saved, and when
+the responder is neither the one the initiator expects nor a member machine in
+its saved records.
+
+The hub names its own records the same way and leaves out of `records` each one
+that `holds` names. The initiator judges both machines from everything it has
+saved and the records it is sent: `holds` changes what is sent, never what is
+checked. Both machines' fresh nonces are in the session ID, so a record cannot
+be crafted to share another's name. Two records share one by chance about once
+in 2^64 sessions; the next session names them differently. A `holds` that cannot
+be read gets every record, unless it makes an HTTP confirmation pass the 100 kB
+request limit, which is refused. An older hub ignores it and an older initiator never
+sends it. A hub waiting after a restore still asks for, and receives, a member's
+whole list.
 
 **Proof limits (#316).** Before evaluating any of them, the initiator bounds
 the records of a `welcome` and of a refusal to 4,000 records and 16 MiB of
@@ -108,6 +131,7 @@ Production retries start at one second and reach a four-second cap.
 | 1 | UTF-8 JSON control message |
 | 2 | Native Automerge Repo CBOR message |
 | 3, 4 | Reserved for sealed ping and pong in #258. Empty payload. |
+| 6 | Zstd-compressed native Automerge Repo CBOR message. See [Compression](#compression). |
 
 The WebSocket limit is 100 MiB including the type and tag. WebSocket control
 ping/pong every five seconds keeps the route open until #258. A replica drops
@@ -123,7 +147,9 @@ sender ID has the format `<authenticated machine DID>/<Repo peer ID>`.
 The suffix is 1–128 ASCII alphanumeric, underscore or hyphen characters.
 The protected peer announcement binds the other endpoint's ID the same way.
 Every later native message must use exactly those sender and target IDs.
-Both sides validate message shape and storage IDs before dispatch.
+Both sides validate message shape and storage IDs before dispatch. The hub cuts
+a member that sends a Repo `ephemeral` message: Pardner sends none, and Repo
+would copy it to every other member.
 
 ## HTTP answers and enrollment
 
@@ -168,8 +194,8 @@ before using a request ID, nonce, status or approval. The request binding uses
 the JSON body as transmitted. The joiner takes the hub origin
 from the signed invitation route. A private runtime checks the first sealed
 welcome against the authenticated enrollment signer. The welcome is that of a
-first download (revision 3); the registry publishes the replica only after the
-downloaded pair is installed and verification that the membership records
+first download (version 5); the registry publishes the replica only after the
+downloaded board is installed and verification that the membership records
 certify the invitation and this machine's consent. A failed join stops its private runtime and keeps its saved data and
 credentials for retry. The retry verifies a fresh welcome before publication
 even if the installed files survived. Publication saves the authenticated
@@ -245,16 +271,16 @@ The machine signs the UTF-8 domain `pardner/hub-note/v1` followed by the
 canonical JSON of every field except `signature`. The signature is unpadded
 base64url. [The v1 schema](../lib/hub-note.js) fixes the service flags,
 promise, protocol versions and limits. Each offer commits to reachability,
-storage of the full accepted board, signatures and project records, and
+storage of the full accepted board and project records, and
 forwarding them unchanged to every current member. The machine can read
 all that data. Enrollment and delivery leases are separate services.
 No note grants membership, a role or permission to act as another Actor.
 
-The first download and authenticated native sync carry these records in
-the signature document. Each root key `hub.note:<signer>` holds a binary
+The first download and authenticated native sync carry these records on
+the board. Each root key `hub.note:<signer>` holds a binary
 canonical JSON array of one or two notes of at most 4,096 bytes each.
 Renewals never enter the membership proof. Verify the project, signer and
-current membership independently of the peer that delivered the document.
+current membership independently of the peer that delivered the board.
 Reconsider an uncertified signer when membership changes. Only membership
 records identify the person behind a machine.
 
@@ -309,35 +335,33 @@ to the transport and previously saved data cannot be recalled. The receiver
 also checks its own record store before publishing. A removal assertion
 without valid records cannot authorize or invalidate a publish.
 
-Bootstrap needs a phase before the Repo join. Version 2 reserves no bootstrap
-message numbers and closes on unknown types, so first download uses revision 3,
-below. Manifest and ordinal verification, pin budgets and expiry, install
+Bootstrap needs a phase before the Repo join, so first download uses its own
+version, below. Manifest and ordinal verification, pin budgets and expiry, install
 authorization, and receipt retry after restart are #306 decisions; the
 implementation's provisional choices are listed in
 [implementation detail](PARDNER-IMPLEMENTATION.md#first-download).
 
-## Revision 3: first download
+## First download (version 5)
 
-Revision 3 is a separate session phase on the same native WebSocket route. Its
-hello has `v: 3` and `phase: "download"`, and only over `ws`. The transcript is
-the v2 transcript plus `phase`; the hello signatures use the domains
-`pardner/hello/v3/responder` and `pardner/hello/v3/initiator`. Key derivation
-and the record layer are those of v2, with the transcript's own digest as salt,
-so no key, signature or frame of one phase is valid in the other. A responder
-that does not serve downloads refuses a revision-3 hello as a version mismatch,
+Version 5 is a separate session phase on the same native WebSocket route. Its
+hello has `v: 5` and `phase: "download"`, and only over `ws`. The transcript is
+the sync transcript plus `phase`; the hello signatures use the domains
+`pardner/hello/v5/responder` and `pardner/hello/v5/initiator`. Key derivation
+and the record layer are those of the sync phase, with the transcript's own digest
+as salt, so no key, signature or frame of one phase is valid in the other. A responder
+that does not serve downloads refuses a version 5 hello as a version mismatch,
 and the joining machine keeps its enrollment pending. Native sync never runs on
-a download session: it starts afterwards on a fresh, freshly admitted v2
+a download session: it starts afterwards on a fresh, freshly admitted version 4
 connection.
 
-Admission is that of v2: the responder checks the initiator's membership and
+Admission is that of a sync session: the responder checks the initiator's membership and
 its own serving eligibility, including restored-hub waiting and shutdown,
 before its sealed `welcome`, which carries records, checkpoint and the board
 URL. The initiator bounds the welcome's records, and any refusal's removal
-records, as in v2 (proof limits above) before evaluating them,
+records, to the same proof limits (above) before evaluating them,
 then saves the records it admits before acting on them. Both machines must
 remain members, and on the enrollment route the responder must be the machine
-that signed the enrollment answer. The receiver derives the signature document
-ID from the project ID.
+that signed the enrollment answer.
 
 | Byte | Payload in the download phase |
 | --- | --- |
@@ -359,12 +383,12 @@ seconds; it resumes on a new, freshly admitted session.
 
 The manifest is canonical JSON signed under `pardner/first-download/manifest/v1`
 by the hub. It binds the project, both machine IDs and roles, pin and attempt
-IDs, the format `automerge-repo-chunks/v1`, creation and expiry times, both
-document IDs with their exact heads, membership evidence (record count and the
+IDs, the format `automerge-repo-chunks/v1`, creation and expiry times, the
+board's document ID with its exact heads, membership evidence (record count and the
 SHA-256 of the sorted record IDs), and every chunk file's type, name, length,
 SHA-256 and the SHA-256 of each 1 MiB part, with snapshot and incremental byte
-totals. Its ID is the SHA-256 of its canonical body. Files are listed by
-document ID, snapshots before incrementals, then by name; part ordinals follow
+totals. Its ID is the SHA-256 of its canonical body. Files are listed
+snapshots before incrementals, then by name; part ordinals follow
 that order, which is also the order in which `DurableRepo` decodes a document
 on every reopen.
 
@@ -411,10 +435,32 @@ Node implementation. [X25519](https://www.rfc-editor.org/rfc/rfc7748#section-6.1
 [HKDF](https://www.rfc-editor.org/rfc/rfc5869) ·
 [ChaCha20-Poly1305](https://www.rfc-editor.org/rfc/rfc8439#section-2.8)
 
+## Compression
+
+Only the sync phase compresses. The initiator offers `encodings: ["zstd"]` in
+its sealed `hello-confirm`, and the responder answers `encoding: "zstd"` in its
+sealed `welcome`. Any other value, or none, leaves both sides on frame 2, and so
+does an answer nobody asked for. Frame 6 before that `welcome`, without that
+agreement or in a first download cuts the socket. A responder sends no frame 6
+until the initiator's join arrives: one that lands together with `welcome` is
+read before the initiator has switched compression on, and cuts the socket.
+
+Either side may send any message as frame 2. A frame 6 payload is exactly one
+[zstd frame](https://www.rfc-editor.org/rfc/rfc8878) with a window of at most
+2^27 bytes, and no skippable frame, second frame or trailing bytes. The receiver
+verifies the record first. It then unpacks to at most 64 times the compressed
+size, and never more than the 100 MiB WebSocket limit less the 17 bytes for type
+and tag. An empty payload, an empty or larger result, or a malformed frame cuts
+the socket. A sender therefore uses frame 2 for a message that compresses more
+than 64 times. This build also uses it for messages of 1,024 bytes or less.
+
 ## Limits
 
 A TLS terminator can read HTTP, opening frames, timing and sizes, deny
-service and cut a stream. An authenticated hub can lie about persistence or
+service and cut a stream. Compression makes a record's size depend on how much
+its text repeats, as well as on its length. Someone who watches sizes and can also
+get chosen text onto the board might learn whether it matches other text sent in
+the same message. An authenticated hub can lie about persistence or
 withhold data. Its signed answer identifies the signer and request; a replica
 needs independent evidence to detect a lie. A stale replica may still accept
 an authorized removal from an admin it has yet to learn was removed
@@ -422,7 +468,7 @@ an authorized removal from an admin it has yet to learn was removed
 WebSocket ping proves reachability only to the relay path: something on that
 path that keeps sending pings can make a silent hub look connected. A hub,
 or anything on the path, that sends a byte at least every 10 s can hold a request open.
-A replica's persistence acknowledgement and its attribution lookups each keep
-one request in flight, so such a hub delays their next attempt. Local work
+A replica's persistence acknowledgement keeps
+one request in flight, so such a hub delays its next attempt. Local work
 continues to save. A review of the
 implementation and separate human cryptographic review remain gates.

@@ -10,6 +10,7 @@ import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { Workspace, createWorkspaceData } from '../lib/workspace.js'
 import { testGenesis } from '../support/genesis.js'
 import { withWorkspaceServer } from '../support/workspace-test.js'
+import { machineKey } from '../support/test-key.js'
 
 const issue = { repository: 'depatchedmode/pardner', number: 77 }
 
@@ -47,12 +48,21 @@ it('links existing GitHub issues to tasks without contacting or changing GitHub'
   } finally { globalThis.fetch = realFetch }
 }))
 
+it('links an issue without reading the board’s other operations', () => withWorkspaceServer(async ({ server, operation, create, context }) => {
+  const taskId = await create({ title: 'Linked' })
+  // Reading every operation, as listing the links does, fails on this one.
+  server.store.workspace.handle.change(doc => { doc.operations.unreadable = null })
+  assert.equal((await operation('task.link-issue', { taskId, ...issue })).success, true)
+  server.store.workspace.handle.change(doc => { delete doc.operations.unreadable })
+  assert.deepEqual((await context(taskId)).issues.map(link => link.number), [77])
+}))
+
 it('keeps a concurrent issue link that an unlink on another replica did not observe', async () => {
   const actors = [{ id: 'alice', handle: 'alice', kind: 'human' }, { id: 'bob', handle: 'bob', kind: 'human' }]
   const resources = []
   const open = async source => {
     const directory = await mkdtemp(join(tmpdir(), 'pardner-issues-'))
-    const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+    const repo = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
     resources.push({ directory, repo })
     const handle = source ? repo.import(save(source.handle.doc())) : repo.create(createWorkspaceData({ actors, genesis: testGenesis() }))
     return new Workspace({ repo, handle, replicaId: `replica-${resources.length}` })

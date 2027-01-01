@@ -23,7 +23,8 @@
   font-size: 87.5%;
   font-family: 'Monaspace Neon', ui-monospace, SFMono-Regular, Menlo, monospace;
   line-height: var(--leading-body);
-  color: #e5e5e5;
+  --text: #e5e5e5;
+  color: var(--text);
   background: #0a0a0a;
   --surface: #141414;
   --radius-control: 6px;
@@ -287,8 +288,7 @@ nav label {
 .workspace-filters > label {
   flex: 1 1 var(--filter-min);
 }
-.workspace-filter-toggle,
-.task-agent-runs > button {
+.workspace-filter-toggle {
   --chevron-stroke: 2px;
   align-items: center;
   gap: 6px;
@@ -960,6 +960,28 @@ nav label {
   line-height: var(--leading-caption);
   color: var(--muted);
 }
+.visually-hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* A name only an unverified record states: highlighted as a quotation, never a link, since it belongs to nobody yet. */
+.proposed-name {
+  font-style: italic;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  border-radius: 3px;
+  padding-inline: 0.15em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+@media (forced-colors: active) {
+  .proposed-name {
+    outline: 1px solid;
+  }
+}
 .event-signer {
   line-height: 1.45;
   color: var(--muted);
@@ -979,14 +1001,6 @@ nav label {
 .comment-changed {
   color: var(--warning);
   margin: 4px 0;
-}
-/* A signature normally arrives milliseconds after its change: say "pending" only once the wait is noticeable. */
-.event-signer[data-tone="pending"] {
-  animation: pardner-reveal 0s linear 1.5s both;
-}
-@keyframes pardner-reveal {
-  from { visibility: hidden; }
-  to { visibility: visible; }
 }
 .review-notice p {
   margin: 0 0 8px;
@@ -1009,6 +1023,14 @@ nav label {
   text-decoration-thickness: from-font;
   font: inherit;
   text-align: start;
+}
+/* People and machines stand out from the muted sentence by brightness; the underline marks the link. */
+.event .name-link {
+  color: var(--text);
+}
+/* The warning keeps its own color. */
+.event-signer .subject {
+  color: inherit;
 }
 .comment-byline > strong {
   min-inline-size: 0;
@@ -1255,8 +1277,7 @@ code, pre {
 .task-action-disclosure > summary:active {
   background: var(--surface);
 }
-.task-action-disclosure > summary > .chevron,
-.task-agent-runs > button > .chevron {
+.task-action-disclosure > summary > .chevron {
   inline-size: 1em;
   block-size: 1em;
 }
@@ -1464,82 +1485,6 @@ code, pre {
       background-color 0.12s ease,
       border-color 0.12s ease;
   }
-}
-.task-agent-runs {
-  margin-block-start: 24px;
-}
-.task-agent-runs > button {
-  display: inline-flex;
-}
-
-.task-agent-runs .control-session { padding: 10px 0; }
-.agent-setup .profile-heading { flex-direction: row; padding: 0; border: 0; }
-.control form {
-  display: grid;
-  gap: 10px;
-  margin: 16px 0;
-}
-.control-session {
-  padding: 18px 0;
-  border-bottom: 1px solid var(--line);
-}
-.control .notice,
-.control .error {
-  padding: 10px 15px;
-}
-.identity,
-.verdicts {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 4px 14px;
-}
-.identity dt,
-.verdicts dt {
-  color: var(--muted);
-}
-.identity dd,
-.verdicts dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.execution {
-  padding: 14px;
-  margin: 12px 0;
-  border: 1px solid var(--line);
-  background: var(--surface);
-}
-.state-label {
-  color: var(--accent);
-}
-.state-unknown,
-.state-blocked,
-.state-cancel_requested,
-.stale-label {
-  color: var(--warning);
-}
-.fresh-label {
-  color: var(--accent);
-}
-.output {
-  white-space: pre-wrap;
-  max-height: 320px;
-  overflow: auto;
-  padding: 10px;
-  background: #0a0a0a;
-}
-.control fieldset {
-  border: 1px solid var(--line);
-}
-.control .check {
-  display: flex;
-  flex-direction: row;
-  gap: 8px;
-  align-items: center;
-  justify-content: flex-start;
-}
-.control .check input {
-  width: auto;
-  margin: 0;
 }
 .issue-links {
   list-style: none;
@@ -2006,10 +1951,11 @@ form > .draft-restored { margin: 0; }
   .app[data-client] {
     --desktop-panel-width: clamp(480px, 50%, var(--panel-width));
   }
-  .app[data-client]:has(> .side-panel) .board-content > :not(.client-header, .new-task-fab) {
+  /* An attribute, not :has(> .side-panel): with :has, every key typed in the panel restyled the whole page. */
+  .app[data-client][data-panel-open] .board-content > :not(.client-header, .new-task-fab) {
     margin-inline-end: var(--desktop-panel-width);
   }
-  .app[data-client]:has(> .side-panel) nav > label {
+  .app[data-client][data-panel-open] nav > label {
     flex: 1 1 var(--filter-min);
     max-inline-size: var(--filter-width);
   }

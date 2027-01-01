@@ -5,8 +5,11 @@ import { spawnSync } from 'node:child_process'
 import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { REGISTRY_VERSION } from '../lib/client-registry.js'
 import { startClient } from '../lib/client-service.js'
 import { MACHINE_KEY_FILE } from '../lib/machine-key.js'
+import { SCHEMA_VERSION } from '../shared/domain-vocab.js'
 import { isMachineId } from '../shared/identity.js'
 import { acquireStorageLease } from '../lib/storage-lease.js'
 import { operatorClient, snapshot } from '../support/client-directory.js'
@@ -118,21 +121,23 @@ test('client directories from earlier versions, including the version before DID
       assert.deepEqual(after, before)
     }
     await rm(join(beforeDids[1], lock))
-    const beforeOutcomes = join(root, 'version-five')
-    await (await operatorClient(beforeOutcomes)).service.stop()
-    const rewriteVersion = `import { DatabaseSync } from 'node:sqlite'
-      const database = new DatabaseSync(${JSON.stringify(join(beforeOutcomes, 'client.sqlite'))})
-      database.prepare('UPDATE registry SET value = json_set(value, ?, 5) WHERE id = 1').run('$.version')
-      database.close()`
-    const patched = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', rewriteVersion], { encoding: 'utf8' })
-    assert.equal(patched.status, 0, patched.stderr)
+    // Version 5 from before task outcomes, and version 6 from before boards kept their own signatures.
+    const recent = []
+    for (const version of [5, 6]) {
+      const directory = join(root, `version-${version}`)
+      await (await operatorClient(directory)).service.stop()
+      const database = new DatabaseSync(join(directory, 'client.sqlite'))
+      database.prepare('UPDATE registry SET value = json_set(value, ?, ?) WHERE id = 1').run('$.version', version)
+      database.close()
+      recent.push(directory)
+    }
     const directories = [await prior('clean'), await prior('unclean', true), await keyedPrior('version-two'), await keyedPrior('version-two-unclean', true),
       await keyedPrior('version-three', false, 3), await keyedPrior('version-three-unclean', true, 3)]
     assert.ok((await readdir(directories[1])).includes('client.sqlite-wal'), 'the unclean registry keeps its write-ahead log')
     assert.ok((await readdir(directories[3])).includes('client.sqlite-wal'), 'the unclean version 2 registry keeps its write-ahead log')
     assert.ok((await readdir(directories[5])).includes('client.sqlite-wal'), 'the unclean version 3 registry keeps its write-ahead log')
     assert.ok((await readdir(beforeDids[1])).includes('client.sqlite-wal'), 'the no-lock version 4 registry still has its write-ahead log')
-    for (const directory of [...directories, ...beforeDids, beforeOutcomes]) {
+    for (const directory of [...directories, ...beforeDids, ...recent]) {
       const before = await snapshot(directory)
       await assert.rejects(startClient({ directory, port: 0 }), { code: 'INCOMPATIBLE_SCHEMA', message: /left unchanged.*fresh data directory/s })
       const after = await snapshot(directory)
@@ -145,4 +150,8 @@ test('client directories from earlier versions, including the version before DID
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('the registry version is raised with the board schema, so a directory whose boards no longer open is refused as a whole', () => {
+  assert.deepEqual({ REGISTRY_VERSION, SCHEMA_VERSION }, { REGISTRY_VERSION: 7, SCHEMA_VERSION: 16 })
 })

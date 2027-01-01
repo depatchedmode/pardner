@@ -3,7 +3,7 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { request, createServer as createHttpServer } from 'node:http'
+import { request } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket } from 'ws'
 import { cbor } from '@automerge/automerge-repo'
@@ -140,93 +140,22 @@ async function expectWebSocketOpen(url, options = {}) {
   })
 }
 
-it('requires an API token unless insecure local mode is enabled', () => {
-  assert.throws(
-    () => withTempServer({ apiToken: '', allowInsecureLocal: false }, () => {}),
-    /PARDNER_API_TOKEN is required/
-  )
-
-  assert.doesNotThrow(() => withTempServer({ apiToken: '', allowInsecureLocal: true }, () => {}))
+it('needs its API token and listens only on this computer', async () => {
+  for (const apiToken of [undefined, '']) assert.throws(() => withTempServer({ apiToken }, () => {}), /needs its private API token/)
+  await withStartedServer({}, async server => {
+    for (const listener of [server.httpServer, server.wsHttpServer]) assert.equal(listener.address().address, '127.0.0.1')
+  })
 })
 
-for (const host of ['', '0.0.0.0', '::', '192.168.1.5', '2001:db8::1', 'localhost', 'local.example', '127.1', '127.0.0.1.example', '::ffff:192.168.1.5']) {
-  it(`rejects unauthenticated bind configuration for ${JSON.stringify(host)}`, () => {
-    for (const overrides of [
-      { host, apiToken: '', allowInsecureLocal: true },
-      { apiToken: undefined, env: { PARDNER_API_TOKEN: '', PARDNER_ALLOW_INSECURE_LOCAL: '1', PARDNER_BIND_HOST: host } },
-    ]) {
-      assert.throws(() => withTempServer(overrides, () => {}), /numeric loopback/)
-    }
-  })
-}
-
-for (const host of ['127.0.0.1', '::1']) {
-  it(`serves insecure HTTP/UI on loopback but admits another machine only through the handshake on ${host}`, async () => {
-    await withStartedServer({ host, apiToken: '', allowInsecureLocal: true }, async server => {
-      assert.equal(server.httpServer.address().address, host)
-      assert.equal(server.wsHttpServer.address().address, host)
-      const authority = host.includes(':') ? `[${host}]` : host
-      assert.equal((await fetch(`http://${authority}:${server.httpPort}/automerge/doc`)).status, 200)
-      await expectHandshakeRefusal(`ws://${authority}:${server.wsPort}/automerge`)
-      ;(await memberSocket(server)).terminate()
-      ;(await expectWebSocketOpen(`ws://${authority}:${server.wsPort}/`)).terminate()
-    })
-  })
-}
-
-it('accepts scoped tickets and the opted-in legacy UI token on IPv6', async () => {
-  await withStartedServer({ host: '::1', allowLegacyWsQueryToken: true }, async server => {
-    for (const path of [`/?ticket=${await mintWsTicket(server)}`, `/?token=${TEST_TOKEN}`]) {
-      const socket = await expectWebSocketOpen(wsUrl(server, path))
-      socket.terminate()
-    }
+it('admits another machine only through the handshake, and takes the API token only as a header', async () => {
+  await withStartedServer({}, async server => {
     ;(await memberSocket(server)).terminate()
-    // The API token is no proof on the native socket, and neither is a UI ticket: only the handshake admits a machine.
-    await expectHandshakeRefusal(`ws://[::1]:${server.wsPort}/automerge?token=${TEST_TOKEN}`)
-    await expectHandshakeRefusal(`ws://[::1]:${server.wsPort}/automerge?ticket=${await mintWsTicket(server)}`)
+    await expectHandshakeRefusal(wsUrl(server, '/automerge'))
+    await expectHandshakeRefusal(wsUrl(server, `/automerge?token=${TEST_TOKEN}`))
+    await expectHandshakeRefusal(wsUrl(server, `/automerge?ticket=${await mintWsTicket(server)}`))
+    assert.equal((await requestWebSocketUpgrade(wsUrl(server, `/?token=${TEST_TOKEN}`), { origin: 'http://allowed.example' })).statusCode, 401)
+    assert.equal((await fetch(httpUrl(server, `/automerge/doc?token=${TEST_TOKEN}`))).status, 401)
   })
-})
-
-it('rechecks changed configuration before startup and at each listener', async () => {
-  const directory = createTempDir('pardner-bind-')
-  const server = createServer(directory, { apiToken: '', allowInsecureLocal: true })
-  const listener = createHttpServer()
-  try {
-    server.host = '0.0.0.0'
-    await assert.rejects(server.start(), /numeric loopback/)
-    assert.equal(server.httpServer, null)
-    await assert.rejects(server.listen(listener, 0, '0.0.0.0'), /numeric loopback/)
-    assert.equal(listener.listening, false)
-  } finally {
-    await server.stop()
-    cleanupTempDir(directory)
-  }
-})
-
-it('preserves token enforcement on an explicit wildcard bind', async () => {
-  await withStartedServer({ host: '0.0.0.0' }, async server => {
-    assert.equal(server.httpServer.address().address, '0.0.0.0')
-    assert.equal((await fetch(`http://127.0.0.1:${server.httpPort}/automerge/doc`)).status, 401)
-    assert.equal((await fetch(`http://127.0.0.1:${server.httpPort}/automerge/doc`, {
-      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
-    })).status, 200)
-    assert.equal((await requestWebSocketUpgrade(`http://127.0.0.1:${server.wsPort}/`)).statusCode, 401)
-    // Another machine's socket opens, but only the machine handshake admits it.
-    await expectHandshakeRefusal(`ws://127.0.0.1:${server.wsPort}/automerge`)
-  })
-})
-
-it('binds to loopback by default', () => {
-  withTempServer({}, server => {
-    assert.equal(server.host, '127.0.0.1')
-  })
-})
-
-it('rejects wildcard origin configuration', () => {
-  assert.throws(
-    () => withTempServer({ allowedOrigins: '*' }, () => {}),
-    /Wildcard "\*" is not supported/
-  )
 })
 
 it('allows authorized GET requests and allowlisted preflight requests', async () => {
@@ -302,84 +231,6 @@ it('rejects unauthorized HTTP requests and accepts authorized ones', async () =>
   })
 })
 
-it('binds standalone operations and delivery leases to Actor credentials', async () => {
-  await withStartedServer({ actors: [], actorCredentials: true, actorCredentialKey: '11'.repeat(32) }, async server => {
-    const post = async (token, path, body) => {
-      const response = await fetch(httpUrl(server, path), { method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      return { response, value: await response.json() }
-    }
-    const operation = (token, actorId, operationId, type, payload) =>
-      post(token, '/automerge/operations', { actorId, operationId, type, payload })
-
-    const bootstrap = await operation(TEST_TOKEN, 'alice', 'register-alice', 'actor.register',
-      { id: 'alice', handle: 'alice', kind: 'human' })
-    assert.equal(bootstrap.response.status, 200)
-    const aliceToken = bootstrap.value.actorCredential.token
-    assert.equal(aliceToken, server.actorToken('alice'))
-    const [prefix, encoded, signature] = aliceToken.split('.')
-    const noncanonical = await operation(`${prefix}.${encoded}=.${signature}`, 'alice', 'encoded-task', 'task.create', { title: 'Encoded token' })
-    assert.equal(noncanonical.response.status, 401)
-    assert.equal(noncanonical.value.code, 'AUTH_REQUIRED')
-
-    const registered = await operation(TEST_TOKEN, 'alice', 'register-builder', 'actor.register',
-      { id: 'builder', handle: 'builder', kind: 'agent' })
-    assert.equal(registered.response.status, 200)
-    const builderToken = registered.value.actorCredential.token
-    assert.notEqual(builderToken, aliceToken)
-    // An Actor credential cannot mint another identity, such as a human to accept its own work.
-    for (const [token, author] of [[builderToken, 'builder'], [aliceToken, 'alice']]) {
-      const puppet = await operation(token, author, `puppet-${author}`, 'actor.register', { id: 'puppet', handle: 'puppet', kind: 'human' })
-      assert.equal(puppet.response.status, 403)
-      assert.equal(puppet.value.code, 'FORBIDDEN')
-      assert.equal(puppet.value.actorCredential, undefined)
-    }
-
-    const own = await operation(aliceToken, 'alice', 'alice-task', 'task.create', { title: 'Authenticated author' })
-    assert.equal(own.response.status, 200)
-    assert.equal(own.value.actorId, 'alice')
-
-    for (const attempt of [
-      () => operation(aliceToken, 'builder', 'forged-task', 'task.create', { title: 'Forged author' }),
-      () => post(aliceToken, '/automerge/deliveries/claim', { actorId: 'builder', requestId: 'forged-claim' }),
-      () => post(aliceToken, '/automerge/deliveries/ack', { actorId: 'builder', mentionId: 'missing', claimToken: 'forged' }),
-      () => post(aliceToken, '/automerge/deliveries/release', { actorId: 'builder', mentionId: 'missing', claimToken: 'forged' }),
-      async () => {
-        const response = await fetch(httpUrl(server, '/automerge/deliveries?actor=builder'),
-          { headers: { Authorization: `Bearer ${aliceToken}` } })
-        return { response, value: await response.json() }
-      },
-    ]) {
-      const denied = await attempt()
-      assert.equal(denied.response.status, 403)
-      assert.equal(denied.value.code, 'ACTOR_MISMATCH')
-    }
-
-    const serviceSpoof = await operation(TEST_TOKEN, 'alice', 'service-task', 'task.create', { title: 'Shared token' })
-    assert.equal(serviceSpoof.response.status, 403)
-    assert.equal(serviceSpoof.value.code, 'FORBIDDEN')
-    const serviceUnknown = await operation(TEST_TOKEN, 'nobody', 'service-unknown', 'task.create', { title: 'Shared token' })
-    assert.equal(serviceUnknown.response.status, 400)
-    assert.equal(serviceUnknown.value.code, 'UNKNOWN_ACTOR')
-    const actors = await fetch(httpUrl(server, '/automerge/doc'), { headers: { Authorization: `Bearer ${TEST_TOKEN}` } })
-    assert.deepEqual(Object.keys((await actors.json()).doc.actors).sort(), ['alice', 'builder'])
-    const actorAdministration = await fetch(httpUrl(server, '/automerge/membership'),
-      { headers: { Authorization: `Bearer ${aliceToken}` } })
-    assert.equal(actorAdministration.status, 403)
-    assert.equal((await actorAdministration.json()).code, 'FORBIDDEN')
-    const ownQueue = await post(builderToken, '/automerge/deliveries/claim', { requestId: 'builder-claim' })
-    assert.equal(ownQueue.response.status, 200)
-    assert.equal(ownQueue.value.claimed, false)
-  })
-})
-
-it('does not allow legacy query tokens on HTTP requests', async () => {
-  await withStartedServer({ allowLegacyWsQueryToken: true }, async server => {
-    const response = await fetch(httpUrl(server, `/automerge/doc?token=${TEST_TOKEN}`))
-    assert.equal(response.status, 401)
-  })
-})
-
 it('rejects unauthorized websocket upgrades before the socket opens', async () => {
   await withStartedServer({}, async server => {
     const result = await requestWebSocketUpgrade(wsUrl(server), {
@@ -404,7 +255,7 @@ it('rejects disallowed websocket origins before the socket opens', async () => {
 })
 
 it('consumes websocket tickets after a single successful use and rejects expired tickets', async () => {
-  await withStartedServer({ wsTicketTtlMs: 25 }, async server => {
+  await withStartedServer({ wsTicketTtlMs: 1000 }, async server => {
     const ticketResponse = await fetch(httpUrl(server, '/automerge/ws-ticket'), {
       method: 'POST',
       headers: {
@@ -436,32 +287,12 @@ it('consumes websocket tickets after a single successful use and rejects expired
     })
     const secondTicket = (await secondTicketResponse.json()).ticket
 
-    await delay(40)
+    await delay(1100)
 
     const expiredConnection = await requestWebSocketUpgrade(wsUrl(server, `/?ticket=${secondTicket}`), {
       origin: 'http://allowed.example',
     })
     assert.equal(expiredConnection.statusCode, 401)
-  })
-})
-
-it('allows legacy websocket query tokens only when the compatibility flag is enabled', async () => {
-  await withStartedServer({ allowLegacyWsQueryToken: false }, async disabledServer => {
-    const disabledResult = await requestWebSocketUpgrade(
-      wsUrl(disabledServer, `/?token=${TEST_TOKEN}`),
-      {
-        origin: 'http://allowed.example',
-      }
-    )
-    assert.equal(disabledResult.statusCode, 401)
-  })
-
-  await withStartedServer({ allowLegacyWsQueryToken: true }, async enabledServer => {
-    const enabledSocket = await expectWebSocketOpen(wsUrl(enabledServer, `/?token=${TEST_TOKEN}`), {
-      origin: 'http://allowed.example',
-    })
-    enabledSocket.close()
-    await once(enabledSocket, 'close')
   })
 })
 

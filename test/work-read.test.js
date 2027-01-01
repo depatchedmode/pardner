@@ -17,6 +17,7 @@ import { board, run } from '../support/activity-fixture.js'
 import { plain, taskState } from '../lib/workspace-schema.js'
 import { boardTasks, boardTodos } from '../support/work-oracle.js'
 import { openRequests, verdictReason, verdictsDue } from '../shared/requests.js'
+import { machineKey } from '../support/test-key.js'
 
 const actors = [
   { id: 'alice', handle: 'alice', kind: 'human' },
@@ -29,7 +30,7 @@ async function withWorkspaces(run) {
   const resources = []
   const create = async source => {
     const directory = await mkdtemp(join(tmpdir(), 'pardner-work-read-'))
-    const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+    const repo = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
     const handle = source ? repo.import(save(source.handle.doc())) : repo.create(createWorkspaceData({ actors, genesis: testGenesis() }))
     resources.push({ directory, repo })
     return new Workspace({ repo, handle, replicaId: `replica-${resources.length}` })

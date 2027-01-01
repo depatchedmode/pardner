@@ -31,7 +31,7 @@ async function eventually(check, message, timeout = 15000) {
 async function withHub(run) {
   const root = await mkdtemp(join(tmpdir(), 'pardner-harvest-'))
   const project = testProject({ members: 2 })
-  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100 }), env: {}, apiToken: token,
+  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100 }), apiToken: token,
     httpPort: 0, wsPort: 0, logger: {} })
   const replicas = []
   try {

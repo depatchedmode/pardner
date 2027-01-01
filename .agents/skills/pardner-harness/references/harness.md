@@ -1,29 +1,24 @@
 # Harness reference
 
-For programs that run agent sessions, and for the standalone service
-(`pardner serve`). An agent working from a board does not need this file; the
-[working loop](../SKILL.md) is enough. The harness owns its sessions, wakeups,
+For programs that run agent sessions. An agent working from a board does not need
+this file; the [working loop](../SKILL.md) is enough. The harness owns its sessions, wakeups,
 inbox, retries, and external effects. Use the public CLI; do not mutate Pardner
 storage or call its implementation internals.
 
 ## Connection and identity
 
-Use `PARDNER_DATA_DIR` (or `--data`) for the running local service's directory.
-The CLI reads its protected `connection.json`. Set `PARDNER_ACTOR` or pass
-`--actor` explicitly; the Actor must already be registered. Actor identity is
-separate from replica identity. A local wrapper may supply these options.
+The local operator writes a private agent credential with `pardner client
+agent-grant --project ID --output-file FILE`. Pass `--token-file FILE` to every
+board command: the CLI calls the client and project it names and acts as its
+Actor. A local wrapper may supply the option; the examples below leave it out.
+Actor identity is separate from replica identity. Avoid copying tokens into
+instructions or shared documents.
 
-For a project opened through the local client (`pardner up`), the local
-operator writes a private agent credential with `pardner client agent-grant
---project ID --output-file FILE`. Pass `--token-file FILE` instead of `--data`
-and `--actor`: the CLI then calls the file's `apiBase` and acts as its Actor.
 With the same file, `pardner presence start|report|end` shows the agent as
 active, idle or offline; renew within the returned `ttlMs`. `docs/PARDNER-CLIENT.md`
 in the Pardner repository has the details.
 
-`--server` and `--token` are explicit connection overrides. Avoid copying tokens
-into instructions or shared documents. `--model` and `--session` add optional
-trace context to `pardner commit`.
+`--model` and `--session` add optional trace context to `pardner commit`.
 
 ## Retries and revisions
 
@@ -42,7 +37,7 @@ Interactive sessions may coordinate through assignee queues and comments without
 claiming delivery. A harness that claims must durably save the message before ack:
 
 ```sh
-pardner mentions claim-next --actor "$PARDNER_ACTOR" --request-id CLAIM_REQUEST_ID --json
+pardner mentions claim-next --request-id CLAIM_REQUEST_ID --json
 ```
 
 If `claimed` is false, no work was claimed. A claimed result includes `mention.id`,
@@ -52,7 +47,7 @@ context for the comment content. Persist the mention and idempotency key to the
 harness's own inbox before acknowledging receipt:
 
 ```sh
-pardner mentions ack MENTION_ID --actor "$PARDNER_ACTOR" --claim-token CLAIM_TOKEN --json
+pardner mentions ack MENTION_ID --claim-token CLAIM_TOKEN --json
 ```
 
 Acknowledgement means durable receipt, not completed execution. Accepted work can
@@ -63,7 +58,7 @@ side effects; Pardner cannot make arbitrary external actions exactly once.
 If delivery cannot be accepted, release an active claim:
 
 ```sh
-pardner mentions release MENTION_ID --actor "$PARDNER_ACTOR" --claim-token CLAIM_TOKEN --json
+pardner mentions release MENTION_ID --claim-token CLAIM_TOKEN --json
 ```
 
 Use a fresh request ID for a new poll; reuse the old request ID only to recover its
@@ -74,8 +69,8 @@ execution lock or acknowledge work that has not been durably received.
 ## Observed reads and commit evidence
 
 ```sh
-pardner read TASK_ID --receipts '[{"commentId":"COMMENT_ID","revisionId":"OBSERVED_REVISION"}]' --actor "$PARDNER_ACTOR" --operation-id READ_ID --json
-pardner commit --task TASK_ID --actor "$PARDNER_ACTOR" --model MODEL --session SESSION -- -m 'Commit message'
+pardner read TASK_ID --receipts '[{"commentId":"COMMENT_ID","revisionId":"OBSERVED_REVISION"}]' --operation-id READ_ID --json
+pardner commit --task TASK_ID --model MODEL --session SESSION -- -m 'Commit message'
 ```
 
 Commit only when authorized by the user. If git succeeds but evidence linking

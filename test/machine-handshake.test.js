@@ -1,4 +1,4 @@
-import crypto, { createPrivateKey } from 'node:crypto'
+import crypto, { createHash, createPrivateKey } from 'node:crypto'
 import { syncBuiltinESMExports } from 'node:module'
 import { channel, channelSecrets, deriveChannel, ephemeralKey, FRAME } from '../lib/machine-channel.js'
 
@@ -7,10 +7,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket, WebSocketServer } from 'ws'
 import {
-  aheadOf, answerHello, checkpointValid, createHello, HandshakeError, initiateHandshake, newRun, readConfirm, readHello, readReply, refusalFrame, respondHandshake,
-  sessionId, signCheckpoint, signRequest,
+  aheadOf, answerHello, checkpointValid, confirmHolding, createHello, HandshakeError, initiateHandshake, newRun, readConfirm, readHello, readReply, refusalFrame, respondHandshake,
+  sessionId, signCheckpoint, signRequest, welcomeBeyond,
 } from '../lib/machine-handshake.js'
 import { SEQUENCE_WINDOW, SessionClient, SessionServer } from '../lib/machine-session.js'
 import { computeMembership } from '../lib/membership.js'
@@ -90,6 +91,136 @@ test('the exchange over a socket admits a member and offers records only after b
     assert.equal(result.responder.machineId, project.owner.machineId)
     assert.equal(result.records.length, project.all.length)
   } finally { await pair.close() }
+})
+
+const ids = records => [...new Set(records.map(record => record.recordId))].sort()
+
+test('a member gets only the records it does not hold, and still judges both machines itself', async () => {
+  const project = testProject({ members: 40 })
+  const all = project.all, extra = project.remove(project.stranger)
+  for (const [name, known, least, most] of [
+    ['every record, in any order', [...all].reverse(), 0, 0],
+    ['one record behind', all.slice(0, -1), 1, 1],
+    ['one record ahead', [...all, extra], 0, 0],
+    ['a first join', [], all.length, all.length],
+  ]) {
+    const pair = await socketPair()
+    try {
+      const responding = respondHandshake(pair.socket, { key: project.owner, projectId: project.projectId, role: 'hub', acceptRoute: () => true,
+        admit: async () => ({ records: all, documentUrl: 'automerge:x' }) })
+      const result = await initiateHandshake(pair.client, { key: project.keys[0], projectId: project.projectId, route: ROUTE, role: 'replica', knownRecords: () => known })
+      await responding
+      assert.ok(result.records.length >= least && result.records.length <= most, `${name}: ${result.records.length} of ${all.length} records`)
+      assert.deepEqual(ids([...known.filter(record => record !== extra), ...result.records]), ids(all), name)
+      assert.equal(result.documentUrl, 'automerge:x')
+    } finally { await pair.close() }
+  }
+  // A machine whose own records do not admit it is refused by its own check, even if a false claim silenced the hub's.
+  const without = all.filter(record => record.machineId !== project.keys[0].machineId)
+  const pair = await socketPair()
+  try {
+    respondHandshake(pair.socket, { key: project.owner, projectId: project.projectId, role: 'hub', acceptRoute: () => true, admit: async () => ({ records: without }) }).catch(() => {})
+    await assert.rejects(initiateHandshake(pair.client, { key: project.keys[0], projectId: project.projectId, route: ROUTE, role: 'replica', knownRecords: () => without }), { code: 'NOT_MEMBER' })
+  } finally { await pair.close() }
+})
+
+const logRecord = index => ({ recordId: createHash('sha256').update(String(index)).digest('hex') })
+
+test('whatever either side lacks, a member is sent exactly the records it does not hold', () => {
+  const log = Array.from({ length: 6000 }, (_, index) => logRecord(index))
+  let seed = 1
+  const random = () => (seed = seed * 48271 % 2147483647) / 2147483647
+  for (const size of [1, 2, 9, 500, 4000, 6000]) {
+    for (const [hubLacks, memberLacks] of [[0, 0], [0, 0.01], [0.01, 0], [0.01, 0.01], [0.5, 0.5], [0, 0.99]]) {
+      const hub = log.slice(0, size).filter(() => random() >= hubLacks), member = log.slice(0, size).filter(() => random() >= memberLacks)
+      const held = new Set(member)
+      assert.deepEqual(welcomeBeyond({ records: hub }, confirmHolding({}, member, 'a').holds, 'a').records, hub.filter(record => !held.has(record)),
+        `${size} records, hub lacks ${hubLacks}, member lacks ${memberLacks}`)
+    }
+  }
+})
+
+/** `holds` as docs/PARDNER-CHANNEL-SPEC.md describes it, written apart from the implementation. */
+const specHolds = (records, session) => Buffer.from(records.map(record =>
+  createHash('sha256').update(`pardner/records-held/v1${session}${record.recordId}`).digest('hex').slice(0, 16)).join(''), 'hex').toString('base64url')
+
+test('held records are named as the channel spec says, differently in each session, and at most 8,000 of them', () => {
+  const { all } = testProject({ members: 20 })
+  const { holds } = confirmHolding({}, all, 'one')
+  assert.equal(holds, specHolds(all, 'one'))
+  assert.deepEqual(welcomeBeyond({ records: all }, holds, 'one').records, [])
+  assert.deepEqual(welcomeBeyond({ records: all }, holds, 'two').records, all, 'names from another session name nothing')
+  const long = Array.from({ length: 8001 }, (_, index) => logRecord(index))
+  const most = confirmHolding({}, long, 'one').holds
+  assert.ok(most.length < 90000, 'the confirmation fits an HTTP request')
+  assert.deepEqual(welcomeBeyond({ records: long }, most, 'one').records, [long[8000]])
+  assert.deepEqual(welcomeBeyond({ records: long }, specHolds(long, 'one'), 'one').records, long, 'a longer claim is not read')
+})
+
+test('a confirmation whose held records cannot be read gets every record', () => {
+  const { all } = testProject({ members: 3 })
+  const welcome = { records: all }, { holds } = confirmHolding({}, all, 'one')
+  assert.deepEqual(welcomeBeyond(welcome, holds, 'one').records, [])
+  for (const unread of [undefined, null, 5, {}, [], '', 'AAAA', holds.slice(0, -4), `${holds}!`, `!${holds}`, `${holds} `, `${holds}=`, '!'.repeat(holds.length)]) {
+    assert.deepEqual(welcomeBeyond(welcome, unread, 'one').records, all, String(unread).slice(0, 20))
+  }
+  assert.equal(Object.hasOwn(confirmHolding({}, [], 'one'), 'holds'), false)
+})
+
+test('a responder this machine does not know is not told which records it holds', async () => {
+  const project = testProject({ members: 2 })
+  for (const [responder, told] of [[project.stranger, false], [project.owner, true]]) {
+    const pair = await socketPair(), offers = []
+    try {
+      const responding = respondHandshake(pair.socket, { key: responder, projectId: project.projectId, role: 'hub', acceptRoute: () => true,
+        admit: async () => ({ records: project.all }) }).catch(() => {})
+      const opening = initiateHandshake(pair.client, { key: project.keys[0], projectId: project.projectId, route: ROUTE, role: 'replica', knownRecords: () => project.all,
+        membershipWith: offered => { offers.push(offered.length); return computeMembership([...project.all, ...offered], { projectId: project.projectId }) } })
+      if (told) await opening
+      else await assert.rejects(opening, { code: 'RESPONDER_NOT_MEMBER' })
+      await responding
+      // A responder that was told sends no records back; one that was not sends them all.
+      assert.equal(offers.at(-1), told ? 0 : project.all.length)
+    } finally { await pair.close() }
+    const { client, route } = sessions(project, { responder })
+    const { send } = client, sent = []
+    client.knownRecords = async () => project.all
+    client.send = (url, request) => { if (url === `${route}/session/confirm`) sent.push(request.body.confirm); return send(url, request) }
+    await client.request('/people').catch(() => {})
+    assert.equal(sent.length, 1)
+    assert.equal(Object.hasOwn(sent[0], 'holds'), told)
+  }
+})
+
+test('a responder that saved records show was removed gets no confirmation over HTTP, even when it is the one expected', async () => {
+  const project = testProject({ members: 2 })
+  const { client, route } = sessions(project, { responder: project.keys[1] })
+  const { send } = client, sent = []
+  client.send = (url, request) => { sent.push(url); return send(url, request) }
+  client.knownRecords = async () => [...project.all, project.remove(project.keys[1])]
+  for (const expected of [project.keys[1].machineId, null]) {
+    client.expectedResponder = expected
+    await assert.rejects(client.request('/people'), { code: 'HUB_UNAVAILABLE', message: /was removed/ })
+  }
+  assert.deepEqual(sent, [`${route}/session`, `${route}/session`])
+})
+
+test('a removal saved while the responder answers a confirmation still stops the HTTP session', async () => {
+  for (const removed of [0, 1]) {
+    const project = testProject({ members: 2 })
+    const { client, requests, route } = sessions(project, { responder: project.keys[1] })
+    const { send } = client
+    let known = project.all
+    client.knownRecords = async () => known
+    client.send = async (url, request) => {
+      const answer = await send(url, request)
+      if (url === `${route}/session/confirm`) known = [...project.all, project.remove(project.keys[removed])]
+      return answer
+    }
+    await assert.rejects(client.request('/people'), { code: 'HUB_UNAVAILABLE' })
+    assert.equal(requests.length, 0)
+    assert.equal(client.current, null)
+  }
 })
 
 test('a restore cannot obtain records with a different member key or a removed pinned key', async () => {
@@ -249,6 +380,48 @@ test('reopening a signed HTTP session checks the pin before confirming or retryi
   assert.equal((await client.request('/people')).caller, project.keys[0].machineId)
 })
 
+test('requests that share a session the responder dropped all go on in the next one', { timeout: 10000 }, async () => {
+  const project = testProject()
+  const { client, server, requests } = sessions(project)
+  await client.request('/people')
+  server.clear()
+  const send = client.send
+  let hellos = 0
+  client.send = async (url, request) => {
+    const answer = await send(url, request)
+    if (url.endsWith('/session')) hellos++
+    // The second refusal arrives while the first request opens the next session, the third once it is open.
+    if (answer.body.code === 'SESSION_UNKNOWN') await delay({ '/people': 0, '/machines': 1, '/records': 60 }[url.slice(client.route.length)])
+    if (url.endsWith('/confirm')) await delay(30)
+    return answer
+  }
+  const before = requests.length
+  const answers = await Promise.all([client.request('/people'), client.request('/machines'), client.request('/records', { method: 'POST', body: { records: [] } })])
+  assert.deepEqual(answers.map(({ caller }) => caller), Array(3).fill(project.keys[0].machineId))
+  assert.equal(hellos, 1, 'one new session serves them all')
+  assert.equal(requests.length - before, 6, 'each request was refused once and sent once more')
+  // A request still held here, before it is sent, when another one opens the next session goes on in that one too.
+  server.clear()
+  let held = 0
+  client.send = async (url, request) => {
+    if (url.endsWith('/machines') && !held++) await delay(100)
+    client.checkUnsent(request.dispatcher)
+    return send(url, request)
+  }
+  const [, late] = await Promise.all([client.request('/people'), client.request('/machines')])
+  assert.equal(late.caller, project.keys[0].machineId)
+  assert.equal(held, 2)
+  // A session that this client gave up itself, because the route changed, is not opened again.
+  server.clear()
+  client.send = async (url, request) => {
+    const answer = await send(url, request)
+    if (answer.body.code === 'SESSION_UNKNOWN') client.reset()
+    return answer
+  }
+  await assert.rejects(client.request('/people'), { code: 'HUB_UNAVAILABLE' })
+  assert.equal(client.opening, null)
+})
+
 test('a gateway failure discards the session and a delayed signed answer cannot complete an old save check', { timeout: 10000 }, async () => {
   const project = testProject()
   const { client, requests } = sessions(project)
@@ -391,6 +564,19 @@ test('both signed HTTP handshake steps require status 200 and recover on the nex
     assert.equal(requests.length, 0)
     unexpected = false
     assert.equal((await client.request('/people')).caller, project.keys[0].machineId)
+  }
+})
+
+test('an HTTP session, like a socket, is opened with only the records the member lacks', async () => {
+  const project = testProject({ members: 40 })
+  const all = project.all
+  for (const [known, least, most] of [[all, 0, 0], [all.slice(0, -1), 1, 1], [[], all.length, all.length]]) {
+    const { client } = sessions(project)
+    client.knownRecords = async () => known
+    let welcomed = null
+    client.onWelcome = welcome => { welcomed = welcome.records }
+    assert.equal((await client.request('/people')).caller, project.keys[0].machineId)
+    assert.ok(welcomed.length >= least && welcomed.length <= most, `${welcomed.length} of ${all.length} records`)
   }
 })
 

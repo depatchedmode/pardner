@@ -16,84 +16,59 @@ function random(seed) {
 
 const head = n => n.toString(16).padStart(64, '0')
 const BOARD = [head(1)]
-const SIGNED = [head(2)]
 
 function begin(overrides = {}) {
-  return ackStep(ACK_IDLE, { type: 'begin', heads: BOARD, signatureHeads: SIGNED, savedLocally: true, signaturesUnwritten: false, ...overrides })
+  return ackStep(ACK_IDLE, { type: 'begin', heads: BOARD, savedLocally: true, ...overrides })
 }
 
 function checking() {
-  return ackStep(begin().state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD, hubSignatureHeads: SIGNED } })
+  return ackStep(begin().state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD } })
 }
 
 function confirming() {
-  return ackStep(checking().state, { type: 'held', heads: BOARD, board: true, signatures: true })
+  return ackStep(checking().state, { type: 'held', heads: BOARD, board: true })
 }
 
 describe('ackStep', () => {
-  it('asks for nothing while a signature is unwritten', () => {
-    assert.throws(() => begin({ signaturesUnwritten: true }), { code: 'SIGNATURES_UNWRITTEN' })
-  })
-
   it('saves locally before asking the hub, and asks about the heads captured at begin', () => {
     const first = begin({ savedLocally: false })
     assert.deepEqual(first.actions, [{ type: 'save' }])
     const second = ackStep(first.state, { type: 'saved' })
-    assert.deepEqual(second.actions, [{ type: 'request', heads: BOARD, signatureHeads: SIGNED }])
-  })
-
-  it('leaves the signature heads out of the request without a signature document', () => {
-    const { actions } = begin({ signatureHeads: null })
-    assert.deepEqual(actions, [{ type: 'request', heads: BOARD }])
-  })
-
-  it('without a signature document, needs and checks only the board heads, and records no signature heads', () => {
-    let step = begin({ signatureHeads: null })
-    step = ackStep(step.state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD } })
-    assert.deepEqual(step.actions, [{ type: 'check', hubHeads: BOARD }])
-    // The runtime has no signature document to check, so what it reports for one decides nothing.
-    step = ackStep(step.state, { type: 'held', heads: BOARD, board: true, signatures: false })
-    assert.deepEqual(step.actions, [{ type: 'persist' }])
-    step = ackStep(step.state, { type: 'persisted', current: true, removed: false, heads: BOARD, signatureHeads: null })
-    assert.deepEqual(step.actions, [{ type: 'record', heads: BOARD, signatureHeads: null }, { type: 'done', clearError: true }])
+    assert.deepEqual(second.actions, [{ type: 'request', heads: BOARD }])
   })
 
   it('records the requested heads after the hub acknowledges and both saves complete', () => {
     let step = begin()
-    step = ackStep(step.state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD, hubSignatureHeads: SIGNED } })
-    assert.deepEqual(step.actions, [{ type: 'check', hubHeads: BOARD, hubSignatureHeads: SIGNED }])
-    step = ackStep(step.state, { type: 'held', heads: BOARD, board: true, signatures: true })
+    step = ackStep(step.state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD } })
+    assert.deepEqual(step.actions, [{ type: 'check', hubHeads: BOARD }])
+    step = ackStep(step.state, { type: 'held', heads: BOARD, board: true })
     assert.deepEqual(step.actions, [{ type: 'persist' }])
-    step = ackStep(step.state, { type: 'persisted', current: true, removed: false, heads: BOARD, signatureHeads: SIGNED })
-    assert.deepEqual(step.actions, [{ type: 'record', heads: BOARD, signatureHeads: SIGNED }, { type: 'done', clearError: true }])
+    step = ackStep(step.state, { type: 'persisted', current: true, removed: false, heads: BOARD })
+    assert.deepEqual(step.actions, [{ type: 'record', heads: BOARD }, { type: 'done', clearError: true }])
   })
 
   it('does not let an acknowledgement clear work made after begin', () => {
     let step = begin()
-    step = ackStep(step.state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD, hubSignatureHeads: SIGNED } })
-    step = ackStep(step.state, { type: 'held', heads: [head(3)], board: true, signatures: true })
+    step = ackStep(step.state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD } })
+    step = ackStep(step.state, { type: 'held', heads: [head(3)], board: true })
     assert.deepEqual(step.actions, [{ type: 'done', clearError: true }])
   })
 
   it('checks the heads the hub reported, which may be newer than the ones asked about', () => {
     const hubHeads = [head(5)]
-    const hubSignatureHeads = [head(6)]
-    const step = ackStep(begin().state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads, hubSignatureHeads } })
-    assert.deepEqual(step.actions, [{ type: 'check', hubHeads, hubSignatureHeads }])
+    const step = ackStep(begin().state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads } })
+    assert.deepEqual(step.actions, [{ type: 'check', hubHeads }])
   })
 
-  it('records nothing while this replica lacks the board or signature heads the hub reported', () => {
-    for (const held of [{ board: false, signatures: true }, { board: true, signatures: false }]) {
-      const step = ackStep(checking().state, { type: 'held', heads: BOARD, ...held })
-      assert.deepEqual(step.actions, [{ type: 'done', clearError: true }])
-    }
+  it('records nothing while this replica lacks the heads the hub reported', () => {
+    const step = ackStep(checking().state, { type: 'held', heads: BOARD, board: false })
+    assert.deepEqual(step.actions, [{ type: 'done', clearError: true }])
   })
 
   it('keeps the last error when the hub session changed or this machine was removed, whatever the reply holds', () => {
     // The session and removal are checked before the reply is read, so a refusal, a malformed acknowledgement or no
     // reply at all ends the round the same way.
-    const replies = [{ acknowledged: true, hubHeads: BOARD, hubSignatureHeads: SIGNED }, { acknowledged: false },
-      { acknowledged: true }, { acknowledged: true, hubHeads: BOARD }, { acknowledged: true, hubHeads: 'x', hubSignatureHeads: SIGNED }, null]
+    const replies = [{ acknowledged: true, hubHeads: BOARD }, { acknowledged: false }, { acknowledged: true }, { acknowledged: true, hubHeads: 'x' }, null]
     for (const facts of [{ current: false, removed: false }, { current: true, removed: true }]) {
       for (const receipt of replies) {
         const step = ackStep(begin().state, { type: 'receipt', ...facts, receipt })
@@ -103,14 +78,12 @@ describe('ackStep', () => {
   })
 
   it('after the second save, keeps the last error on a changed session and records nothing on a removal or a moved board', () => {
-    const persisted = facts => ackStep(confirming().state, { type: 'persisted', current: true, removed: false, heads: BOARD, signatureHeads: SIGNED, ...facts }).actions
+    const persisted = facts => ackStep(confirming().state, { type: 'persisted', current: true, removed: false, heads: BOARD, ...facts }).actions
     assert.deepEqual(persisted({ current: false }), [{ type: 'done', clearError: false }])
     // Unlike at the receipt, a removal seen after the second save clears the error, as before the split.
     assert.deepEqual(persisted({ removed: true }), [{ type: 'done', clearError: true }])
     assert.deepEqual(persisted({ heads: [head(3)] }), [{ type: 'done', clearError: true }])
     assert.deepEqual(persisted({ removed: true, heads: [head(3)] }), [{ type: 'done', clearError: true }])
-    // A signature written since does not stop the record, and is not recorded.
-    assert.deepEqual(persisted({ signatureHeads: [head(4)] }), [{ type: 'record', heads: BOARD, signatureHeads: SIGNED }, { type: 'done', clearError: true }])
   })
 
   it('clears the error, records nothing, when the hub does not hold the heads yet', () => {
@@ -118,12 +91,9 @@ describe('ackStep', () => {
     assert.deepEqual(step.actions, [{ type: 'done', clearError: true }])
   })
 
-  it('refuses an acknowledgement without the hub heads of both documents', () => {
+  it('refuses an acknowledgement without the hub heads', () => {
     // Missing, or present but not a list of heads.
-    const receipts = [{ hubHeads: BOARD }, { hubSignatureHeads: SIGNED }, { hubHeads: BOARD, hubSignatureHeads: 'x' },
-      ...['', 'x', null, {}].map(hubHeads => ({ hubHeads, hubSignatureHeads: SIGNED })),
-      ...[null, {}].map(hubSignatureHeads => ({ hubHeads: BOARD, hubSignatureHeads }))]
-    for (const receipt of receipts) {
+    for (const receipt of [{}, ...['', 'x', null, {}, ['zz'], [1]].map(hubHeads => ({ hubHeads }))]) {
       assert.throws(() => ackStep(begin().state, { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, ...receipt } }),
         { message: 'Invalid hub persistence acknowledgement' }, JSON.stringify(receipt))
     }
@@ -131,11 +101,11 @@ describe('ackStep', () => {
 
   it('refuses every event outside its own phase', () => {
     const events = {
-      begin: { type: 'begin', heads: BOARD, signatureHeads: SIGNED, savedLocally: false, signaturesUnwritten: false },
+      begin: { type: 'begin', heads: BOARD, savedLocally: false },
       saved: { type: 'saved' },
-      receipt: { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD, hubSignatureHeads: SIGNED } },
-      held: { type: 'held', heads: BOARD, board: true, signatures: true },
-      persisted: { type: 'persisted', current: true, removed: false, heads: BOARD, signatureHeads: SIGNED },
+      receipt: { type: 'receipt', current: true, removed: false, receipt: { acknowledged: true, hubHeads: BOARD } },
+      held: { type: 'held', heads: BOARD, board: true },
+      persisted: { type: 'persisted', current: true, removed: false, heads: BOARD },
     }
     // A reply or a save seen from a stale session, or after a removal, is refused outside its phase too.
     for (const type of ['receipt', 'persisted']) {
@@ -180,29 +150,26 @@ describe('ackStep', () => {
   })
 })
 
-// A small world for the seeded rounds. The board and signature document are lists of edits whose heads are their last
-// edit; the hub holds some prefix of each, and may report one edit of either that this replica has not received. Between
-// any two steps the replica may edit, the hub may persist more, the hub session may change and this machine may be
-// removed (it rejoins with a new session at the next round). The driver answers each action from that world, as
-// WorkspaceRuntime does, and the checks below hold for every seed.
+// A small world for the seeded rounds. The board is a list of edits whose head is its last edit; the hub holds some
+// prefix of it, and may report one edit that this replica has not received. Between any two steps the replica may edit,
+// the hub may persist more, the hub session may change and this machine may be removed (it rejoins with a new session
+// at the next round). The driver answers each action from that world, as WorkspaceRuntime does, and the checks below
+// hold for every seed.
 function world(rand) {
-  const w = { board: 1, signed: 1, saved: { board: 1, signed: 1 }, hub: { board: 0, signed: 0 }, session: 1, removed: false }
-  const heads = n => (n ? [head(n)] : [])
-  // hasHeads over linear histories: a document holds the heads of any edit up to its own last one.
-  const holds = (n, hubHeads) => hubHeads.every(h => parseInt(h, 16) <= n)
+  const w = { board: 1, saved: 1, hub: 0, session: 1, removed: false }
   return {
     w,
-    heads,
-    holds,
+    heads: n => (n ? [head(n)] : []),
+    // hasHeads over a linear history: a board holds the heads of any edit up to its own last one.
+    holds: (n, hubHeads) => hubHeads.every(h => parseInt(h, 16) <= n),
     jitter() {
       const roll = rand()
-      if (roll < 0.15) w.board += 1
-      else if (roll < 0.25) w.signed += 1
-      else if (roll < 0.45) { w.hub.board = Math.min(w.board, w.hub.board + 1 + Math.floor(rand() * 2)); w.hub.signed = Math.min(w.signed, w.hub.signed + 1) }
+      if (roll < 0.2) w.board += 1
+      else if (roll < 0.45) w.hub = Math.min(w.board, w.hub + 1 + Math.floor(rand() * 2))
       else if (roll < 0.48) w.session += 1
       else if (roll < 0.49) w.removed = true
     },
-    save() { w.saved = { board: w.board, signed: w.signed } },
+    save() { w.saved = w.board },
   }
 }
 
@@ -214,30 +181,20 @@ describe('ackStep over seeded rounds', () => {
     it(`seed ${seed}: records only requested heads the hub holds and nothing newer than begin`, () => {
       const rand = random(seed)
       const { w, heads, holds, jitter, save } = world(rand)
-      let acknowledged = { board: 0, signed: 0 }
+      let acknowledged = 0
       for (let round = 0; round < ROUNDS; round++) {
         if (rand() < 0.3) jitter()
         if (w.removed) { w.removed = false; w.session += 1 }
-        const captured = { board: w.board, signed: w.signed }
-        // Now and then a signature is still in the outbox when the round begins.
-        const unwritten = rand() < 0.05
-        const unsaved = w.saved.board !== w.board || w.saved.signed !== w.signed
+        const captured = w.board
+        const unsaved = w.saved !== w.board
         let session = null
         let receipt = null
-        let reported = { board: 0, signed: 0 }
+        let reported = 0
         let heldAtCheck = false
         let boardAtSave = null
         let last = null
         let enrolled = true
-        let step
-        try {
-          step = ackStep(ACK_IDLE, { type: 'begin', heads: heads(captured.board), signatureHeads: heads(captured.signed), savedLocally: !unsaved, signaturesUnwritten: unwritten })
-        } catch (error) {
-          assert.equal(error.code, 'SIGNATURES_UNWRITTEN')
-          assert.ok(unwritten)
-          totals.thrown += 1
-          continue
-        }
+        let step = ackStep(ACK_IDLE, { type: 'begin', heads: heads(captured), savedLocally: !unsaved })
         const trace = []
         let finished = null
         for (let guard = 0; !finished; guard++) {
@@ -257,31 +214,28 @@ describe('ackStep over seeded rounds', () => {
             if (rand() < 0.35) jitter()
             if (action.type === 'record') {
               // AckedHeadsPersisted: the snapshot asked about, still current, and held by the hub.
-              assert.deepEqual(action.heads, heads(captured.board))
-              assert.deepEqual(action.signatureHeads, heads(captured.signed))
-              assert.ok(w.hub.board >= captured.board && w.hub.signed >= captured.signed, 'the hub holds what is recorded')
+              assert.deepEqual(action.heads, heads(captured))
+              assert.ok(w.hub >= captured, 'the hub holds what is recorded')
               assert.equal(trace.at(-2), 'persist', 'a local save precedes the record')
-              assert.equal(boardAtSave, captured.board, 'the board had not moved by the second save')
+              assert.equal(boardAtSave, captured, 'the board had not moved by the second save')
               // And this replica already had every change the hub reported holding, so nothing on the hub is missing here.
               assert.ok(heldAtCheck, 'the replica holds the heads the hub reported')
               // Only for the hub session that answered, and only while this machine is still enrolled.
               assert.ok(enrolled, 'the same session answered and confirmed, and this machine was not removed')
-              acknowledged = { ...captured }
+              acknowledged = captured
               totals.recorded += 1
             } else if (action.type === 'save') {
               save()
               event = { type: 'saved' }
             } else if (action.type === 'request') {
-              assert.deepEqual(action.heads, heads(captured.board))
-              assert.deepEqual(action.signatureHeads, heads(captured.signed))
+              assert.deepEqual(action.heads, heads(captured))
               session = w.session
               // An honest hub acknowledges only heads it holds, and reports its own heads, which may include a change
               // from another machine this replica has not received yet. Now and then its answer is malformed.
-              const persisted = w.hub.board >= captured.board && w.hub.signed >= captured.signed
-              reported = { board: w.hub.board + (rand() < 0.2 ? 1 : 0), signed: w.hub.signed + (rand() < 0.2 ? 1 : 0) }
+              const persisted = w.hub >= captured
+              reported = w.hub + (rand() < 0.2 ? 1 : 0)
               receipt = !persisted ? { acknowledged: false }
-                : rand() < 0.05 ? { acknowledged: true, hubHeads: heads(reported.board) }
-                  : { acknowledged: true, hubHeads: heads(reported.board), hubSignatureHeads: heads(reported.signed) }
+                : rand() < 0.05 ? { acknowledged: true } : { acknowledged: true, hubHeads: heads(reported) }
               if (rand() < 0.35) jitter()
               const current = session === w.session
               enrolled = current && !w.removed
@@ -289,16 +243,15 @@ describe('ackStep over seeded rounds', () => {
             } else if (action.type === 'check') {
               // The step asks about the heads the hub reported, and the driver answers for those heads, as the runtime does.
               assert.deepEqual(action.hubHeads, receipt.hubHeads)
-              assert.deepEqual(action.hubSignatureHeads, receipt.hubSignatureHeads)
-              heldAtCheck = reported.board <= w.board && reported.signed <= w.signed
-              event = { type: 'held', heads: heads(w.board), board: w.board === captured.board && holds(w.board, action.hubHeads), signatures: holds(w.signed, action.hubSignatureHeads) }
+              heldAtCheck = reported <= w.board
+              event = { type: 'held', heads: heads(w.board), board: w.board === captured && holds(w.board, action.hubHeads) }
             } else if (action.type === 'persist') {
               save()
               if (rand() < 0.35) jitter()
               const current = session === w.session
               enrolled &&= current && !w.removed
               boardAtSave = w.board
-              event = { type: 'persisted', current, removed: current && w.removed, heads: heads(w.board), signatureHeads: heads(w.signed) }
+              event = { type: 'persisted', current, removed: current && w.removed, heads: heads(w.board) }
             }
           }
           if (finished) break
@@ -315,7 +268,7 @@ describe('ackStep over seeded rounds', () => {
         }
         if (finished && !trace.includes('record')) totals[trace.includes('persist') ? 'stale' : 'refused'] += 1
         // syncPending is false only when the acknowledged heads are the current ones; they never run ahead of the hub.
-        assert.ok(w.hub.board >= acknowledged.board && w.hub.signed >= acknowledged.signed)
+        assert.ok(w.hub >= acknowledged)
       }
       seedsRun += 1
     })

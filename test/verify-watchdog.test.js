@@ -68,9 +68,25 @@ it('terminates a hung command with same-group and detached descendants and recor
   assert.equal(record.timedOut, true)
   const recorded = record.hungProcesses.map(row => row.pid)
   assert.ok(recorded.includes(record.pid) && recorded.includes(child) && recorded.includes(detached), JSON.stringify(record.hungProcesses))
+  assert.ok(record.hungProcesses.every(row => row.command.includes('setInterval')), 'the report names each command')
   assert.deepEqual(record.survivorsAfterKill, [])
   assert.equal(alive(child), false)
   assert.equal(alive(detached), false)
+})
+
+it('samples without command lines and reads them for the report', { timeout: 20000 }, t => {
+  const directory = scratch(t)
+  const bin = join(directory, 'bin'), calls = join(directory, 'ps-calls')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'ps'), `#!/bin/sh\necho "$*" >> "${calls}"\nexec /bin/ps "$@"\n`, { mode: 0o755 })
+  const program = `require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }).unref()
+    setTimeout(() => process.exit(0), 1200)`
+  const run = watchdog(directory, { PATH: `${bin}:${process.env.PATH}` }, 10, program)
+  assert.equal(run.status, 1, run.stderr)
+  assert.match(JSON.parse(readFileSync(join(directory, 'run.json'), 'utf8')).orphansAfterExit[0].command, /setInterval/)
+  const formats = readFileSync(calls, 'utf8').trim().split('\n')
+  const named = formats.filter(format => format.includes('command=')).length
+  assert.ok(named >= 2 && named <= 2 + Math.floor(formats.length / 8), `${named} of ${formats.length} samples read command lines`)
 })
 
 it('finds descendants by parent chain and process group', () => {

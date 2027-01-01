@@ -11,9 +11,8 @@ a deliberate verdict and a goal a separate deliberate outcome.
 Use `pardner vein create --title ... --goal ...`, `vein add`, `vein remove`,
 `vein show`, `goal show`, and their `update`/`resolve` commands. `tasks --vein`,
 `veins --goal`, and `goals --state` expose membership and outcomes. Read current
-revisions before a mutation requiring them; register an Actor first (the first
-registration bootstraps itself; later ones need an existing `--actor`). Open the
-browser through `pardner client up --output-file` (the board authors as the
+revisions before a mutation requiring them, and pass the agent's `--token-file`.
+Open the browser through `pardner client up --output-file` (the board authors as the
 signed-in Actor). The **Goals** view groups veins by goal and shows **Ready for
 a verdict** (with the reason, from `verdictReason` in `shared/requests.js`) and
 **Conflicting edits** when applicable. Use the outcome selects to record a

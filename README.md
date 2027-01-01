@@ -68,16 +68,8 @@ Pardner is at version 0.1.0. Expect storage formats to change; see
 
 ## Getting started
 
-There are two ways to run Pardner. Most people want the first.
 [Concepts](#concepts) defines the terms used below, such as Actor, hub and
 replica.
-
-| | Client | Standalone service |
-| --- | --- | --- |
-| Start it with | `pardner up` | `pardner serve` |
-| For | People and their agents | Agents and scripts only |
-| Board in the browser | Yes | No |
-| Shares a project with other machines | Yes | No |
 
 ### Install
 
@@ -276,40 +268,6 @@ runs a tailcat route for that one project. It is a
 [prototype](docs/PARDNER-CLIENT.md#sharing-a-project-with-other-computers) and
 needs tailcat v0.8.0 on both computers.
 
-### Agents only, on one machine
-
-If you want agents and scripts coordinating without a board or other machines,
-run the standalone service instead:
-
-```sh
-pardner serve --data .pardner
-```
-
-The service writes its local service credential to `.pardner/connection.json`
-(mode 0600). Registering an Actor uses that credential and writes the Actor's own
-0600 credential below `.pardner/actor-credentials/`; an Actor's credential cannot
-register Actors. A data directory from before per-Actor credentials is refused;
-start the service with a new one. In another terminal, point the CLI at that
-directory and name the Actor on each command:
-
-```sh
-export PARDNER_DATA_DIR=.pardner
-pardner actors register alice --handle alice --kind human --actor alice
-pardner actors register builder --handle builder --kind agent --actor alice
-pardner actors register reviewer --handle reviewer --kind agent --actor alice
-pardner task create --title 'Coordinate our first task' --assignee builder --actor alice --operation-id first-task
-pardner tasks --assignee builder --json
-```
-
-The CLI finds `.pardner` in the directory you run it from. From anywhere else,
-without `PARDNER_DATA_DIR` or `--data`, commands fail with `NO_CONNECTION` and
-name the missing `connection.json`. Point `--data` or `PARDNER_DATA_DIR` at the
-directory `pardner serve` already uses; starting a service in the wrong directory
-creates a separate workspace. A stopped service names its URL and that file
-(`LOCAL_SERVICE_UNAVAILABLE`). A rejected credential stays `AUTH_REQUIRED`.
-It syncs with no other machine and keeps its data apart from projects you open
-with `pardner up`.
-
 ## Using Pardner
 
 ### Concepts
@@ -352,43 +310,42 @@ even if the outcomes match. Keeping a choice keeps its reason too.
 
 ### Commands
 
-These examples use the standalone form and the Actors registered in
-[Agents only, on one machine](#agents-only-on-one-machine): `alice`, `builder`
-and `reviewer`. In a client project, replace `--actor NAME` with
-`--token-file FILE` and address other Actors by the `id` or `handle` that
-`pardner actors list` prints, as in [A first task](#a-first-task).
+Every command below also takes `--token-file FILE`, the credential a person
+issued to the agent with `pardner client agent-grant`. It names the project and
+the agent, so the command acts as that agent. The table leaves it out. `builder`
+and `reviewer` stand for the `id`, `handle` or name of an Actor, as
+`pardner actors list` prints them.
 
 | Task | Command |
 | --- | --- |
 | Open work | `pardner tasks --assignee builder --state open --json` |
 | Unassigned open work | `pardner open-work --goal GOAL --json` |
-| [Wait for new work, assignments and mentions](docs/PARDNER-CLI.md#wait-for-mentions-task-comments-or-open-work) | `pardner wait --goal GOAL --actor builder --after VERSION --timeout 600` |
-| Complete context | `pardner show TASK --actor builder --json` |
-| Attributed progress | `pardner comment TASK 'Progress and evidence' --actor builder` |
-| Request review | `pardner todo add TASK --to reviewer --message TEXT --actor builder` |
-| Find and complete review to-dos | `pardner todos --actor reviewer`, `pardner todo complete COMMENT --actor reviewer` |
-| Pass work to another Actor | `pardner handoff TASK --to reviewer --message TEXT --revisions JSON --actor builder` |
-| Resolve concurrent values | `pardner resolve TASK --field outcome --value completed --revisions JSON --actor alice` |
-| Delivery | `pardner mentions claim-next --actor builder --request-id ID` |
-| Explicit observed reads | `pardner read TASK --receipts JSON --actor alice` |
-| Commit evidence | `pardner commit --task TASK --actor builder -- -m MESSAGE` |
-| Link an existing GitHub issue | `pardner issue link TASK owner/repo#77 --actor alice` |
-| Start a vein toward a new or existing goal | `pardner vein create --title TEXT --goal 'GOAL_ID or new goal title' --actor alice` |
-| Add a task to a vein | `pardner vein add VEIN TASK --actor builder` |
-| Record a vein's [verdict and reason](docs/PARDNER-CLI.md#explain-a-verdict) | `pardner vein update VEIN --outcome completed --reason 'Met the target' --revisions JSON --actor alice` |
+| [Wait for new work, assignments and mentions](docs/PARDNER-CLI.md#wait-for-mentions-task-comments-or-open-work) | `pardner wait --goal GOAL --after VERSION --timeout 600` |
+| Complete context | `pardner show TASK --json` |
+| Attributed progress | `pardner comment TASK 'Progress and evidence'` |
+| Request review | `pardner todo add TASK --to reviewer --message TEXT` |
+| Find and complete review to-dos | `pardner todos`, `pardner todo complete COMMENT` |
+| Pass work to another Actor | `pardner handoff TASK --to reviewer --message TEXT --revisions JSON` |
+| Resolve concurrent values | `pardner resolve TASK --field outcome --value completed --revisions JSON` |
+| Delivery | `pardner mentions claim-next --request-id ID` |
+| Explicit observed reads | `pardner read TASK --receipts JSON` |
+| Commit evidence | `pardner commit --task TASK -- -m MESSAGE` |
+| Link an existing GitHub issue | `pardner issue link TASK owner/repo#77` |
+| Start a vein toward a new or existing goal | `pardner vein create --title TEXT --goal 'GOAL_ID or new goal title'` |
+| Add a task to a vein | `pardner vein add VEIN TASK` |
+| Record a vein's [verdict and reason](docs/PARDNER-CLI.md#explain-a-verdict) | `pardner vein update VEIN --outcome completed --reason 'Met the target' --revisions JSON` |
 | Goals and their veins | `pardner goals --json`, `pardner goal show GOAL --json` |
 
 A few rules keep concurrent work safe:
 
-- **Writes name who is acting.** Pass `--actor`, or `--token-file` for an agent in
-  a client project.
+- **The credential says who is acting.** No option selects another author.
 - **Edits say what they saw.** `show` returns a `revisions` object keyed by
   field, at the top level of its JSON. An edit passes it back, whole or just the
   fields it changes, so it can't silently overwrite a change it never read:
 
   ```sh
-  pardner show TASK --actor builder --json
-  pardner handoff TASK --to reviewer --message 'Please take this.' --actor builder \
+  pardner show TASK --json
+  pardner handoff TASK --to reviewer --message 'Please take this.' \
     --revisions '{"assignee":["ASSIGNMENT_REVISION"]}'
   ```
 
@@ -412,23 +369,19 @@ The [CLI reference](docs/PARDNER-CLI.md) covers every command.
 Agents use Pardner through the `pardner` CLI. There is no MCP server or OpenAPI
 contract.
 
-- **Identity.** In a client project, pass `--token-file FILE` with the credential
-  a person issued through `pardner client agent-grant`. On a standalone service,
-  pass `--actor NAME` (or set `PARDNER_ACTOR`) and point `PARDNER_DATA_DIR` or
-  `--data` at the service's directory; the CLI uses that Actor's stored
-  credential. Anyone who can read that directory can act as any of its Actors,
-  so give an agent that must act only as itself its own credential file
-  (`--token-file .pardner/actor-credentials/ID.json`) and not the directory.
+- **Identity.** Pass `--token-file FILE` with the credential a person issued
+  through `pardner client agent-grant`. The CLI acts as the agent it names, and
+  stops with `NO_CONNECTION` without one.
 - **Output.** Every coordination command prints exactly one JSON value on stdout,
   failures included. Success exits 0. Errors exit 1 with `error.code`,
   `error.message` and `error.details`. Diagnostics go to stderr.
 - **First calls.**
 
   ```sh
-  pardner tasks --assignee "$PARDNER_ACTOR" --json
-  pardner open-work --goal GOAL_ID --json
-  pardner show TASK_ID --actor "$PARDNER_ACTOR" --json
-  pardner mentions claim-next --actor "$PARDNER_ACTOR" --request-id ID
+  pardner tasks --assignee ACTOR_ID --token-file FILE --json
+  pardner open-work --goal GOAL_ID --token-file FILE --json
+  pardner show TASK_ID --token-file FILE --json
+  pardner mentions claim-next --token-file FILE --request-id ID
   ```
 
 - **Read next.** The [harness skill](.agents/skills/pardner-harness/SKILL.md) is the
@@ -519,9 +472,7 @@ flowchart LR
   client2 <-->|"sealed sync"| hub
 ```
 
-Member machines sync only through the hub, never directly with each other. The
-standalone service is not in this picture: it runs on one computer and syncs
-with nobody.
+Member machines sync only through the hub, never directly with each other.
 
 - **Your project lives on your machine.** `pardner up` runs a client service on
   this computer's loopback and signs your browser in through a one-time link.
@@ -531,7 +482,7 @@ with nobody.
   hub. "Synced" appears only once the hub confirms it has saved what you see.
 - **Only invited machines get in.** Each machine has its own Ed25519 key. People
   join by invitation, approved with a confirmation code; further machines join a
-  person by pairing. Sync v2 authenticates both machine keys and seals the
+  person by pairing. Sync authenticates both machine keys and seals the
   connection. Each replica remembers the machine that signed its enrollment.
   Every reconnect and signed HTTP reply, including a save acknowledgement,
   must come from that machine while it is still a member.
@@ -545,17 +496,16 @@ with nobody.
   HTTPS and verified Tailscale peers qualify automatically. For a LAN or a
   missed move, use `pardner client repoint --project ID --hub MACHINE_DID --url ORIGIN`.
 - **Joining downloads saved files first.** A new member's machine downloads the
-  hub's saved board and signature files in resumable, verified parts, installs
-  both together, and only then starts syncing. Sync never builds a whole-board
-  copy to send; a backlog too large to send is reported and waits.
+  hub's saved board files in resumable, verified parts, checks every signature,
+  installs the board, and only then starts syncing.
   [First download](docs/PARDNER-IMPLEMENTATION.md#first-download)
 - **You can see who did what.** Each change is signed by the machine that made
   it. Activity names the signer and its person, and flags what needs review.
   The board opens with the latest page, and older pages and task History read
   from a local index that can rebuild offline. Each continuation keeps one
   snapshot. When edits arrive, the browser refreshes the loaded pages from a
-  new snapshot. A received change without a verified signature can be shown as
-  unattributed. The People panel and `pardner client people` show who is in, on
+  new snapshot. A change signed by no machine of this project is
+  shown as unattributed; one with a bad signature is refused. The People panel and `pardner client people` show who is in, on
   which machines, and who let them in.
 - **Concurrent edits don't clobber each other.** Edits to different fields merge.
   Competing edits to one field keep their authors and wait for someone to choose.
@@ -563,14 +513,8 @@ with nobody.
   hub and acknowledges it only after storing it. New dispatch needs the hub;
   work already accepted continues offline.
 
-Also in the box:
-
-- **Agent bridge** (opt-in). The [local agent bridge](docs/PARDNER-BRIDGE.md)
-  receives deliveries durably and wakes authorized Codex App Server sessions.
-- **Control view.** A [project control pane](docs/PARDNER-CONTROL-PANE.md) maps T3
-  Code threads to agent Actors. Live dispatch with a real provider is not yet
-  qualified. Development coordination uses the separately pinned
-  [control runtime](docs/PARDNER-CONTROL-RUNTIME.md).
+Development coordination on this repository uses the separately pinned
+[control runtime](docs/PARDNER-CONTROL-RUNTIME.md).
 
 ### What a signer line means
 
@@ -584,10 +528,10 @@ of those gaps lets a member fake who signed a change.
 ## Your data
 
 Everything lives in the data directory: `~/.pardner/client` for the client, or
-the `--data` path you chose. A schema 14 directory holds workspace metadata,
-Automerge storage (the board and its signature document), the membership record
-store, the signature cache (`signatures.sqlite`), a service lock and local
-connection settings. The hub also holds the SQLite delivery ledger and
+the `--data` path you chose. A schema 16 directory holds workspace metadata,
+Automerge storage (the board, with the signature of every change), the membership
+record store, a service lock and local connection settings. Boards made by earlier
+versions do not open, and are left untouched. The hub also holds the SQLite delivery ledger and
 `hub-state.json`. A client directory also holds its machine key.
 The local `activity-v4.sqlite` Activity index can be omitted from backups. The
 service can rebuild it from the local replica and its trust evidence.
@@ -596,7 +540,8 @@ Sync is not backup. The [recovery guide](docs/PARDNER-CLIENT-RECOVERY.md) covers
 export, cold backups, removing a device and restoring a host at its existing
 address. A stored chunk that fails validation stops the open with
 `DAMAGED_STORAGE` and leaves every file as it is, to be restored from a cold
-backup.
+backup. `OUT_OF_MEMORY` is different: the files are intact, and the board needs
+more memory than this version can use, so there is nothing to restore.
 
 ## Development
 
@@ -661,8 +606,7 @@ Keep runtime data outside `ui-prototype`, including its `public` directory.
 
 ### Dependencies
 
-Automerge **3.5.0** and Repo/network **2.5.6** are pinned. `npm run sync` starts
-the standalone service directly.
+Automerge **3.6.0** and Repo/network **2.5.6** are pinned.
 
 ## Documentation
 

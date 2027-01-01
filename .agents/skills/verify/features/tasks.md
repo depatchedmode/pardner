@@ -11,8 +11,8 @@ Reopen locally saved state after a service restart.
 Run `pardner client up --data <scratch dir> --output-file <file>` and open the
 one-time grant URL from that file (the signed-in person is the author; there is no
 Actor picker), start or join a project, then use **New task** or open a task. The
-CLI exposes `task create`, `show`, `update`, and `comment`; mutations need
-`--actor` (or `PARDNER_ACTOR`), `update` also needs the `--revisions` read from
+CLI exposes `task create`, `show`, `update`, and `comment`; each needs the
+agent's `--token-file`, `update` also needs the `--revisions` read from
 `show`, and retries reuse `--operation-id` and payload. The same ID with a
 different payload fails with `OPERATION_ID_REUSED`; without the flag every
 invocation gets a fresh ID, so an unflagged retry is not deduplicated.
@@ -51,6 +51,18 @@ Actor's name as the client shows it (`lib/client-proxy.js actorReference`); an
 exact ID or handle wins, a shared name fails with `AMBIGUOUS_ACTOR` and its
 candidates, and the author stays the credential's Actor. `test/client-cli.test.js`
 covers each, with `--project` names and `AMBIGUOUS_PROJECT`.
+Reading one task, vein or goal finds its operations through the same index.
+`test/multi-replica-property.test.js` (in `test:runtime`) compares each answer, as
+text, with reading every operation: over generated histories, stored entries no
+write path makes, a pending save, a crash that loses it, a reopen, and a damaged
+index.
+
+The other lists (`goals`, `veins`, `tasks` without `--assignee`, `branches`,
+`actors`, `activity`, `timeline`, `diff`, `mentions pickups`, `trace task`) read one part of the board through `GET /automerge/doc?part=`
+(`lib/board-part.js`). `test/board-part.test.js` (in `test:runtime`) compares every
+part with the full board over generated histories, and what every command prints
+with what it prints from a service that only has the full board, straight after an
+edit, after a reopen, and while the Activity index is rebuilt, behind or damaged.
 `node scripts/bench-work.js` compares bytes, latency, peak memory and snapshot
 builds with the full board read on boards of 100 and 10,000 operations.
 
@@ -164,10 +176,38 @@ the warning that the draft couldn't be kept on this device, and it goes once a w
 succeeds. A comment or handoff refused for good shows its text beside **Discard saved
 request** after a reload; after discarding and another reload the draft, as typed or
 edited, is still editable and sends exactly one write.
+It also types in New task, a comment, a handoff, a to-do, a verdict reason and a task
+edit in both browsers and counts the components React ran: a key may draw only its own
+form, and in Chromium may restyle only a few elements. Comment drafts must reach
+sessionStorage with each key and stay separate per task and per tab, and a comment or
+New task draft must go only once Retry confirms it.
+The comment input tests release the task’s History response during the first input
+event in both browsers. Typing one character at a time and filling the field at once
+must leave the full text visible, enable **Add comment** and save exactly that text once.
+`test/ui-tab-return.test.js` returns to the browser tab. A connection that answers is
+kept: no board is read, and focus, scroll and a half-typed comment stay as they were.
+A silent connection is replaced, also when an earlier return still waits for a request.
+A return during a retry reconnects at once, and an ended session, a removal, a changed
+status or a renamed machine still shows.
+New machine names take one new connection, also when the first project request ran out
+of time, because boards with the old names may still
+be on their way. A board that never arrives shows after about 12 seconds, however often
+the person returns and whatever older board arrives meanwhile, and an edit saved as
+that wait ends keeps the connection. An older status never
+replaces a newer one.
+An open page is sent only the records that changed (`test/board-changes.test.js`: what it
+puts together equals the whole board another page is sent). When an update was lost, the
+page takes a new connection and is sent whole boards from then on. Pages shown the same
+board are compared with the new one once.
+The person's own change comes over the open connection, without reading the whole board.
+When the connection brings nothing within 2 seconds, the page reads the board and replaces
+the connection. The controls stay locked, and Retry stays, until the board shows the change.
 Inspect the resulting UI for presentation changes.
 The board view test in Chromium and WebKit uses Arrow Right, End and Home to
 move between Tasks, Goals and Activity. It verifies selection, focus and which
 content and filters are available.
+Another test in both browsers moves the tabs between press and release, as an
+arriving notice does, and checks that the pressed view still opens.
 It also checks the single empty-board message, the filtered empty state and
 keyboard recovery through Clear filters, and compact defaults on task cards.
 At 320px the keyboard path opens Filters from the Tasks toolbar, reaches the

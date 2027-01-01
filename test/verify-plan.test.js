@@ -61,16 +61,16 @@ it('plans conservative checks without confusing routine test:qualification with 
 })
 
 it('routes files without a package script to their focused commands', () => {
-  const plan = planForFiles(['lib/t3-execution.js', 'scripts/control-runtime.py', 'scripts/t3-qualification.js'])
+  const plan = planForFiles(['scripts/setup.js', 'scripts/control-runtime.py'])
   assert.deepEqual(plan.scripts, ['test:control-runtime'])
-  assert.deepEqual(plan.focusedCommands.map(check => check.command), ['node --test test/t3-execution.test.js', 'npm run test:t3-qualification'])
-  assert.match(plan.focusedCommands[1].note, /pinned T3 app/)
+  assert.deepEqual(plan.focusedCommands.map(check => check.command), ['node --test test/setup.test.js'])
+  assert.match(plan.focusedCommands[0].note, /Node pin check/)
   assert.equal(plan.verify, true)
   assert.equal(plan.qualification.required, false)
 })
 
 it('leaves semantic questions open even when paths have no automatic trigger', () => {
-  for (const path of ['lib/workspace-schema.js', 'lib/agent-bridge.js', 'ui-prototype/src/operation-id.js', 'docs/PARDNER-EVIDENCE.md']) {
+  for (const path of ['lib/workspace-schema.js', 'lib/client-presence.js', 'ui-prototype/src/operation-id.js', 'docs/PARDNER-EVIDENCE.md']) {
     const plan = planForFiles([path])
     assert.equal(plan.qualification.required, false)
     assert.deepEqual(plan.semanticReview, [path])

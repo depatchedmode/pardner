@@ -121,18 +121,18 @@ test('fresh Ed25519 keys retain their bytes and verify signatures', () => {
   }
 })
 
-test('published Ed25519 vectors round-trip and keep their raw-key Automerge actor prefixes', () => {
+test('published Ed25519 vectors round-trip', () => {
   const vectors = [
     // RFC 8032, test 1
     ['d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a',
-      'did:key:z6MktwupdmLXVVqTzCw4i46r4uGyosGXRnR3XjN4Zq7oMMsw', '21fe31dfa154a261626bf854046fd227'],
+      'did:key:z6MktwupdmLXVVqTzCw4i46r4uGyosGXRnR3XjN4Zq7oMMsw'],
     // did:key specification, Ed25519 verification key example
     ['3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29',
-      'did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp', '139e3940e64b5491722088d9a0d74162'],
+      'did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp'],
   ]
-  for (const [hex, did, prefix] of vectors) {
+  for (const [hex, did] of vectors) {
     const raw = Buffer.from(hex, 'hex')
-    assert.deepEqual(machineIdentity(raw.toString('base64url')), { machineId: did, actorIdPrefix: Buffer.from(prefix, 'hex') })
+    assert.deepEqual(machineIdentity(raw.toString('base64url')), { machineId: did })
     assert.deepEqual(Buffer.from(parseMachineId(did)), raw)
     assert.equal(machineIdShortForm(did), did.slice(-6))
   }

@@ -76,7 +76,7 @@ warning as well as an interface precedent.
 
 Pardner already has [explicit read receipts](PARDNER-CLI.md),
 [per-session presence](PARDNER-CLIENT.md), and a
-[Control pane](PARDNER-CONTROL-PANE.md) that separates execution completion,
+Control pane that separates execution completion,
 independent checking and human acceptance. The opportunity is to connect these
 signals without erasing their meanings.
 
@@ -118,9 +118,7 @@ per-client isolation; remote access relies on SSH. See
 Pardner must also describe its present boundaries accurately. Authenticated Actor
 sessions and API credentials are distinct from enrolled replica credentials.
 Native replicas are trusted full-document writers whose synchronized changes
-bypass operation validation. Standalone mode supports explicit Actor selection;
-shared-secret admission grants flat workspace access. Actor attribution must not
-be presented as comprehensive capability-based isolation.
+bypass operation validation. Actor attribution must not be presented as comprehensive capability-based isolation.
 
 A future reporter or adapter should use the expected local service and appropriate
 credential/session mapping. An environment variable alone must not grant authority
@@ -167,7 +165,7 @@ command authorization.
 
 Core's draft protection is a bounded delay, not an indefinite guarantee that
 human input cannot be interrupted. Before proposing an equivalent, compare it
-with the [bridge](PARDNER-BRIDGE.md) and Control pane's existing queues and holds.
+with the bridge and Control pane's existing queues and holds.
 Parent/child lifetime rules are also worth studying, but terminating a runtime
 helper must never imply deleting its task, evidence or durable delivery history.
 

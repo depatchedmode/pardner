@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import * as A from '@automerge/automerge'
 import { runCommand } from '../lib/cli.js'
+import { agentGrant, startClientFront } from '../support/client-front.js'
 import { reviewView } from '../lib/client-review.js'
-import { shardOf, signChange } from '../lib/change-signatures.js'
 import { Workspace } from '../lib/workspace.js'
 import { createWorkspaceData, plain } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
@@ -85,8 +85,8 @@ it('each top-level key holding a value of the wrong kind is listed as unreadable
 it('a write that needs a top-level map holding a value of the wrong kind is refused as unreadable, never as an internal error', async () => {
   const { doc: start, taskId } = populated()
   const doc = A.change(A.clone(start, { actor: `${BOB}${'32'.repeat(8)}` }), draft => { draft.threadFields = null })
-  const handle = { doc: () => doc, documentId: 'board' }
-  const workspace = new Workspace({ repo: { flush: async () => {} }, handle, replicaId: 'replica-test', workspaceId: plain(doc.workspaceId), change: () => { throw new Error('nothing may be written') } })
+  const handle = { doc: () => doc, documentId: 'board', change: () => { throw new Error('nothing may be written') } }
+  const workspace = new Workspace({ repo: { flush: async () => {} }, handle, replicaId: 'replica-test', workspaceId: plain(doc.workspaceId) })
   await assert.rejects(workspace.execute({ operationId: randomUUID(), actorId: 'alice', type: 'task.update', payload: { taskId, updates: { title: 'x' }, expectedRevisions: { title: [] } } }),
     error => error.code === 'UNREADABLE' && /threadFields/.test(error.message))
 })
@@ -103,14 +103,14 @@ it('each top-level key replaced by a value of the wrong kind leaves the board, A
     await step('task.branch', { taskId, name: 'experiment' })
     const member = await bare(1)
     await eventually(() => A.hasHeads(member.board.doc(), A.getHeads(hub.docHandle.doc())), 'the member never synced')
-    const cli = args => runCommand([...args, '--server', `http://127.0.0.1:${server.httpPort}`, '--token', 'signed-changes-token'], {})
+    await startClientFront(server, server.store.directory)
+    const grant = await agentGrant(server.store.directory, 'builder')
+    const cli = args => runCommand([...args, ...grant])
     const reads = [['tasks'], ['goals'], ['veins'], ['actors', 'list'], ['show', taskId], ['comments', taskId], ['goal', 'show', goalId], ['vein', 'show', veinId],
-      ['activity', '--limit', '5'], ['timeline', '--limit', '5'], ['diff', taskId], ['trace', 'task', taskId], ['branches', taskId], ['status'], ['mentions', 'pending', '--actor', 'builder']]
+      ['activity', '--limit', '5'], ['timeline', '--limit', '5'], ['diff', taskId], ['trace', 'task', taskId], ['branches', taskId], ['status'], ['mentions', 'pending']]
     /** Writes `change` on the member's board as one change, signed by its machine; returns once the hub has checked it. */
     const write = async change => {
-      member.board.change(change)
-      const [hash] = A.getHeads(member.board.doc())
-      member.signatures.change(doc => { doc[shardOf(hash)][hash] = signChange(member.key, project.projectId, hash) })
+      const hash = member.change(change)
       await eventually(() => A.hasHeads(hub.docHandle.doc(), [hash]) && hub.attribution.log.entries.has(hash) && hub.attribution.stateOf(hash).state === 'signed',
         `change ${hash.slice(0, 12)} never reached the hub`)
       return hash
@@ -187,4 +187,30 @@ it('a top-level map written concurrently with another is read as the one Automer
   assert.ok(Object.hasOwn(snapshot.tasks, taskId), 'the tasks were read as empty')
   assert.ok(snapshot.unreadable.some(item => item.kind === 'root' && item.id === 'threads' && item.concurrent === true && /2 values written concurrently/.test(item.reason)),
     'the concurrent values are not listed as such')
+})
+
+it('refuses an operation atomically if a map it writes is a scalar object, while unrelated damage permits saving', async () => {
+  for (const key of ['threads', 'threadFields', 'operations', 'operationRequests', 'mentions']) {
+    for (const scalar of [new A.ImmutableString('broken'), new Date(0), new Uint8Array([1]), new A.Counter(1)]) {
+      let doc = A.change(board().doc, draft => { draft[key] = scalar })
+      const initial = A.getHeads(doc)
+      let flushed = false
+      const repo = { persistedHeads: new Map(), async flush() { flushed = true; this.persistedHeads.set('board', A.getHeads(doc)) } }
+      const handle = { documentId: 'board', doc: () => doc, change: fn => { doc = A.change(doc, fn) } }
+      const workspace = new Workspace({ repo, handle, replicaId: 'replica-test' })
+      const request = { actorId: 'alice', operationId: 'task-operation', type: 'task.create', payload: { title: 'Keep me' } }
+      if (key === 'mentions') {
+        const result = await workspace.execute(request)
+        assert.equal(result.savedLocally, true)
+        const loaded = A.load(A.save(doc))
+        assert.ok(loaded.threads[result.result.taskId])
+        assert.ok(loaded.operations[result.operationId])
+        assert.equal(plain(loaded.operationRequests[request.operationId]), result.operationId)
+      } else {
+        await assert.rejects(workspace.execute(request), { code: 'UNREADABLE' }, key)
+        assert.equal(flushed, false)
+        assert.deepEqual(A.getHeads(doc), initial)
+      }
+    }
+  }
 })

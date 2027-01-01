@@ -1,17 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { Duplex } from 'node:stream'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { WebSocketServer } from 'ws'
 import { startClient } from '../lib/client-service.js'
-import { CLIENT_API, UNSUPPORTED_HARNESS, actorId, agentName, setupAgent } from '../lib/client-identity.js'
+import { ClientRuntime } from '../lib/client-runtime.js'
+import { CLIENT_API, UNSUPPORTED_HARNESS, actorId, agentName, hash, setupAgent } from '../lib/client-identity.js'
 import { invitationData, unreachableInvitation } from '../lib/client-invites.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
 import { joinApproved, unwrap } from '../support/enrollment.js'
@@ -25,6 +26,7 @@ import { SessionServer } from '../lib/machine-session.js'
 import { NetworkGate } from '../support/acceptance/network-gate.js'
 import { operatorClient } from '../support/client-directory.js'
 import { testProject } from '../support/machines.js'
+import { fileHashes, noise } from '../support/storage-fixtures.js'
 
 // Every fixture has an explicit loopback route unless `route: false` stands for a client started without --public-url.
 async function fixture(t, name, { route = true, agent = { harnessId: 'openai-codex', name: `${name} agent` } } = {}) {
@@ -65,6 +67,20 @@ async function eventually(read, predicate, timeout = 10000) {
   while (Date.now() < end) { const value = await read(); if (predicate(value)) return value; await new Promise(r => setTimeout(r, 50)) }
   assert.fail('Expected persisted replicas to converge')
 }
+
+test('a stored session of any kind but person or agent authenticates nothing', { timeout: 30000 }, async t => {
+  const { client, call } = await fixture(t, 'Alice')
+  const { project } = await call('/projects', { name: 'Kept', operationId: 'create' })
+  const read = async (path, token) => {
+    const response = await fetch(`${client.url}${CLIENT_API}${path}`, { headers: { Authorization: `Bearer ${token}` } })
+    return { status: response.status, code: (await response.json()).code }
+  }
+  // An earlier version may have left such a session; the same session of a person is let in, so only its kind refuses it.
+  for (const [kind, expected] of [['human', { status: 200, code: undefined }], ['companion', { status: 401, code: 'AUTH_REQUIRED' }]]) {
+    client.registry.update(state => { state.sessions[hash(kind)] = { id: randomUUID(), kind, deviceId: state.device.id, projectIds: [project.id] } })
+    for (const path of ['/session', `/projects/${project.id}`]) assert.deepEqual(await read(path, kind), expected, `${kind} ${path}`)
+  }
+})
 
 test('enrollment verifies the HTTP signer before saving a request and pins the first native responder', { timeout: 30000 }, async t => {
   const bob = await fixture(t, 'Bob')
@@ -912,6 +928,25 @@ test('a revoked invitation cannot be approved, and an approval in progress canno
   assert.equal(alice.client.registry.read().invites[second.invite.id].state, 'redeemed')
 })
 
+test('a browser may keep the built assets, whose names change with their content, and nothing else', { timeout: 30000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-client-assets-')), uiDirectory = join(directory, 'ui')
+  await mkdir(join(uiDirectory, 'assets'), { recursive: true })
+  await writeFile(join(uiDirectory, 'index.html'), '<script src="/pardner/assets/index-1.js"></script>')
+  await writeFile(join(uiDirectory, 'assets', 'index-1.js'), 'export {}')
+  const client = await startClient({ directory: join(directory, 'client'), port: 0, gitDirectory: directory, uiDirectory })
+  t.after(async () => { await client.stop(); await rm(directory, { recursive: true, force: true }) })
+  const get = path => fetch(`${client.url}${path}`)
+  const asset = await get('/pardner/assets/index-1.js')
+  assert.equal(asset.status, 200)
+  assert.equal(asset.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+  assert.equal(asset.headers.get('x-frame-options'), 'DENY')
+  // The page names the current assets, so it is always asked for; so is everything that holds project data or fails.
+  for (const [path, status] of [['/pardner/', 200], ['/pardner/index.html', 200], ['/pardner/config', 200], ['/pardner/assets/index-0.js', 404], [`${CLIENT_API}/session`, 401]]) {
+    const response = await get(path)
+    assert.deepEqual([response.status, response.headers.get('cache-control')], [status, 'no-store'], path)
+  }
+})
+
 test('an unauthenticated WebSocket upgrade cannot restart a dead project runtime', { timeout: 30000 }, async t => {
   const { WebSocket } = await import('ws')
   const { client, api } = await fixture(t, 'Alice')
@@ -1237,6 +1272,86 @@ test('a runtime that fails to start is not re-forked on every request until the 
   assert.equal(recovered.status, 200, JSON.stringify(recovered.result))
 })
 
+/** From here until the returned call, a project runtime starts with almost none of Automerge's memory left. */
+function fillRuntimeMemory() {
+  const { NODE_OPTIONS } = process.env
+  process.env.NODE_OPTIONS = `${NODE_OPTIONS ?? ''} --import=${new URL('../support/open-memory-process.js', import.meta.url).href}`
+  process.env.FILL_AUTOMERGE_MEMORY = 'runtime'
+  return () => {
+    if (NODE_OPTIONS === undefined) delete process.env.NODE_OPTIONS
+    else process.env.NODE_OPTIONS = NODE_OPTIONS
+    delete process.env.FILL_AUTOMERGE_MEMORY
+  }
+}
+
+test('a project that needs more memory than Automerge has says so, keeps its files, and opens once there is enough', { timeout: 60000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-client-'))
+  const client = await startClient({ directory, port: 0, deviceName: 'Alice laptop', restartBackoffMs: 60000 })
+  let restoreOptions = () => {}
+  t.after(async () => { restoreOptions(); await client.stop(); await rm(directory, { recursive: true, force: true }) })
+  const api = async (path, body) => {
+    const response = await fetch(`${client.url}${CLIENT_API}${path}`, { method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${client.registry.read().operatorToken}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    return { status: response.status, result: await response.json() }
+  }
+  await api('/identity', { name: 'Alice', email: 'alice@example.test', operationId: 'identity' })
+  const { result: { project } } = await api('/projects', { name: 'Large', operationId: 'create' })
+  const board = `/projects/${project.id}/api/automerge`
+  for (let index = 0; index < 12; index++) {
+    const { status } = await api(`${board}/operations`, { operationId: randomUUID(), type: 'task.create', payload: { title: `Task ${index}`, description: noise(100_000, index) } })
+    assert.equal(status, 200)
+  }
+  const { key } = client.project(project.id)
+  await client.discardRuntime(key, client.runtimes.get(key))
+  const files = join(directory, 'projects', key, 'repo')
+  const before = await fileHashes(files)
+
+  restoreOptions = fillRuntimeMemory()
+  const words = /needs more memory than this version can use\. Its stored files are intact and unchanged\.$/
+  const first = await api(`${board}/status`)
+  assert.deepEqual([first.status, first.result.code], [500, 'OUT_OF_MEMORY'], JSON.stringify(first.result))
+  assert.match(first.result.error, words)
+  const second = await api(`${board}/status`)
+  assert.deepEqual([second.status, second.result.code, second.result.details.cause], [503, 'LOCAL_SERVICE_UNAVAILABLE', 'OUT_OF_MEMORY'])
+  assert.match(second.result.error, /retrying after \d+s\. /)
+  assert.match(second.result.error, words)
+  assert.deepEqual(await fileHashes(files), before)
+
+  restoreOptions()
+  client.startFailures.clear()
+  const { status, result } = await api(`${board}/doc`)
+  assert.equal(status, 200, JSON.stringify(result))
+  assert.equal(Object.keys(result.doc.tasks).length, 12)
+})
+
+test('a join whose project needs more memory than Automerge has ends with that reason, and finishes from the kept download once there is enough', { timeout: 60000 }, async t => {
+  const alice = await fixture(t, 'Alice'), bob = await fixture(t, 'Bob')
+  const { result: { project } } = await alice.api('/projects', { name: 'Large', operationId: 'create' })
+  for (let index = 0; index < 12; index++) {
+    await alice.call(`/projects/${project.id}/api/automerge/operations`, { operationId: randomUUID(), type: 'task.create', payload: { title: `Task ${index}`, description: noise(100_000, index) } })
+  }
+  const { result: { invitation } } = await alice.api(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+  const restoreOptions = fillRuntimeMemory()
+  t.after(restoreOptions)
+  const words = /needs more memory than this version can use\. The downloaded files are intact\.$/
+  await assert.rejects(enroll(bob, alice, invitation), error => {
+    const { code, error: message } = JSON.parse(error.message.split('\n')[0])
+    assert.equal(code, 'OUT_OF_MEMORY', message)
+    assert.match(message, words)
+    return true
+  })
+  const { response, result } = await bob.api('/join', { invitation, operationId: 'join' }, { failure: true })
+  assert.deepEqual([response.status, result.code, result.details.cause], [503, 'LOCAL_SERVICE_UNAVAILABLE', 'OUT_OF_MEMORY'])
+  assert.match(result.error, words)
+
+  restoreOptions()
+  bob.client.startFailures.clear()
+  const joined = await enroll(bob, alice, invitation).catch(error => error)
+  assert.equal(joined.project?.id, project.id, String(joined))
+  const status = await bob.call(`/projects/${project.id}/api/automerge/status`)
+  assert.equal(status.firstDownload.fetchedParts, 0, 'nothing is downloaded again')
+})
+
 test('agent-grant with harness and name enrolls a missing agent on a hub or replica without an invitation, is idempotent, and fails cleanly offline or when revoked', { timeout: 60000 }, async t => {
   const alice = await fixture(t, 'Alice'), bob = await fixture(t, 'Bob')
   const { result: { project } } = await alice.api('/projects', { name: 'One-command agent', operationId: 'create' })
@@ -1359,4 +1474,185 @@ test('an agents-only machine cannot enroll a missing agent via agent-grant, loca
   await assert.rejects(() => runnerClient.remote(runnerProject, '/agents', { record, agent: forged }, 15000),
     error => error.code === 'FORBIDDEN' && /Agent invitation/.test(error.message))
   assert.equal(alice.client.project(project.id).people[extraId], undefined)
+})
+
+/** Pauses a process, as a stuck one looks from outside; the test always resumes it, or the client could not stop. */
+async function paused(child, body) {
+  process.kill(child.pid, 'SIGSTOP')
+  try { return await body() } finally { process.kill(child.pid, 'SIGCONT') }
+}
+
+/** Pauses a project's process with every request to it given up after 40 ms, so a list, which waits 100 ms, sees them end. */
+async function silent(runtime, body) {
+  runtime.call = (method, value, options) => ClientRuntime.prototype.call.call(runtime, method, value, { ...options, timeoutMs: 40 })
+  try { return await paused(runtime.child, body) } finally { delete runtime.call }
+}
+
+test('a stuck, starting or failed project does not hold up the list of projects, and is never listed as more than it is', { timeout: 90000 }, async t => {
+  const { client, call, directory } = await fixture(t, 'Alice')
+  const { project: open } = await call('/projects', { name: 'Open', operationId: 'open' })
+  const { project: other } = await call('/projects', { name: 'Other', operationId: 'other' })
+  const entry = client.project(other.id)
+  const listed = async (waited = '') => {
+    const { projects } = await call(`/session?wait=no${waited}`)
+    return { open: projects.find(project => project.id === open.id), other: projects.find(project => project.id === other.id) }
+  }
+  // Asks the way a page does, which says how long it has been asking.
+  const settles = async () => {
+    const from = performance.now()
+    return eventually(() => listed(`&waited=${Math.round(performance.now() - from)}`), views => !Object.hasOwn(views.other, 'settled'), 30000)
+  }
+  const answersOpenProject = async () => {
+    // On a loaded computer its own answer can take longer than the list waits, so it may take another ask.
+    const { open: view } = await eventually(() => listed(), views => !Object.hasOwn(views.open, 'settled'), 5000)
+    assert.equal(view.status.savedLocally, true)
+    assert.equal(view.memberRole, 'owner')
+  }
+
+  // Never asked before, so there is nothing to remember and nothing is claimed, however long it stays silent.
+  await silent(await client.runtime(entry), async () => {
+    for (let ask = 0; ask < 5; ask++) {
+      const { other: view } = await listed()
+      assert.equal(view.settled, false)
+      assert.deepEqual([view.status.available, view.status.error, view.memberRole], [false, 'CHECKING', null])
+    }
+    await answersOpenProject()
+  })
+  const { other: known } = await settles()
+  assert.equal(known.memberRole, 'owner')
+
+  // With nothing in the way, both forms of the request answer the same.
+  assert.deepEqual(await call('/session?wait=no'), await call('/session'))
+
+  const runtime = await client.runtime(entry)
+  await paused(runtime.child, async () => {
+    // Its last known state stays, however often it is asked for, and asking again leaves one question waiting.
+    for (let ask = 0; ask < 5; ask++) assert.deepEqual((await listed()).other, { ...known, settled: false })
+    assert.equal(runtime.pending.size, 1)
+    await answersOpenProject()
+    assert.equal((await call(`/projects/${open.id}`)).project.id, open.id)
+    // A command that names a project needs only the names.
+    const { runClientCommand } = await import('../lib/client-cli.js')
+    assert.equal((await runClientCommand('show', { data: directory, project: 'open' })).project.id, open.id)
+  })
+  await settles()
+
+  // Silence for longer than a request may take is still silence: the last known state stays, and the list says to ask again.
+  await silent(runtime, async () => {
+    for (let ask = 0; ask < 5; ask++) assert.deepEqual((await listed()).other, { ...known, settled: false })
+    await answersOpenProject()
+  })
+  await settles()
+
+  // An error the process itself sends back is an answer, so nobody keeps asking.
+  runtime.request = () => ClientRuntime.prototype.request.call(runtime, '/automerge/nothing-here')
+  const { other: refused } = await settles()
+  assert.deepEqual([refused.status.available, refused.memberRole], [false, null])
+  delete runtime.request
+  assert.equal((await eventually(() => listed(), views => views.other.status.savedLocally)).other.memberRole, 'owner')
+
+  // Whoever needs settled answers still waits for them.
+  let settled = null
+  await paused(runtime.child, async () => {
+    const asked = call('/session').then(session => { settled = session })
+    await new Promise(resolve => setTimeout(resolve, 600))
+    assert.equal(settled, null)
+    return { asked }
+  }).then(({ asked }) => asked)
+  assert.ok(settled.projects.every(project => project.status.savedLocally && project.memberRole === 'owner' && !Object.hasOwn(project, 'settled')))
+
+  // A project whose process died starts again, and says so instead of repeating what the old process said.
+  runtime.child.kill('SIGKILL')
+  await new Promise(resolve => runtime.child.once('exit', resolve))
+  await listed()
+  await paused(client.starting.get(entry.key).runtime.child, async () => {
+    const { other: view } = await listed()
+    assert.equal(view.settled, false)
+    assert.deepEqual([view.status.available, view.status.error, view.memberRole], [false, 'STARTING', null])
+    await answersOpenProject()
+  })
+  assert.equal((await settles()).other.status.savedLocally, true, 'it is listed as ready once it is')
+  assert.equal(client.observing.size, 0)
+
+  // A process that dies with a question open: how that question ended says nothing about the process that replaces it.
+  const dying = await client.runtime(entry)
+  process.kill(dying.child.pid, 'SIGSTOP')
+  await listed()
+  dying.child.kill('SIGKILL')
+  await new Promise(resolve => dying.child.once('exit', resolve))
+  await eventually(() => client.starting.has(entry.key), Boolean)
+  const replacement = await client.starting.get(entry.key).promise
+  const asking = await paused(replacement.child, async () => {
+    const views = listed()
+    await new Promise(resolve => setTimeout(resolve, 30))
+    return { views }
+  })
+  const { other: replaced } = await asking.views
+  assert.ok(replaced.settled === false ? replaced.status.error === 'CHECKING' : replaced.status.savedLocally, JSON.stringify(replaced))
+  assert.equal((await settles()).other.status.savedLocally, true)
+
+  // A process that never answers within the wait, only soon after it, still settles the list for whoever kept asking.
+  const { request } = replacement
+  replacement.request = async (...input) => { await new Promise(resolve => setTimeout(resolve, 250)); return request.apply(replacement, input) }
+  assert.equal((await listed()).other.settled, false)
+  const { other: late } = await settles()
+  assert.deepEqual([late.status.savedLocally, late.memberRole], [true, 'owner'])
+  await eventually(() => client.observing.size, size => size === 0)
+  // Whoever asks only now may know of something newer than that answer, such as sync that has finished since.
+  assert.equal((await listed()).other.settled, false, 'an answer from before the reader asked settles nothing')
+  await eventually(() => client.observing.size, size => size === 0)
+  delete replacement.request
+  await paused(replacement.child, async () => assert.equal((await listed('&waited=1')).other.settled, false))
+  await settles()
+
+  // A silent process dies while its role is asked for, and somebody else has already begun to start the next one.
+  const silenced = replacement
+  silenced.request = (path, ...input) => path === '/automerge/status' ? Promise.resolve(known.status) : request.call(silenced, path, ...input)
+  silenced.observed = undefined
+  process.kill(silenced.child.pid, 'SIGSTOP')
+  silenced.child.prependOnceListener('exit', () => { silenced.dead = true; void client.runtime(entry).catch(() => {}) })
+  await listed()
+  const question = client.observing.get(entry.key)
+  silenced.child.kill('SIGKILL')
+  assert.equal(await question, null, 'an answer cut short settles nothing')
+  assert.equal((await settles()).other.status.savedLocally, true)
+
+  // A project that failed to start is unavailable, which is a settled answer.
+  const restarted = await client.runtime(entry)
+  client.options.restartBackoffMs = 60000
+  client.options.runtimeStartTimeoutMs = 1
+  restarted.child.kill('SIGKILL')
+  await new Promise(resolve => restarted.child.once('exit', resolve))
+  const { other: failed } = await settles()
+  assert.deepEqual([failed.status.available, failed.status.error, failed.memberRole], [false, 'LOCAL_SERVICE_UNAVAILABLE', null])
+  await answersOpenProject()
+})
+
+test('a remembered project view grants nothing: a removed machine and a revoked agent stay refused while the project is silent', { timeout: 60000 }, async t => {
+  const alice = await fixture(t, 'Alice'), bob = await fixture(t, 'Bob')
+  const { project } = await alice.call('/projects', { name: 'Shared', operationId: 'create' })
+  const { invitation } = await alice.call(`/projects/${project.id}/invites`, { purpose: 'human', operationId: 'invite' })
+  await enroll(bob, alice, invitation)
+  const { token, actorId: agent } = await bob.call(`/projects/${project.id}/agent-grant`, {})
+  const list = (credential = bob.client.registry.read().operatorToken) =>
+    bob.api('/session?wait=no', undefined, { failure: true, headers: { Authorization: `Bearer ${credential}` } })
+  await eventually(list, ({ result }) => result.projects[0]?.memberRole === 'member' && !Object.hasOwn(result.projects[0], 'settled'))
+  assert.equal((await list(token)).result.projects.length, 1)
+
+  // From here the project never answers the list, so everything it shows about its state is remembered.
+  bob.client.observe = () => new Promise(() => {})
+  await alice.call(`/projects/${project.id}/revoke`, { kind: 'machine', id: bob.client.registry.machineKey.machineId, operationId: 'remove' })
+  const remembered = (await list()).result.projects[0]
+  assert.deepEqual([remembered.memberRole, remembered.settled], ['member', false])
+  await bob.call(`/projects/${project.id}/revoke`, { kind: 'agent', id: agent, operationId: 'stop-agent' })
+  const refusedAgent = await list(token)
+  assert.deepEqual([refusedAgent.response.status, refusedAgent.result.code], [401, 'AUTH_REQUIRED'])
+
+  // The remembered role lets nothing through: the change is refused, and the project is listed as removed from then on.
+  const write = operationId => bob.api(`/projects/${project.id}/api/automerge/operations`,
+    { type: 'task.create', operationId, payload: { title: 'After removal' } }, { failure: true })
+  await eventually(() => bob.api(`/projects/${project.id}`, undefined, { failure: true }), ({ result }) => result.code === 'REVOKED')
+  assert.equal((await write('after')).result.code, 'REVOKED')
+  const { result: after } = await list()
+  assert.deepEqual([after.projects.length, after.removedProjects.map(entry => entry.id)], [0, [project.id]])
 })

@@ -1,8 +1,9 @@
-export function websocketUrl(config, pageUrl, ticket) {
+/** The board's socket. `changes` asks for each update as what differs from the one before (shared/board-changes.js). */
+export function websocketUrl(config, pageUrl, ticket, { changes = false } = {}) {
   const url = new URL(config.wsPath, pageUrl)
   url.protocol = new URL(pageUrl).protocol === 'https:' ? 'wss:' : 'ws:'
   if (config.wsPort !== undefined) url.port = String(config.wsPort)
-  url.search = new URLSearchParams({ ticket }).toString()
+  url.search = new URLSearchParams({ ticket, ...(changes ? { changes: '1' } : {}) }).toString()
   url.hash = ''
   return url.href
 }
@@ -27,11 +28,9 @@ export async function loadConfiguration(fetcher = fetch) {
   const response = await fetcher('/pardner/config', { cache: 'no-store', signal: AbortSignal.timeout(10000) })
   const config = await readResponse(response)
   // Local client mode chooses projects after sign-in; each project supplies its own board configuration.
-  // The standalone agent and integration service says so and has no human board. Anything else is a broken setup.
-  if (config.mode === 'client' && (typeof config.clientApiBase !== 'string' || !pathPattern.test(config.clientApiBase))) {
+  if (config.mode !== 'client' || typeof config.clientApiBase !== 'string' || !pathPattern.test(config.clientApiBase)) {
     throw new Error('The local client configuration is incomplete. Restart Pardner and retry.')
   }
-  if (config.mode !== 'client' && config.mode !== 'standalone') throw new Error('The service configuration is incomplete. Restart Pardner and retry.')
   return config
 }
 

@@ -20,11 +20,13 @@ import { generateMachineKey } from '../lib/machine-key.js'
 import { agentNameRecord } from '../lib/enrollment.js'
 import { requestWorkspaceWait } from '../lib/wait-client.js'
 import { cli } from '../support/cli-resources.js'
+import { startClientFront } from '../support/client-front.js'
 import { testGenesis } from '../support/genesis.js'
+import { hubRuntime as projectHub } from '../support/machines.js'
 
 const actors = [{ id: 'alice', handle: 'alice', kind: 'human' }]
 const token = 'lifecycle-test-token'
-const hubRuntime = directory => new WorkspaceRuntime({ directory, role: 'hub', actors })
+const hubRuntime = directory => projectHub(directory, { actors })
 
 async function eventually(check, what) {
   const deadline = Date.now() + 5000
@@ -94,7 +96,7 @@ it('returns a local-save receipt only after the storage barrier completes, and n
 it('answers the record gate only after the storage barrier completes, and not when it fails', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-gate-'))
   const key = generateMachineKey(), genesis = testGenesis(key)
-  const runtime = new WorkspaceRuntime({ directory: join(root, 'hub'), role: 'hub', actors, genesis })
+  const runtime = new WorkspaceRuntime({ directory: join(root, 'hub'), role: 'hub', machineKey: key, actors, genesis })
   let release
   try {
     await runtime.init()
@@ -164,12 +166,13 @@ it('does not acknowledge heads the hub does not hold', async () => {
 
 it('wakes live waits after the local save and cancels them on disconnect or service stop', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-wait-'))
-  const hub = new AutomergeSyncServer({ store: hubRuntime(root), env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {}, control: false })
+  const hub = new AutomergeSyncServer({ store: hubRuntime(root), apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
   let release
   try {
     await hub.start()
     const url = `http://127.0.0.1:${hub.httpPort}`
-    const run = (...args) => cli(root, [...args, '--server', url, '--token', token])
+    await startClientFront(hub, root)
+    const run = (...args) => cli(root, args)
     const write = (type, payload) => hub.store.execute({ operationId: randomUUID(), actorId: 'alice', type, payload })
     const { result: { taskId } } = await write('task.create', { title: 'Live wait' })
     const { result: { boardVersion } } = await run('status')
@@ -228,7 +231,7 @@ it('wakes live waits after the local save and cancels them on disconnect or serv
 
 it('keeps storage open until an acknowledgement admitted before stop() has been persisted', { timeout: 15000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-stop-'))
-  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub')), env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
+  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub')), apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
   let socket, stopping, release
   try {
     await hub.start()
@@ -313,7 +316,7 @@ it('arms idle compaction at open through the save timer once the first backgroun
     await runtime.init()
     const compacted = []
     runtime.repo.on('doc-metrics', metric => { if (metric.type === 'doc-compacted') compacted.push(metric) })
-    await runtime.changeLogPass
+    await runtime.attribution.firstPass
     const timers = runtime.repo.idleCompactionTimers
     const armed = timers.get(seeded.boardId)
     assert.ok(armed !== undefined, 'a soft-due board opened without an edit is armed in the idle-compaction timer map')
@@ -366,7 +369,7 @@ it('drops background storage work requested after the store closed, so nothing i
 
 it('wakes open work only at the local save barrier and releases a disconnected watcher', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-open-work-'))
-  const hub = new AutomergeSyncServer({ store: hubRuntime(root), env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {}, control: false })
+  const hub = new AutomergeSyncServer({ store: hubRuntime(root), apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
   const controller = new AbortController()
   let release
   try {
@@ -374,6 +377,7 @@ it('wakes open work only at the local save barrier and releases a disconnected w
     const write = (type, payload) => hub.store.execute({ operationId: randomUUID(), actorId: 'alice', type, payload })
     const { result: { veinId, goalId } } = await write('vein.create', { title: 'Local work', goal: { title: 'Local goal' } })
     const url = `http://127.0.0.1:${hub.httpPort}`
+    await startClientFront(hub, root)
     const begin = options => requestWorkspaceWait(url, options, { token, signal: controller.signal })
     const watching = begin({ goalId })
     watching.catch(() => {})
@@ -383,7 +387,7 @@ it('wakes open work only at the local save barrier and releases a disconnected w
     const creating = write('task.create', { title: 'Behind the barrier', veinIds: [veinId] })
     await eventually(() => storage.writes.length, 'the task to reach the save barrier')
     assert.equal(await settled(watching), 'pending')
-    const { result: observed } = await cli(root, ['open-work', '--vein', veinId, '--server', url, '--token', token])
+    const { result: observed } = await cli(root, ['open-work', '--vein', veinId])
     assert.equal(observed.tasks.length, 1)
     const later = begin({ veinId, after: observed.boardVersion })
     later.catch(() => {})

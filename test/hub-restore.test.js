@@ -261,7 +261,7 @@ it('a restored hub restarted before any member connects is still caught up by th
     const project = testProject({ members: 2 })
     const hubDirectory = join(root, 'hub')
     const serve = async (ports = {}) => {
-      const server = new AutomergeSyncServer({ store: hubRuntime(hubDirectory, { actors, project, retryMs: 100 }), env: {}, apiToken: token,
+      const server = new AutomergeSyncServer({ store: hubRuntime(hubDirectory, { actors, project, retryMs: 100 }), apiToken: token,
         httpPort: 0, wsPort: 0, logger: {}, ...ports })
       servers.push(server)
       await server.start()
@@ -314,7 +314,7 @@ it('a missing-state hub requires a later record count and verified growth before
   try {
     const { project, live, atBackup, records } = await backedUp(root)
     await rm(join(live, 'hub-state.json'))
-    server = new AutomergeSyncServer({ store: hubRuntime(live, { project, actors }), env: {}, apiToken: token,
+    server = new AutomergeSyncServer({ store: hubRuntime(live, { project, actors }), apiToken: token,
       httpPort: 0, wsPort: 0, logger: {} })
     await server.start()
     const route = `ws://127.0.0.1:${server.wsPort}/automerge`

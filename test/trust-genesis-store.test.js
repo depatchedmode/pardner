@@ -11,7 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { getHeads } from '@automerge/automerge'
 import { generateAutomergeUrl } from '@automerge/automerge-repo'
 import AutomergeSyncServer from '../automerge-sync-server.js'
-import { generateMachineKey } from '../lib/machine-key.js'
+import { generateMachineKey, machineKeyPem } from '../lib/machine-key.js'
 import { buildRecord, genesisProjectId, verifyRecord } from '../lib/membership.js'
 import { RECORD_STORE_FILE, RecordStore } from '../lib/record-store.js'
 import { acquireStorageLease } from '../lib/storage-lease.js'
@@ -97,7 +97,7 @@ test('a storage directory from an earlier schema is refused and left byte-identi
         await writeFile(join(storage, 'signatures.sqlite-wal'), 'prior signature log')
       }
       const before = await snapshot(storage)
-      const runtime = new WorkspaceRuntime({ directory: storage })
+      const runtime = new WorkspaceRuntime({ directory: storage, machineKey: generateMachineKey() })
       await assert.rejects(runtime.init(), { code: 'INCOMPATIBLE_SCHEMA', message: /left unchanged.*fresh data directory/s }, `schema ${schemaVersion}`)
       assert.deepEqual(await snapshot(storage), before)
     } finally {
@@ -119,7 +119,7 @@ test('the record store keeps valid records, refuses tampered and foreign ones, a
   const unsigned = buildRecord(stranger, { projectId, kind: 'profile', subject: stranger.machineId, displayName: 'Stranger', email: '' })
   const records = () => plain(runtime.docHandle.doc().membership ?? {})
   const reasons = () => Object.fromEntries(runtime.membership().notStored.map(entry => [entry.recordId, entry.reason]))
-  let runtime = new WorkspaceRuntime({ directory, genesis, actors })
+  let runtime = new WorkspaceRuntime({ directory, machineKey: owner, genesis, actors })
   try {
     await runtime.init()
     assert.equal(runtime.manifest.workspaceId, projectId)
@@ -158,7 +158,7 @@ test('the record store keeps valid records, refuses tampered and foreign ones, a
     assert.equal(reasons()[late.recordId], 'Signer was removed before this record arrived')
 
     await runtime.close()
-    runtime = new WorkspaceRuntime({ directory, actors })
+    runtime = new WorkspaceRuntime({ directory, machineKey: owner, actors })
     await runtime.init()
     assert.deepEqual(runtime.membership().removedPeople, [memberId])
     assert.equal(runtime.membership().storedRecords, 3)
@@ -177,7 +177,7 @@ test('a record saved to the store survives a process kill before it is used, and
   const record = trust.admit(owner, member)
   let runtime
   try {
-    const child = fork(new URL('../support/record-store-process.js', import.meta.url), [JSON.stringify({ directory, genesis, record })],
+    const child = fork(new URL('../support/record-store-process.js', import.meta.url), [JSON.stringify({ directory, key: machineKeyPem(owner), genesis, record })],
       { execArgv: ['--disable-warning=ExperimentalWarning'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
     const [code, signal] = await once(child, 'exit')
     assert.equal(signal, 'SIGKILL', `the child exited with ${code} before the kill point`)
@@ -186,7 +186,7 @@ test('a record saved to the store survives a process kill before it is used, and
     assert.deepEqual(store.get(record.recordId), record)
     store.close()
 
-    runtime = new WorkspaceRuntime({ directory, actors })
+    runtime = new WorkspaceRuntime({ directory, machineKey: owner, actors })
     await runtime.init()
     assert.deepEqual(plain(runtime.docHandle.doc().membership[record.recordId]), record)
     assert.equal(runtime.membership().people.some(person => person.id === trust.person(member)), true)
@@ -201,7 +201,7 @@ test('an enrolled replica stores the genesis it synced and reopens offline with 
   const root = await mkdtemp(join(tmpdir(), 'pardner-replica-records-'))
   const token = 'records-test-token'
   const project = projectFor(join(root, 'hub'), { members: 1 })
-  const service = (directory, settings) => new AutomergeSyncServer({ env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {},
+  const service = (directory, settings) => new AutomergeSyncServer({ apiToken: token, httpPort: 0, wsPort: 0, logger: {},
     store: settings ? replicaRuntime(directory, project, 0, { ...settings, actors, retryMs: 100 }) : hubRuntime(directory, { actors, retryMs: 100 }) })
   let hub = service(join(root, 'hub')), replica
   try {
@@ -238,7 +238,7 @@ test('an enrolled replica stores the genesis it synced and reopens offline with 
 test('records entering through the hub gate are stored as plain values, for every record kind', { timeout: 30000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-gate-plain-'))
   const owner = generateMachineKey(), genesis = testGenesis(owner)
-  const runtime = new WorkspaceRuntime({ directory, role: 'hub', actors, genesis })
+  const runtime = new WorkspaceRuntime({ directory, role: 'hub', machineKey: owner, actors, genesis })
   try {
     await runtime.init()
     const projectId = genesis.projectId, bob = generateMachineKey(), spare = generateMachineKey(), carol = generateMachineKey()

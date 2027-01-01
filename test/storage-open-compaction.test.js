@@ -28,7 +28,7 @@ describe('idle compaction of a store opened soft-due', () => {
     await runtime.repo.persistenceQueue
   }
   /** The first background pass, after which the runtime arms what is worth compacting. */
-  const firstPass = runtime => Promise.resolve(runtime.attribution?.firstPass ?? runtime.changeLogPass)
+  const firstPass = runtime => runtime.attribution.firstPass
   /** The first background pass, then two idle windows: an armed compaction has fired and drained by then. */
   async function pastIdle(runtime) {
     await firstPass(runtime)
@@ -36,41 +36,36 @@ describe('idle compaction of a store opened soft-due', () => {
     await runtime.repo.persistenceQueue
   }
 
-  for (const signed of [false, true]) {
-    it(`compacts a soft-due board opened without an edit once idle${signed ? ', after the first signature check' : ''}, and reopens it unchanged`, { timeout: 30000 }, async () => {
-      const A = await import('@automerge/automerge')
-      const { createHash } = await import('node:crypto')
-      const { openRuntime, seedSoftDueBoard, workspaceChunks } = await support()
-      await withStorage(async directory => {
-        const seeded = await seedSoftDueBoard(directory, { signed })
-        const others = await Promise.all(seeded.documents.filter(id => id !== seeded.boardId).map(id => workspaceChunks(directory, id)))
-        const runtime = openRuntime(directory, { signed, compactionIdleMs: idleMs })
-        let firstPassAt = null
-        try {
-          await runtime.init()
-          const seen = compactions(runtime.repo)
-          void firstPass(runtime).then(() => { firstPassAt = performance.now() })
-          await untilCompacted(runtime, seen, seeded.boardId)
-          assert.ok(firstPassAt !== null, 'compaction was armed before the first background pass settled')
-          assert.deepEqual(seen.map(metric => metric.documentId), [seeded.boardId], 'only the soft-due board is compacted')
-          assert.deepEqual(seen[0].savedHeads, seeded.heads)
-          const chunks = await workspaceChunks(directory, seeded.boardId)
-          assert.deepEqual(chunks.map(chunk => chunk.split(':')[0]), [`snapshot/${createHash('sha256').update(seeded.heads.join('')).digest('hex')}`])
-          assert.deepEqual(A.getHeads(runtime.workspace.handle.doc()), seeded.heads)
-          assert.equal(runtime.status().savedLocally, true)
-          // The signature document is a lone snapshot: nothing to fold in, so it is left as it was.
-          assert.deepEqual(await Promise.all(seeded.documents.filter(id => id !== seeded.boardId).map(id => workspaceChunks(directory, id))), others)
-          assert.equal(await new NodeFSStorageAdapter(join(directory, 'repo')).load([seeded.boardId, 'incremental-compaction']), undefined)
-        } finally { await runtime.close() }
+  it('compacts a soft-due board opened without an edit once idle, after the first background pass, and reopens it unchanged', { timeout: 30000 }, async () => {
+    const A = await import('@automerge/automerge')
+    const { createHash } = await import('node:crypto')
+    const { openRuntime, seedSoftDueBoard, workspaceChunks } = await support()
+    await withStorage(async directory => {
+      const seeded = await seedSoftDueBoard(directory)
+      const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
+      let firstPassAt = null
+      try {
+        await runtime.init()
+        const seen = compactions(runtime.repo)
+        void firstPass(runtime).then(() => { firstPassAt = performance.now() })
+        await untilCompacted(runtime, seen, seeded.boardId)
+        assert.ok(firstPassAt !== null, 'compaction was armed before the first background pass settled')
+        assert.deepEqual(seen.map(metric => metric.documentId), [seeded.boardId], 'the board is compacted once')
+        assert.deepEqual(seen[0].savedHeads, seeded.heads)
+        const chunks = await workspaceChunks(directory, seeded.boardId)
+        assert.deepEqual(chunks.map(chunk => chunk.split(':')[0]), [`snapshot/${createHash('sha256').update(seeded.heads.join('')).digest('hex')}`])
+        assert.deepEqual(A.getHeads(runtime.workspace.handle.doc()), seeded.heads)
+        assert.equal(runtime.status().savedLocally, true)
+        assert.equal(await new NodeFSStorageAdapter(join(directory, 'repo')).load([seeded.boardId, 'incremental-compaction']), undefined)
+      } finally { await runtime.close() }
 
-        const reopened = await openRuntime(directory, { signed }).init()
-        try {
-          assert.deepEqual(A.getHeads(reopened.workspace.handle.doc()), seeded.heads)
-          assert.equal(Object.keys(reopened.getDoc().tasks).length, seeded.tasks)
-        } finally { await reopened.close() }
-      })
+      const reopened = await openRuntime(directory).init()
+      try {
+        assert.deepEqual(A.getHeads(reopened.workspace.handle.doc()), seeded.heads)
+        assert.equal(Object.keys(reopened.getDoc().tasks).length, seeded.tasks)
+      } finally { await reopened.close() }
     })
-  }
+  })
 
   it('does not rewrite the compacted store on a second open', { timeout: 30000 }, async () => {
     const { openRuntime, seedSoftDueBoard } = await support()
@@ -101,7 +96,7 @@ describe('idle compaction of a store opened soft-due', () => {
         let boardId
         if (shape === 'tiny') {
           const fresh = await openRuntime(directory).init()
-          try { boardId = fresh.workspace.handle.documentId } finally { await fresh.close() }
+          try { boardId = fresh.workspace.handle.documentId; await firstPass(fresh) } finally { await fresh.close() }
           const [snapshot, ...rest] = await workspaceChunks(directory, boardId)
           assert.deepEqual(rest, [])
           assert.ok(Number(snapshot.split(':')[1]) < 1024, 'the fixture must be under the 1 KiB snapshot floor')
@@ -234,7 +229,7 @@ describe('idle compaction of a store opened soft-due', () => {
         assert.deepEqual(A.getHeads(runtime.workspace.handle.doc()), seeded.heads)
 
         const seen = compactions(runtime.repo)
-        runtime.compactOpenedDocuments()
+        runtime.repo.compactWhenIdle(seeded.boardId)
         await untilCompacted(runtime, seen, seeded.boardId)
         assert.equal(snapshotWrites, 2)
         assert.deepEqual((await workspaceChunks(directory, seeded.boardId)).map(chunk => chunk.split('/')[0]), ['snapshot'])
@@ -277,51 +272,6 @@ describe('idle compaction of a store opened soft-due', () => {
         assert.deepEqual((await workspaceChunks(directory, seeded.boardId)).map(chunk => chunk.split(':')[0]),
           [`snapshot/${createHash('sha256').update(receipt.heads.join('')).digest('hex')}`])
       } finally { await runtime.close() }
-    })
-  })
-
-  it('settles the first change-log pass, and arms, when a local change completes the log while a background slice is pending', { timeout: 30000 }, async () => {
-    const { ChangeLog } = await import('../lib/change-log.js')
-    const { openRuntime, SOFT_DUE_ACTORS } = await support()
-    await withStorage(async directory => {
-      // More operations than one slice derives (about a hundred a task), so the open leaves the log to background slices.
-      const seed = await openRuntime(directory).init()
-      try {
-        for (let index = 0; index < 30; index++) {
-          await seed.execute({ operationId: `seed-${index}`, actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: `Task ${index}` } })
-        }
-      } finally { await seed.close() }
-      // Background slices derive one change each and then hold the last one, as a slice still pending would.
-      const slice = ChangeLog.prototype.slice
-      ChangeLog.prototype.slice = function (options = {}) {
-        if (options.ms === Infinity) return slice.call(this, options)
-        return this.remaining > 1 ? slice.call(this, { ...options, ops: 0 }) : 0
-      }
-      const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
-      try {
-        await runtime.init()
-        const log = runtime.changeLog
-        const deadline = Date.now() + 10_000
-        while (log.remaining > 1) {
-          assert.ok(Date.now() < deadline, 'the background slices did not reach the last change')
-          await settle(5)
-        }
-        assert.equal(log.complete, false, 'the open derived every change inline')
-        assert.ok(runtime.changeLogTimer, 'a background slice is pending')
-        assert.ok(log.pendingOps <= log.opsPerSlice)
-        let armed = 0
-        const compact = runtime.compactOpenedDocuments.bind(runtime)
-        runtime.compactOpenedDocuments = () => { armed++; return compact() }
-        // This change and the held one fit in one slice, so the change derives both inline and completes the log.
-        await runtime.execute({ operationId: 'inline', actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: 'Inline' } })
-        assert.equal(log.complete, true)
-        await Promise.race([runtime.changeLogPass, settle(5000).then(() => { throw new Error('the first change-log pass never settled') })])
-        await settle(0)
-        assert.equal(armed, 1, 'the open-time arming did not run')
-      } finally {
-        ChangeLog.prototype.slice = slice
-        await runtime.close()
-      }
     })
   })
 

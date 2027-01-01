@@ -170,5 +170,5 @@ others will think you are working.
   unasked.
 - Never edit Pardner's data files.
 
-If you are building a harness that must receive every mention durably, or you use
-the standalone `pardner serve`, read [references/harness.md](references/harness.md).
+If you are building a harness that must receive every mention durably, read
+[references/harness.md](references/harness.md).

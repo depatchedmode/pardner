@@ -1,7 +1,8 @@
+import { machineKeyFromPem } from '../lib/machine-key.js'
 import { WorkspaceRuntime } from '../lib/workspace-runtime.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 
-const [directory, phase] = process.argv.slice(2)
+const [directory, key, phase] = process.argv.slice(2)
 if (phase === 'during') {
   const loadRange = NodeFSStorageAdapter.prototype.loadRange
   NodeFSStorageAdapter.prototype.loadRange = async function (...args) {
@@ -14,11 +15,11 @@ if (phase === 'during') {
   }
 }
 try {
-  const runtime = await new WorkspaceRuntime({ directory }).init()
+  const runtime = await new WorkspaceRuntime({ directory, machineKey: machineKeyFromPem(key) }).init()
   process.send({ type: 'opened', snapshot: runtime.getDoc(), status: runtime.status() })
   // Activity is derived from each change in background slices after the board opens (lib/change-log.js).
   if (phase === 'derived') {
-    while (!runtime.changeLog.complete) await new Promise(resolve => setImmediate(resolve))
+    while (!runtime.attribution.log.complete) await new Promise(resolve => setImmediate(resolve))
     process.send({ type: 'derived', activity: runtime.getDoc().activity })
   }
   process.on('message', async message => {

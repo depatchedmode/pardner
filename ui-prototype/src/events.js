@@ -1,6 +1,6 @@
 import { requestShortId } from '../../shared/requests.js'
 import { STATE_LABELS } from '../../shared/domain-vocab.js'
-import { machineLabel } from './attribution.js'
+import { machinePart } from './attribution.js'
 
 /** A lookup table read with keys from the board: no prototype, so a status such as `__proto__` names nothing. */
 export const table = entries => Object.freeze(Object.assign(Object.create(null), entries))
@@ -22,8 +22,9 @@ function actorName(actors, id) {
 // Inside an entry, every Actor name and every task, goal and vein title is looked up as it is now; everything else
 // (the time, the words, the field values and the IDs) is as the entry's change wrote it. A name or title found is a
 // part `{ label, current: true }`, which the row marks as current; an ID with nothing to name it is shown as written.
+// An Actor's part also carries its ID, so Activity can open its profile.
 const current = label => ({ label, current: true })
-const actorPart = (actors, id) => (own(actors, id) ? current(actorName(actors, id)) : String(id ?? ''))
+const actorPart = (actors, id) => (own(actors, id) ? { ...current(actorName(actors, id)), subject: 'person', actorId: id } : String(id ?? ''))
 
 function formatValue(field, value, lookups) {
   switch (field) {
@@ -39,7 +40,7 @@ function formatValue(field, value, lookups) {
 
 /** A field's value as a part: a name or title looked up now is marked current; anything else is plain text. */
 function formatPart(field, value, lookups) {
-  if (field === 'assignee' && value && own(lookups.actors, value)) return current(actorName(lookups.actors, value))
+  if (field === 'assignee' && value) return actorPart(lookups.actors, value)
   if (field === 'goalId' && own(lookups.goals, value)) return current(lookups.goals[value].title)
   return formatValue(field, value, lookups)
 }
@@ -120,24 +121,21 @@ function excerptOf(event, lookups) {
 function deletedNote(deletions, lookups) {
   const pending = lookups.attribution?.authorshipStatus
   if (!deletions.length) return [`${DELETED_NOTE}.${pending ? ' Deletion authorship is still being checked.' : ''}`]
-  const machine = id => current(machineLabel(lookups.attribution, id))
+  const machine = id => machinePart(lookups.attribution, id)
   const notes = deletions.slice(0, 3).map(deletion => {
     const confirmed = deletion.type === 'comment.delete' && typeof deletion.actorId === 'string' && deletion.state === 'signed' && deletion.review === false
     if (deletion.review !== true && deletion.review !== false) return ['A change still being checked later marked this comment deleted. See Activity.']
     if (confirmed) return [`${DELETED_NOTE} by `, actorPart(lookups.actors, deletion.actorId), ', signed by ', machine(deletion.machineId), '.']
     if (deletion.state === 'signed' || deletion.state === 'removed') return ['A change that needs review, signed by ', machine(deletion.machineId), ', later marked this comment deleted. See Activity.']
-    if (deletion.state === 'unattributed') {
-      return deletion.relayedBy ? ['An unsigned change relayed by ', machine(deletion.relayedBy), ' later marked this comment deleted. See Activity.']
-        : ['An unsigned change whose relayer is unknown later marked this comment deleted. See Activity.']
-    }
-    return ['A change still being checked later marked this comment deleted. See Activity.']
+    return deletion.relayedBy ? ['An unattributed change relayed by ', machine(deletion.relayedBy), ' later marked this comment deleted. See Activity.']
+      : ['An unattributed change whose relayer is unknown later marked this comment deleted. See Activity.']
   })
   const check = pending === 'earlier' ? 'an earlier check' : 'the last check'
   return [...(pending ? [`Deletion authorship from ${check}. `] : []), ...notes.flatMap((note, index) => (index ? [' ', ...note] : note))]
 }
 
 /** An entry that cannot be put into words, as one entry: its signer line and details are still shown. */
-const UNDESCRIBED = { actor: 'Someone', actorCurrent: false, parts: [' made a change whose content can’t be put into words'], detail: null, detailParts: null, excerpt: null }
+const UNDESCRIBED = { actor: 'Someone', actorLink: null, parts: [' made a change whose content can’t be put into words'], detail: null, detailParts: null, excerpt: null }
 
 /**
  * One Activity entry as a sentence, from its one reading (`entry.shows`, lib/activity.js showsOf): its fields as its
@@ -150,7 +148,7 @@ export function describeEvent(event, lookups = {}, options = {}) {
 
 function describeEventParts(event, lookups = {}, { within = null } = {}) {
   const actor = actorName(lookups.actors, event.actorId)
-  const actorCurrent = Boolean(own(lookups.actors, event.actorId))
+  const actorLink = own(lookups.actors, event.actorId) ? actorPart(lookups.actors, event.actorId) : null
   const payload = event.payload ?? {}
   const result = event.result ?? {}
 
@@ -226,7 +224,7 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
     case 'task.handoff': {
       const assignee = (Array.isArray(event.changes) ? event.changes : []).find(change => change.field === 'assignee')
       const recipientId = assignee?.new
-      const recipient = recipientId && own(lookups.actors, recipientId) ? current(actorName(lookups.actors, recipientId)) : String(payload.to ?? (recipientId ?? 'someone'))
+      const recipient = recipientId && own(lookups.actors, recipientId) ? actorPart(lookups.actors, recipientId) : String(payload.to ?? (recipientId ?? 'someone'))
       say(' handed ', task(event.taskId), ' to ', recipient)
       break
     }
@@ -324,7 +322,7 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
     case 'actor.register': {
       // The Actor registered is named as it is now; its kind is the one the signed payload registered.
       const id = result.actorId
-      const name = own(lookups.actors, id) ? current(actorName(lookups.actors, id)) : String(payload.displayName || payload.handle || id || 'an unknown actor')
+      const name = own(lookups.actors, id) ? actorPart(lookups.actors, id) : String(payload.displayName || payload.handle || id || 'an unknown actor')
       const article = payload.kind === 'agent' ? 'an agent' : 'a human'
       if (id && id === event.actorId) say(` joined as ${article}`)
       else say(' registered ', name, ` as ${article}`)
@@ -343,7 +341,7 @@ function describeEventParts(event, lookups = {}, { within = null } = {}) {
   let parted = Array.isArray(detail) ? detail : detail === null ? null : [detail]
   const reason = changes.find(change => change.field === 'outcome')?.reason
   if (typeof reason === 'string' && reason) parted = [...(parted ? [...parted, ' · '] : []), `Reason: ${reason}`]
-  return { actor, actorCurrent, parts, detail: parted ? partText(parted) : null, detailParts: parted, excerpt }
+  return { actor, actorLink, parts, detail: parted ? partText(parted) : null, detailParts: parted, excerpt }
 }
 
 export function eventText(description) {

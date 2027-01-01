@@ -2,6 +2,7 @@ import * as A from '@automerge/automerge'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { commentView, createWorkspaceData, issueLinkIndex, linkAlternatives, plain, recordState, taskState } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
+import { authorOf } from '../lib/signed-board.js'
 import { testProject } from './machines.js'
 
 // Test-only: boards built change by change, as a machine's write path makes them, for the per-change derivation
@@ -20,10 +21,16 @@ export const actorsOf = machineId => new Set(machineId === MACHINES[ALICE] ? ['a
 export const ACTORS = [{ id: 'alice', handle: 'alice', kind: 'human', displayName: 'Alice' }, { id: 'bob', handle: 'bob', kind: 'human', displayName: 'Bob' },
   { id: 'builder', handle: 'builder', kind: 'agent', displayName: 'Builder' }]
 
-/** A board created by Alice's machine, with Alice, Bob and Builder registered in its creation change unless `actors` is false. */
-export function board({ actors = true } = {}) {
+/** A copy of the signed board `doc`, as the machine with `key` holds it. */
+export const copyFor = (key, doc) => A.clone(doc, { author: authorOf(key.publicKey) })
+
+/** The Actor a project starts with. */
+export const OWNER = ACTORS.slice(0, 1)
+
+/** A board created by Alice's machine, with `actors` registered in its creation change. */
+export function board({ actors = ACTORS } = {}) {
   const project = testProject({ members: 1 })
-  const doc = A.from(createWorkspaceData({ actors: actors ? ACTORS : [], genesis: project.genesis }), { actor: `${ALICE}${'01'.repeat(8)}` })
+  const doc = A.from(createWorkspaceData({ actors, genesis: project.genesis }), { actor: `${ALICE}${'01'.repeat(8)}` })
   return { project, doc }
 }
 
@@ -40,11 +47,10 @@ export function run(doc, request, { actor = `${ALICE}${'01'.repeat(8)}`, replica
 run.clock = 0
 
 /** Every operation type, in an order where each has what it needs. Returns the document and each change's event. */
-export function everyOperation(start = board({ actors: false }).doc) {
+export function everyOperation(start = board({ actors: OWNER }).doc) {
   let doc = start
   const written = []
   const step = request => { const result = run(doc, request); doc = result.doc; written.push(result); return result.event }
-  step({ type: 'actor.register', actorId: 'alice', payload: { id: 'alice', handle: 'alice', kind: 'human', displayName: 'Alice' } })
   step({ type: 'actor.register', payload: { id: 'bob', handle: 'bob', kind: 'human', displayName: 'Bob' } })
   step({ type: 'actor.register', payload: { id: 'builder', handle: 'builder', kind: 'agent', displayName: 'Builder' } })
   const task = step({ type: 'task.create', payload: { title: 'Every operation', description: 'From the fixture', tags: ['one'] } }).result.taskId

@@ -1,4 +1,4 @@
-import { Fragment, cloneElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { OUTCOMES, STATE_LABELS as LABELS, WORK_STATES } from '@pardner/domain-vocab'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { Dialog, DialogContent } from '@ui-sdk/react/dialog'
@@ -7,9 +7,12 @@ import Chevron from './Chevron.jsx'
 import './pardner.css'
 import { boardIds, createOperationId } from './operation-id.js'
 import { createConnection, loadConfiguration, websocketUrl } from './connection.js'
-import { AgentSetupDialog, TaskAgentRuns } from './ControlPane.jsx'
+import { createBoardProgress } from './board-progress.js'
 import ClientApp from './ClientApp.jsx'
+import { Failure } from './Failure.jsx'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ui-sdk/react/tooltip'
 import { AvatarStack } from './Avatar.jsx'
+import { PRESENCE_LABELS, presenceOf } from './presence.js'
 import RecordConflicts from './RecordConflicts.jsx'
 import { disputedOutcomeText } from './record-conflicts.js'
 import { BoardStatus, PendingReplication } from './BoardStatus.jsx'
@@ -17,6 +20,8 @@ import { isNewComment, newReceipts } from './comments.js'
 import { mentionHint, remarkMentionChips, unmatchedHandles } from './mentions.js'
 import { describeEvent, sortEvents, table } from './events.js'
 import { boardData, dictionary } from './board-data.js'
+import { BY_ID, WithDraft, createDraftStore, putDraft, useKeptDraft, useStored } from './draft-store.js'
+import { withBoardChanges } from '../../shared/board-changes.js'
 import { openRequests, verdictReason, verdictsDue } from '../../shared/requests.js'
 import RequestEntry, { entryPlace, requestFocusTarget } from './RequestEntry.jsx'
 import { emptyFields, unreadableLines } from './unreadable.js'
@@ -26,6 +31,16 @@ import { activityRows, alternativeChangedBySomeoneElse, authorshipNote, changedB
 const OutcomeOptions = () => <><option value="">No outcome</option>{OUTCOMES.map(value =>
   <option key={value} value={value}>{LABELS[value]}</option>)}</>
 const openTodoLabel = count => `${count} open ${count === 1 ? 'to-do' : 'to-dos'}`
+// How long the open connection may take to answer once the service has answered a request sent at the same moment. Both
+// wait for the same busy service, so this is time for the connection alone: a board being sent, or drawn by this page.
+const ANSWER_LIMIT_MS = 2000
+// How long a change the service already holds may take to reach this page, before the page asks for it again.
+const BOARD_LIMIT_MS = 10000
+// The browser reports one return as several events. Those that arrive this soon after the first, without the page being
+// hidden in between, are one return.
+const ONE_RETURN_MS = 500
+// How long to wait before asking again for a project that did not come in time.
+const PROJECT_RETRY_MS = 5000
 const actorName = (actors, id) => actors[id]?.displayName || actors[id]?.handle || id
 const ACTIVITY_SHOWS = [
   ['changes', 'All changes'], ['review', 'Needs review'], ['work', 'Assignments, to-dos and outcomes'], ['comments', 'Comments'],
@@ -307,6 +322,9 @@ function renderParts(parts, handlers = {}) {
   return parts.map((part, index) => {
     if (typeof part === 'string') return part
     if (part.status) return <span key={index} className="record-status" data-status={part.status}>{part.label}</span>
+    // The marks a screen reader hears, and a copy keeps, where the eye has the highlight.
+    if (part.proposed) return <bdi key={index} className="proposed-name"><span className="visually-hidden">“</span>{part.label}<span className="visually-hidden">” (proposed name)</span></bdi>
+    if (part.subject === 'person' || part.subject === 'machine') return <NameLink key={index} part={part} session={handlers.session} />
     const open = part.subject && handlers[part.subject]
     if (open && !part.missing) {
       return <button key={index} type="button" className={part.current ? 'subject current-label' : 'subject'} title={part.current ? CURRENT_TITLE : undefined}
@@ -321,29 +339,50 @@ function AuthorshipNote({ attribution, changed, author, link }) {
   return note && <p className={changed ? 'comment-changed' : 'muted small'} role="note">{note}</p>
 }
 
+// A person, agent or machine in an entry: hover or focus says who it is, a press opens the profile. The name is
+// styled rather than quoted, and only a real one is a control, so a name can't pass for Pardner's own words. Without a
+// session (History) or an Actor it opens nothing. An agent's name read from its record is not marked as looked up now.
+function NameLink({ part, session }) {
+  const actor = session?.actorsById?.[part.actorId]
+  const written = part.current === false
+  if (!actor) return written ? <bdi>{part.label}</bdi> : <span className="current-label" title={CURRENT_TITLE}><bdi>{part.label}</bdi></span>
+  const machine = part.subject === 'machine'
+  const state = presenceOf(session.index, actor.id)
+  return <Tooltip delay={300}>
+    <TooltipTrigger type="button" className={written ? 'subject name-link' : 'subject name-link current-label'} onClick={event => session.onOpenProfile(actor, event.currentTarget)}><bdi>{part.label}</bdi></TooltipTrigger>
+    <TooltipContent className="avatar-preview" container={document.body} side="bottom" sideOffset={6} collisionPadding={12}>
+      <strong><bdi>{written ? actor.displayName || actor.handle || part.label : part.label}</bdi></strong>
+      {machine ? part.removed && <div className="muted small">Removed from the project</div>
+        : <div className="muted small">{actor.kind === 'agent' ? 'Agent' : 'Human'} · {actor.removed ? 'Removed from the project' : <span className="presence-text" data-presence={state}>{PRESENCE_LABELS[state]}</span>}</div>}
+      {part.shortId && <div className="muted small">{machine ? 'Machine' : 'Person'} ID ending {part.shortId}</div>}
+      {machine && <div className="muted small">Opens {part.owner ? <><bdi>{part.owner}</bdi>’s</> : 'its owner’s'} profile</div>}
+    </TooltipContent>
+  </Tooltip>
+}
+
 // One Activity entry as a plain sentence, derived from the change that wrote it (lib/activity.js on the service):
 // what it shows is what that change wrote, and its signer line is that change's own verdict. Names and titles are
 // looked up now and marked so. Activity passes handlers so subjects become buttons; History passes none and stays
 // plain text.
-function EventRow({ event: row, lookups, within, onTask, onVein, onGoal, formatTime, ...articleProps }) {
+function EventRow({ event: row, lookups, within, onTask, onVein, onGoal, session, formatTime, ...articleProps }) {
   const { attribution } = lookups
   const { entry } = row
   const description = entry.kind === 'record' ? describeRecord(row, attribution) : entry.kind === 'unrecognised' ? describeChange(row, attribution)
     : describeEvent(entry.shows ?? {}, lookups, { within })
-  const signer = signerLine(attribution, entry)
+  const signer = signerLine(attribution, entry, row.claimLabels)
   const when = new Date(row.timestamp || 0)
   // A time a date cannot show is unknown, never a failure of the row.
   const timed = Boolean(row.timestamp) && Number.isFinite(when.getTime())
-  const handlers = { task: onTask, vein: onVein, goal: onGoal }
+  const handlers = { task: onTask, vein: onVein, goal: onGoal, session }
   return (
     <article className="event" {...articleProps}>
       <p className="event-line">
-        <strong>{description.actorCurrent ? <Current>{description.actor}</Current> : description.actor}</strong>
+        <strong>{description.actorLink ? renderParts([description.actorLink], handlers) : description.actor}</strong>
         {renderParts(description.parts, handlers)}
       </p>
-      {description.detail && <p className="event-detail">{renderParts(description.detailParts ?? [description.detail])}</p>}
+      {description.detail && <p className="event-detail">{renderParts(description.detailParts ?? [description.detail], handlers)}</p>}
       {description.excerpt && <p className="event-detail">{description.excerpt}</p>}
-      {signer && <p className="event-signer" data-tone={signer.tone}>{signer.text}</p>}
+      {signer && <p className="event-signer" data-tone={signer.tone}>{renderParts(signer.parts, handlers)}</p>}
       {/* A record's own signature covers the record, not this time: it is when a machine wrote it to the board. */}
       {timed ? <time dateTime={when.toISOString()} title={entry.kind === 'record' ? `${when.toLocaleString()}: when a machine wrote this record to the board. The record’s signer didn’t sign this time.` : when.toLocaleString()}>
         {entry.kind === 'record' ? `Written to the board ${formatTime(when)}` : formatTime(when)}</time> : <time className="muted">Time unknown</time>}
@@ -352,7 +391,7 @@ function EventRow({ event: row, lookups, within, onTask, onVein, onGoal, formatT
 }
 
 /** The note Activity and History carry: what is verified, what is the author's description, and what is looked up now. */
-const CurrentLegend = () => <p className="muted current-legend">Only the signer line is verified. What an entry says is its author’s description, checked against what the change wrote where Pardner can. Names and titles marked <Current>like this</Current> are as they are now.</p>
+const CurrentLegend = ({ linked = false }) => <p className="muted current-legend">Only the signer line is verified. What an entry says is its author’s description, checked against what the change wrote where Pardner can. Names and titles {linked ? 'that are links, or marked' : 'marked'} <Current>like this</Current>{linked ? ',' : ''} are as they are now.</p>
 
 export default function Pardner() {
   const [config, setConfig] = useState(null)
@@ -370,13 +409,7 @@ export default function Pardner() {
     {failure && <><p>Check that Pardner is running on your computer. Start it with <code>pardner up</code>, then retry.</p>
       <button onClick={() => reload().catch(setFailure)}>Retry connection</button></>}
   </main>
-  if (config.mode === 'client') return <ClientApp config={config} />
-  // A standalone service has no human board: people use the local client, which keeps its own projects.
-  return <main className="connection">
-    <h1>Pardner</h1>
-    <p>This is the standalone agent and integration service, for agents and scripts on this computer. It serves no other machine.</p>
-    <p>People use the Pardner client: run <code>pardner up</code>. The client keeps its own projects, so this service’s tasks do not appear there.</p>
-  </main>
+  return <ClientApp config={config} />
 }
 
 /**
@@ -389,8 +422,6 @@ export function Workspace({ config, reloadConfiguration, session }) {
   // The session prop changes every render (presence, header); callbacks read it through this ref.
   const sessionRef = useRef(session)
   const [pickupSession] = useState(() => 'session-' + createOperationId().replaceAll('-', ''))
-  // The project grants control to people on this computer.
-  const canControl = Boolean(session.canControl)
   sessionRef.current = session
   // Desktop task panels open below the client header so project controls stay reachable.
   const headerRef = useRef(null)
@@ -434,31 +465,14 @@ export function Workspace({ config, reloadConfiguration, session }) {
     <p>Your latest draft couldn’t be kept on this device. It stays while this page is open, but reloading or switching
       projects loses it.</p>
   </div>
-  const [verdictDrafts, setVerdictDrafts] = useState(() => new Map(Object.entries(readDraft(VERDICT_DRAFTS) ?? {})))
-  useEffect(() => { saveDraft(VERDICT_DRAFTS, verdictDrafts.size ? Object.fromEntries(verdictDrafts) : null) }, [saveDraft, verdictDrafts])
-  const verdicts = {
-    drafts: verdictDrafts,
-    set: (id, draft) => setVerdictDrafts(current => {
-      const next = new Map(current)
-      if (draft) next.set(id, draft)
-      else next.delete(id)
-      return next
-    }),
-  }
-  const [commentDrafts, setCommentDrafts] = useState(() => new Map(Object.entries(readDraft(COMMENT_DRAFTS) ?? {})))
-  useEffect(() => { saveDraft(COMMENT_DRAFTS, commentDrafts.size ? Object.fromEntries(commentDrafts) : null) }, [saveDraft, commentDrafts])
-  const updateCommentDraft = (taskId, text) => setCommentDrafts(current => {
-    const next = new Map(current)
-    if (text) next.set(taskId, text)
-    else next.delete(taskId)
-    return next
-  })
+  // These drafts live in stores that Workspace only holds, so a key renders the form that reads one and not the board.
+  const verdictDrafts = useKeptDraft(VERDICT_DRAFTS, readDraft, saveDraft, BY_ID)
+  const commentDrafts = useKeptDraft(COMMENT_DRAFTS, readDraft, saveDraft, BY_ID)
   const fullWidth = useFullWidthPanel()
   const panelOpen = Boolean(selected || creating)
   const modalPanel = fullWidth && panelOpen
   // The New task draft ({ fields, tags }); null means the defaults.
-  const [newTaskDraft, setNewTaskDraft] = useState(() => readDraft(NEW_TASK_DRAFT))
-  useEffect(() => { saveDraft(NEW_TASK_DRAFT, newTaskDraft) }, [saveDraft, newTaskDraft])
+  const newTaskDraft = useKeptDraft(NEW_TASK_DRAFT, readDraft, saveDraft)
   const [view, setView] = useState(() => {
     const saved = client.preferences().view
     return saved === 'goals' || saved === 'activity' ? saved : 'board'
@@ -482,8 +496,17 @@ export function Workspace({ config, reloadConfiguration, session }) {
   const markedRequest = useRef(null)
   const inflight = useRef(false)
   const docUpdates = useRef(0)
-  const statusUpdates = useRef(0)
-  const refreshGeneration = useRef(0)
+  const shownHeads = useRef()
+  shownHeads.current = doc?.heads?.join(',')
+  // Requests for the status, numbered as they start, and the number of the one that is shown.
+  const statusAsked = useRef(0)
+  const statusShown = useRef(0)
+  const [progress] = useState(createBoardProgress)
+  // Whether to ask for only what changes. After an update that did not follow, every later connection sends whole boards.
+  const changes = useRef(true)
+  // Whole boards read, numbered as they start, and the number of the last one shown.
+  const readsAsked = useRef(0)
+  const readShown = useRef(0)
   const [retryGeneration, setRetryGeneration] = useState(0)
   // Focus: the control that opened the current panel ({ taskId } for a card, else
   // the element), and which open has already moved focus to its heading.
@@ -530,24 +553,62 @@ export function Workspace({ config, reloadConfiguration, session }) {
       throw failure
     }
   }, [client, reloadConfiguration])
+  // `show()` leaves the status alone when a request that started later, or the live connection, has already set it.
+  const readStatus = useCallback(async () => {
+    const number = ++statusAsked.current
+    const state = await request('/automerge/status')
+    return { state, show() {
+      if (number <= statusShown.current) return
+      statusShown.current = number
+      setStatus(state)
+    } }
+  }, [request])
+  // Resolves to the version read, and whether the page shows it or a later read. A board that came over the live
+  // connection meanwhile stays, though it may be older.
   const refresh = useCallback(async () => {
-    const generation = ++refreshGeneration.current
+    const number = ++readsAsked.current
     const observedDoc = docUpdates.current
-    const observedStatus = statusUpdates.current
-    const [{ doc: next }, state] = await Promise.all([
+    const [{ doc: next }, status] = await Promise.all([
       request('/automerge/doc'),
-      request('/automerge/status'),
+      readStatus(),
     ])
     if (next.workspaceId !== config.workspaceId) {
       await reloadConfiguration()
       throw Object.assign(new Error('The service workspace changed. Reopening the current workspace.'), { code: 'WORKSPACE_MISMATCH' })
     }
-    if (generation !== refreshGeneration.current) return
-    if (observedDoc === docUpdates.current) setDoc(boardData(next))
-    if (observedStatus === statusUpdates.current) setStatus(state)
-  }, [request, config.workspaceId, reloadConfiguration])
+    const passed = number < readShown.current, current = observedDoc === docUpdates.current
+    if (!passed && current) {
+      readShown.current = number
+      setDoc(boardData(next))
+    }
+    status.show()
+    return { heads: next.heads, shown: passed || current }
+  }, [request, readStatus, config.workspaceId, reloadConfiguration])
+  const namesChanged = useRef(() => {})
   useEffect(() => {
     let stopped = false, socket, timer, openingTimer, attempt = 0, connecting = false
+    let returnedAt = -Infinity, returnTimer, projectTimer, newest, namedWith
+    // What the page asked over the open connection and has no answer to yet, oldest first. Answers come in the same order.
+    const questions = []
+    // Boards the service said it holds that have not reached this page. Each has its own time limit.
+    const awaited = new Set()
+    const forgetReturns = () => {
+      clearTimeout(returnTimer)
+      returnTimer = undefined
+      clearTimeout(projectTimer)
+      for (const waiting of [...questions.splice(0), ...awaited]) clearTimeout(waiting.timer)
+      awaited.clear()
+    }
+    let restarting = false
+    const restart = () => {
+      if (restarting) return
+      restarting = true
+      setRetryGeneration(value => value + 1)
+    }
+    // The service names machines on the board from the project's people. Boards with the old names may still be on their
+    // way here, so a change there needs a new connection. One that arrives while connecting is looked at once that is done.
+    const renamed = actors => JSON.stringify(actors) !== namedWith
+    namesChanged.current = actors => { if (!connecting && socket?.readyState === WebSocket.OPEN && renamed(actors)) restart() }
     const schedule = () => {
       clearTimeout(timer)
       timer = setTimeout(connect, Math.min(1000 * 2 ** attempt++, 15000))
@@ -558,11 +619,14 @@ export function Workspace({ config, reloadConfiguration, session }) {
       try {
         const currentConfig = await reloadConfiguration()
         if (stopped || currentConfig.workspaceId !== config.workspaceId) return
+        namedWith = JSON.stringify(currentConfig.actors)
         await refresh()
         if (stopped) return
         const { ticket } = await request('/automerge/ws-ticket', {})
         if (stopped) return
-        socket = new WebSocket(websocketUrl(currentConfig, location.href, ticket))
+        socket = new WebSocket(websocketUrl(currentConfig, location.href, ticket, { changes: changes.current }))
+        // The last board this socket sent: a later update can name only what differs from it.
+        let sent = null
         openingTimer = setTimeout(() => socket?.close(), 10000)
         socket.onopen = () => {
           clearTimeout(openingTimer)
@@ -570,18 +634,44 @@ export function Workspace({ config, reloadConfiguration, session }) {
           attempt = 0
           setConnected(true)
           setConnectionError(null)
+          namesChanged.current(sessionRef.current.actors)
         }
         socket.onmessage = (event) => {
           if (stopped) return
           try {
             const message = JSON.parse(event.data)
+            if (message.type === 'pong') {
+              const question = questions.shift()
+              clearTimeout(question?.timer)
+              question?.onAnswer?.()
+            }
             if (message.doc && message.doc.workspaceId !== config.workspaceId) {
               socket.close()
               void reloadConfiguration().catch(failure => { if (!stopped) setConnectionError(failure) })
               return
             }
-            if (message.doc) { docUpdates.current++; setDoc(boardData(message.doc)) }
-            if (message.status) { statusUpdates.current++; setStatus(message.status) }
+            if (message.doc) {
+              const next = withBoardChanges(sent, message)
+              if (!next) {
+                changes.current = false
+                return socket.close()
+              }
+              sent = boardData(next)
+              docUpdates.current++
+              setDoc(sent)
+              for (const board of awaited) if (board.nextIsNewer || message.doc.heads?.join(',') === board.heads) {
+                clearTimeout(board.timer)
+                awaited.delete(board)
+              }
+            }
+            if (message.status) {
+              // Sent before the oldest open question was answered, so older than any status asked for since that question.
+              const question = questions.find(question => question.status)
+              const number = (question?.status ?? statusAsked.current + 1) - 1
+              if (number >= statusShown.current) { statusShown.current = number; setStatus(message.status) }
+              else question.skippedStatus = true
+            }
+            progress.received(message)
           } catch {
             setConnectionError(new Error('The service sent an unreadable update. Reconnecting…'))
             socket.close()
@@ -589,8 +679,10 @@ export function Workspace({ config, reloadConfiguration, session }) {
         }
         socket.onclose = () => {
           clearTimeout(openingTimer)
+          forgetReturns()
           connecting = false
           if (stopped) return
+          progress.lost()
           setConnected(false)
           setConnectionError(new Error('Live updates disconnected. Reconnecting automatically.'))
           schedule()
@@ -604,9 +696,79 @@ export function Workspace({ config, reloadConfiguration, session }) {
         if (failure.code !== 'AUTH_REQUIRED') schedule()
       }
     }
+    const ask = question => {
+      questions.push(question)
+      socket.send(JSON.stringify({ type: 'ping' }))
+    }
+    // The service holds a board this page does not show, normally on its way here. A board that arrives meanwhile may be an
+    // older one. Messages arrive in order, so any board after the answer to a question asked now is at least as new.
+    const awaitBoard = heads => {
+      const board = { heads, nextIsNewer: false }
+      awaited.add(board)
+      ask({ onAnswer() { board.nextIsNewer = true } })
+      board.timer = setTimeout(async () => {
+        // The page may have caught up without a sign of it, when a newer board arrived just before that answer.
+        const current = await request('/automerge/status').then(state => state.heads?.join(','), () => null)
+        if (!awaited.has(board)) return
+        if (current === shownHeads.current) awaited.delete(board)
+        // An edit saved just now differs too. Its board comes within moments and ends this wait.
+        else board.timer = setTimeout(restart, ANSWER_LIMIT_MS)
+      }, BOARD_LIMIT_MS)
+    }
+    // Back on the page with the connection open: ask over it whether it still works, instead of replacing it and reading
+    // the whole board twice. Messages arrive in order, so its answer proves every board sent before is already here.
+    // The small requests notice what the connection cannot tell: a lost session, a removal, a changed project or status.
+    // Every return asks for itself, also while an earlier one still waits: the connection may have died in between.
+    // Whatever leaves the page unsure that it shows the present ends in a new connection.
+    const check = () => {
+      const asked = socket, question = newest = { status: statusAsked.current + 1 }
+      const replaced = () => stopped || asked.readyState !== WebSocket.OPEN
+      const answered = () => !questions.includes(question)
+      const failed = failure => {
+        // A failure of an earlier return is left to the later one, which asks for the same.
+        if (replaced() || (answered() && question !== newest)) return
+        setConnected(false)
+        setConnectionError(failure)
+        restart()
+      }
+      // A status that came with a message was passed over for the one this return asked for. Which of them is newer is not
+      // certain, so ask once more now that every such message is here.
+      question.onAnswer = () => {
+        if (question.skippedStatus) readStatus().then(({ show }) => { if (!replaced()) show() }).catch(failed)
+      }
+      ask(question)
+      readStatus().then(({ state, show }) => {
+        if (replaced()) return
+        if (!answered()) question.timer = setTimeout(restart, ANSWER_LIMIT_MS)
+        show()
+        const heads = state.heads?.join(',')
+        if (heads !== shownHeads.current) awaitBoard(heads)
+      }).catch(failed)
+      const readProject = () => reloadConfiguration().then(({ actors }) => {
+        if (!replaced() && renamed(actors)) restart()
+      }).catch(failure => {
+        // This request can wait for the hub. Running out of time beside a connection that answers is not a lost connection.
+        if (!answered() || failure.code !== 'CLIENT_UNREACHABLE') failed(failure)
+        else if (!replaced() && question === newest) projectTimer = setTimeout(readProject, PROJECT_RETRY_MS)
+      })
+      readProject()
+    }
     const resume = () => {
-      if (document.visibilityState === 'hidden') return
-      setRetryGeneration(value => value + 1)
+      if (document.visibilityState === 'hidden') {
+        returnedAt = -Infinity
+        clearTimeout(returnTimer)
+        returnTimer = undefined
+        return
+      }
+      if (socket?.readyState !== WebSocket.OPEN) { restart(); return }
+      const since = performance.now() - returnedAt
+      if (since >= ONE_RETURN_MS) {
+        returnedAt = performance.now()
+        check()
+      } else {
+        // The connection may have sent its answer before this event and died since: ask once more when this return is over.
+        returnTimer ??= setTimeout(() => { returnTimer = undefined; resume() }, ONE_RETURN_MS - since)
+      }
     }
     window.addEventListener('online', resume)
     window.addEventListener('focus', resume)
@@ -614,15 +776,19 @@ export function Workspace({ config, reloadConfiguration, session }) {
     void connect()
     return () => {
       stopped = true
-      refreshGeneration.current++
       clearTimeout(timer)
       clearTimeout(openingTimer)
+      forgetReturns()
+      progress.lost()
       socket?.close()
       window.removeEventListener('online', resume)
       window.removeEventListener('focus', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [config, refresh, request, reloadConfiguration, retryGeneration])
+  }, [config, refresh, readStatus, request, reloadConfiguration, retryGeneration, progress])
+  // The people can also change without a return: the host's list can come after the board opened.
+  const sessionActors = session.actors
+  useEffect(() => { namesChanged.current(sessionActors) }, [sessionActors])
   useEffect(() => {
     connectionAlert.current?.scrollIntoView({ block: 'nearest' })
   }, [connectionError])
@@ -736,8 +902,20 @@ export function Workspace({ config, reloadConfiguration, session }) {
     try {
       const receipt = await request('/automerge/operations', operation)
       applyConfirmed(operation, { operationId: receipt.operationId, taskId: receipt.result?.taskId }, Boolean(replay))
-      // Keep the retry disabled until the view can reflect the confirmed write.
-      try { await refresh() } finally { setPending(null) }
+      // Keep the retry disabled until the view can reflect the confirmed write. The open socket brings it.
+      try {
+        const heads = receipt.status?.heads
+        if (!await progress.holds(heads)) {
+          let read
+          try {
+            read = await refresh()
+            if (!read.shown && !progress.shows(heads)) read = await refresh()
+          } finally {
+            // An open socket that never brought it has stopped working.
+            if (progress.behind(heads, read?.heads)) setRetryGeneration(value => value + 1)
+          }
+        }
+      } finally { setPending(null) }
       setError(null)
       return receipt
     } catch (failure) {
@@ -777,10 +955,10 @@ export function Workspace({ config, reloadConfiguration, session }) {
     // A confirmed retry may arrive after the editor closed. Clear only the submitted draft.
     const target = outcomeSelectTarget(operation)
     if (target) {
-      const draft = verdictDrafts.get(target.id)
+      const draft = verdictDrafts.get().get(target.id)
       const { updates, reason, expectedRevisions } = operation.payload
       if (draft && draft.outcome === updates.outcome && draft.reason === (reason ?? '') &&
-        JSON.stringify(draft.base) === JSON.stringify(expectedRevisions.outcome)) verdicts.set(target.id, null)
+        JSON.stringify(draft.base) === JSON.stringify(expectedRevisions.outcome)) verdictDrafts.set(current => putDraft(current, target.id, null))
     }
     let editDraft
     if (operation.type === 'task.update') {
@@ -797,12 +975,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     setConfirmedOperation({ ...operation, editDraft })
     if (operation.type === 'comment.add') {
       const { taskId, text } = operation.payload
-      setCommentDrafts(current => {
-        if (current.get(taskId) !== text) return current
-        const next = new Map(current)
-        next.delete(taskId)
-        return next
-      })
+      commentDrafts.set(current => current.get(taskId) === text ? putDraft(current, taskId, null) : current)
     }
     // A handoff or to-do confirmed while its panel is closed (Retry from the page) must not come back as a draft.
     if (operation.type === 'task.handoff' || operation.type === 'todo.add') {
@@ -814,7 +987,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     }
     if (operation.type === 'task.create') openPanel({ taskId: stored.taskId }, () => {
       setCreating(false)
-      setNewTaskDraft(null)
+      newTaskDraft.set(null)
       setSelected(stored.taskId)
     })
     client.savePending(null)
@@ -838,14 +1011,16 @@ export function Workspace({ config, reloadConfiguration, session }) {
     setFilter(assignee); setStateFilter(state); setVeinFilter(vein); setTodoFilter(todoFor); setView('board')
   }
   const retryConnection = () => setRetryGeneration(value => value + 1)
+  // The host's refusal reaches the project and the board's own connection. It is said once.
+  const sameFailure = Boolean(session.failure && connectionError) && session.failure.code === connectionError.code
+    && session.failure.message === connectionError.message
   const refusedOutcome = useRefusedOutcome(request, error,
     error?.code === 'STALE_UPDATE' ? errorOrigin?.outcomeSelect ?? null : null, actor,
     `${doc?.heads?.join(',')}|${doc?.activityPage?.version}`)
   // A board that can't open names its project and keeps the switcher, so other projects stay one step away (#167).
-  // Agent setup needs the board, so the switcher here offers only projects.
   if (!doc) return <>
     <header className="client-header">
-      <div className="client-identity">{cloneElement(session.projectSwitcher, { onAgentSetup: undefined })}</div>
+      <div className="client-identity">{session.projectSwitcher}</div>
     </header>
     <main className="connection">
       <h1><bdi>{session.project.name}</bdi>{connectionError && ' didn’t open.'}</h1>
@@ -923,8 +1098,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     ? (errorOrigin?.taskId === selected ? errorOrigin.type : 'panel') : 'page'
   const { read: outcomeRead } = refusedOutcome
   const outcomeNotice = error?.code === 'STALE_UPDATE' && errorOrigin?.outcomeSelect ? staleOutcomeNotice({
-    // The standalone service sends the whole Activity with the board instead of indexed revision entries.
-    read: outcomeRead && { ...outcomeRead, activity: outcomeRead.activity ?? doc.activity },
+    read: outcomeRead,
     current: error.details?.current,
     attribution: doc.attribution,
     settled: outcomeRead?.settled,
@@ -1016,11 +1190,14 @@ export function Workspace({ config, reloadConfiguration, session }) {
         </svg>
         New task
       </button>
+      <Failure error={session.failure}>
+        {sameFailure && <div className="actions"><button onClick={retryConnection}>Retry connection</button></div>}
+      </Failure>
       {session.notice}
       {errorSlot === 'page' && errorNotice}
       {!pendingTodoId && pendingNotice}
       {!panelOpen && unkeptNotice}
-      {connectionError && <div className="notice" role="status"><p>{connectionError.message}</p>
+      {connectionError && !sameFailure && <div className="notice" role="status"><p>{connectionError.message}</p>
         <button onClick={retryConnection}>Retry connection</button>
       </div>}
       {(unreadableRecords.length > 0 || rootParts.size > 0) && <div className="notice warning unreadable-notice" role="status">
@@ -1038,9 +1215,9 @@ export function Workspace({ config, reloadConfiguration, session }) {
       {(doc.attribution?.summary?.activityRefreshing || doc.attribution?.summary?.review === null) && <p className="muted" role="status">Checking changes for review…</p>}
       <nav aria-label="Workspace views" data-view={view} ref={viewNav}>
         <TabsList className="workspace-tabs" aria-label="Workspace views">
-          <TabsTab value="board">Tasks</TabsTab>
-          <TabsTab value="goals">Goals</TabsTab>
-          <TabsTab value="activity">Activity</TabsTab>
+          {[['board', 'Tasks'], ['goals', 'Goals'], ['activity', 'Activity']].map(([value, label]) =>
+            // Opens on press: a notice arriving above the tabs before release moves them, and the browser then sends no click.
+            <TabsTab key={value} value={value} onMouseDown={event => { if (event.button === 0 && !event.ctrlKey) setView(value) }}>{label}</TabsTab>)}
         </TabsList>
         {view === 'board' && <>
           {actor && <button type="button" className="quiet-button my-todos" aria-pressed={todoFilter === actor}
@@ -1190,7 +1367,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
         <TabsPanel value="goals" keepMounted>
           {view === 'goals' && (
           <Goals
-            verdicts={verdicts}
+            verdictDrafts={verdictDrafts}
             goals={goals}
             veins={veins}
             openTodos={openTodos}
@@ -1213,12 +1390,12 @@ export function Workspace({ config, reloadConfiguration, session }) {
               <h2>Activity</h2>
               <span className="muted">Showing {visibleCount.toLocaleString()} of {feed.total.toLocaleString()}</span>
             </div>
-            {visibleCount > 0 && <CurrentLegend />}
+            {visibleCount > 0 && <CurrentLegend linked />}
             {(feed.loading || feed.refreshing || doc.activityPage?.refreshing) && <p role="status">Reading Activity…</p>}
             {feed.failure && <div role="alert"><p>{feed.failure.message}</p><button type="button" onClick={feed.retry}>Reload Activity</button></div>}
             {doc.attribution?.summary?.notDerived > 0 && <p className="muted" role="status">Reading {doc.attribution.summary.notDerived.toLocaleString()} more changes…</p>}
             {!visibleCount && !feed.loading && !feed.refreshing && !doc.activityPage?.refreshing && !feed.failure && <p className="empty">
-              {activityShow === 'review' ? emptyReview(doc.attribution)
+              {activityShow === 'review' ? emptyReview(doc.attribution, { filtered: Boolean(filteredActivityActor) })
                 : (doc.activity ?? []).length ? 'No activity matches these filters.' : 'No activity yet.'}
             </p>}
             {visibleEvents.map((event, index) => {
@@ -1237,6 +1414,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
                     onTask={(element, id) => openPanel(element, () => { setCreating(false); setSelected(id) })}
                     onVein={openVein}
                     onGoal={openGoal}
+                    session={session}
                   />
                 </Fragment>
               )
@@ -1251,35 +1429,32 @@ export function Workspace({ config, reloadConfiguration, session }) {
     </div>
   )
   return (
-    <Tabs className="app" data-client value={view} onValueChange={setView} style={{ '--client-header-height': `${headerHeight}px` }}>
+    <Tabs className="app" data-client data-panel-open={panelOpen || undefined} value={view} onValueChange={setView} style={{ '--client-header-height': `${headerHeight}px` }}>
       {boardContent}
       {creating && (
         <TaskPanel label="New task" modal={fullWidth} onClose={closeCreate} notice={unkeptNotice}>
-          <TaskForm
+          <WithDraft store={newTaskDraft}>{draft => <TaskForm
             actors={actors}
             actor={actor}
             busy={busy}
             pending={Boolean(pending)}
-            draft={newTaskDraft}
-            onDraftChange={setNewTaskDraft}
+            draft={draft}
+            onDraftChange={newTaskDraft.set}
             notice={errorSlot === 'create' && errorNotice}
             onClose={closeCreate}
             onSubmit={async (fields) => {
               return submit('task.create', fields)
             }}
-          />
+          />}</WithDraft>
         </TaskPanel>
       )}
-      {canControl && session.agentSetupOrigin && <AgentSetupDialog request={request} actors={actors} tasks={doc.tasks} actor={actor}
-        returnFocus={session.agentSetupOrigin} onClose={session.closeAgentSetup} />}
       {selected && (
         <TaskPanel key={`${selected}:${actor}`} label="Task details" modal={fullWidth} onClose={closeDetails} notice={unkeptNotice}>
           <TaskDetail
-            verdicts={verdicts}
+            verdictDrafts={verdictDrafts}
             pickupSession={pickupSession}
             taskId={selected}
-            message={commentDrafts.get(selected) ?? ''}
-            onMessageChange={text => updateCommentDraft(selected, text)}
+            commentDrafts={commentDrafts}
             actors={actors}
             lookups={lookups}
             actor={actor}
@@ -1325,10 +1500,10 @@ function OutcomeReason({ reason }) {
 
 // The quick selector still saves immediately. Opening the reason editor stages both
 // fields against the same observed revision, even across a reload or a live edit.
-function OutcomeControl({ kind, record, revisions, submit, disabled, verdicts }) {
+function OutcomeControl({ kind, record, revisions, submit, disabled, verdictDrafts }) {
   const [choice, setChoice] = useState(null)
   const [select, refocus] = useRefocus()
-  const draft = verdicts.drafts.get(record.id)
+  const draft = useStored(verdictDrafts, drafts => drafts.get(record.id))
   const restored = useRef(draft)
   const reasonInput = useRef(null)
   const entering = useRef(false)
@@ -1336,7 +1511,7 @@ function OutcomeControl({ kind, record, revisions, submit, disabled, verdicts })
     if (entering.current) reasonInput.current?.focus()
     entering.current = false
   }, [draft])
-  const setDraft = next => verdicts.set(record.id, next)
+  const setDraft = next => verdictDrafts.set(current => putDraft(current, record.id, next))
   const stale = draft && JSON.stringify(draft.base) !== JSON.stringify(revisions.outcome)
   const task = kind === 'task'
   const Select = task ? BoardSelect : 'select'
@@ -1389,7 +1564,7 @@ function OutcomeControl({ kind, record, revisions, submit, disabled, verdicts })
   </>
 }
 
-function Goals({ verdicts, goals, veins, openTodos, showVein, actor, actors, attribution = null, submit, busy, pending, errorNotice, errorOrigin }) {
+function Goals({ verdictDrafts, goals, veins, openTodos, showVein, actor, actors, attribution = null, submit, busy, pending, errorNotice, errorOrigin }) {
   const list = Object.values(goals).sort((a, b) =>
     Number(a.state === 'ended') - Number(b.state === 'ended') || a.created_at.localeCompare(b.created_at))
   // Keyed by board data: a Map, so a goal ID such as __proto__ is only a key.
@@ -1403,7 +1578,7 @@ function Goals({ verdicts, goals, veins, openTodos, showVein, actor, actors, att
       ? <span className="record-status" data-status="disputed">{disputedOutcomeText(record.conflicts.outcome, LABELS)}</span>
       : <div className="record-outcome">
           <span className="record-status" data-status={record.state}>{LABELS[record.state]}</span>
-          {actor ? <OutcomeControl kind={kind} record={record} revisions={record.revisions} submit={submit} disabled={disabled} verdicts={verdicts} />
+          {actor ? <OutcomeControl kind={kind} record={record} revisions={record.revisions} submit={submit} disabled={disabled} verdictDrafts={verdictDrafts} />
             : record.outcome && <span>{LABELS[record.outcome]}</span>}
         </div>
   const focusAfter = useRef(null)
@@ -1761,12 +1936,30 @@ function PickupEntry({ row, lookups, taskId, canWrite, submit, sessionRef }) {
   </div>
 }
 
+// History can arrive between a native edit and React reading it. Reuse the field on
+// unrelated renders so React doesn't write the previous message over that edit.
+const CommentInput = memo(function CommentInput({ fieldRef, message, onMessageChange, setFocused, hasHint }) {
+  return (
+    <textarea
+      ref={fieldRef}
+      aria-label="Comment"
+      rows={2}
+      required
+      value={message}
+      onChange={(event) => onMessageChange(event.target.value)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      aria-describedby={hasHint ? 'comment-mention-hint' : undefined}
+      placeholder="Share progress or mention an Actor with @handle"
+    />
+  )
+})
+
 function TaskDetail({
-  verdicts,
+  verdictDrafts,
   pickupSession,
   taskId,
-  message,
-  onMessageChange,
+  commentDrafts,
   actors,
   lookups,
   actor,
@@ -1817,22 +2010,19 @@ function TaskDetail({
     const current = readDraft(taskId)
     if (current) saveDraft(taskId, { ...current, edited, tagsText })
   }, [readDraft, saveDraft, taskId])
-  const [commentFocused, setCommentFocused] = useState(false)
-  // A restored form says so until its text is gone; text typed after the panel opened is not marked.
-  const [commentRestored, setCommentRestored] = useState(() => message.trim() !== '')
-  if (commentRestored && !message.trim()) setCommentRestored(false)
-  const commentField = useRef(null)
   // A handoff or to-do draft is kept like an edit draft, with the assignment revision it was written against.
   const [storedHandoff] = useState(() => readDraft(handoffDraftName(taskId)))
   const [to, setTo] = useState(storedHandoff?.to ?? '')
-  const [handoffMessage, setHandoffMessage] = useState(storedHandoff?.message ?? '')
+  const [handoffMessage] = useState(() => createDraftStore(storedHandoff?.message ?? ''))
   const [failure, setFailure] = useState(null)
   const [handoffBase, setHandoffBase] = useState(storedHandoff?.base ?? null)
   const [handoffMode, setHandoffMode] = useState(storedHandoff?.mode ?? null)
-  useEffect(() => {
-    saveDraft(handoffDraftName(taskId), handoffMode && (to || handoffMessage.trim())
-      ? { mode: handoffMode, to, message: handoffMessage, base: handoffBase } : null)
+  const keepHandoff = useCallback(() => {
+    const message = handoffMessage.get()
+    saveDraft(handoffDraftName(taskId), handoffMode && (to || message.trim())
+      ? { mode: handoffMode, to, message, base: handoffBase } : null)
   }, [saveDraft, taskId, handoffMode, to, handoffMessage, handoffBase])
+  useEffect(keepHandoff, [keepHandoff])
   const [handoffRestored, setHandoffRestored] = useState(Boolean(storedHandoff))
   const handoffOpen = handoffMode !== null
   if (handoffRestored && !handoffOpen) setHandoffRestored(false)
@@ -1842,7 +2032,7 @@ function TaskDetail({
   const focusRecipient = useRef(false)
   // Latest values for async completions, which must not act on a stale closure.
   const handoffLive = useRef({})
-  handoffLive.current = { mode: handoffMode, message: handoffMessage, to }
+  handoffLive.current = { mode: handoffMode, to }
   useEffect(() => {
     if (!handoffOpen || !focusRecipient.current) return
     focusRecipient.current = false
@@ -1851,12 +2041,12 @@ function TaskDetail({
   const finishHandoff = useCallback((mode, sentTo) => {
     setHandoffMode(null)
     setTo('')
-    setHandoffMessage('')
+    handoffMessage.set('')
     setHandoffBase(null)
     setHandoffDone({ to: sentTo, mode })
     if (mode === 'todo') heading.current?.focus({ preventScroll: true })
     else refocusActions()
-  }, [refocusActions])
+  }, [handoffMessage, refocusActions])
   // A confirmation acts once, on the forms open when it arrives. One that came before this panel opened has already
   // settled the stored drafts (applyConfirmed), so a draft restored now is newer and must not be closed by it.
   const appliedConfirmation = useRef(confirmedOperation)
@@ -1871,11 +2061,12 @@ function TaskDetail({
       setDraftState(confirmedOperation.editDraft)
       if (!confirmedOperation.editDraft) refocusActions()
     }
-    const { mode, message: current } = handoffLive.current
+    const { mode } = handoffLive.current
+    const current = handoffMessage.get()
     const { type, payload } = confirmedOperation
     if (mode === 'transfer' && type === 'task.handoff' && current === payload.message && handoffLive.current.to === payload.to) finishHandoff(mode, payload.to)
     if (mode === 'todo' && type === 'todo.add' && current === payload.text && handoffLive.current.to === payload.to) finishHandoff(mode, payload.to)
-  }, [confirmedOperation, taskId, finishHandoff, readDraft, refocusActions])
+  }, [confirmedOperation, taskId, finishHandoff, handoffMessage, readDraft, refocusActions])
   useEffect(() => {
     let stale = false
     request(
@@ -1950,7 +2141,6 @@ function TaskDetail({
   const deliveredFor = (commentId) => new Map(context.mentions
     .filter(mention => mention.commentId === commentId && actors[mention.toActorId])
     .map(mention => [String(actors[mention.toActorId].handle).toLowerCase(), labelActor(actors[mention.toActorId])]))
-  const hint = mentionHint(unmatchedHandles(message, actors, { focused: commentFocused }))
   const handoffRevisions = { assignee: revisions.assignee }
   const openHandoff = mode => {
     actionSummary.current?.parentElement.removeAttribute('open')
@@ -1995,13 +2185,14 @@ function TaskDetail({
       }}
       onSubmit={async (event) => {
         event.preventDefault()
+        const message = handoffMessage.get()
         const sent = assigningTodo
-          ? { taskId, to, text: handoffMessage }
-          : { taskId, to, message: handoffMessage, expectedRevisions: handoffBase }
+          ? { taskId, to, text: message }
+          : { taskId, to, message, expectedRevisions: handoffBase }
         const receipt = await submit(assigningTodo ? 'todo.add' : 'task.handoff', sent)
-        const { mode, message: current, to: recipient } = handoffLive.current
+        const { mode, to: recipient } = handoffLive.current
         if (!receipt) refocusHandoff()
-        else if (mode === handoffMode && current === handoffMessage && recipient === to) finishHandoff(mode, to)
+        else if (mode === handoffMode && handoffMessage.get() === message && recipient === to) finishHandoff(mode, to)
       }}
     >
       {handoffRestored && <RestoredDraft />}
@@ -2025,24 +2216,24 @@ function TaskDetail({
         value={to}
         onChange={setTo}
       />
-      <label>
+      <WithDraft store={handoffMessage}>{message => <><label>
         {assigningTodo ? 'To-do' : 'Handoff message'}
         <textarea
           aria-label={assigningTodo ? 'To-do' : 'Handoff message'}
           required
-          value={handoffMessage}
-          onChange={(event) => setHandoffMessage(event.target.value)}
+          value={message}
+          onChange={(event) => { handoffMessage.set(event.target.value); keepHandoff() }}
         />
       </label>
       {noticeFor(assigningTodo ? 'todo.add' : 'task.handoff')}
       <div className="actions">
-        <button className="primary" ref={handoffButton} disabled={!canWrite || !to || handoffStale || !handoffMessage.trim()}>{assigningTodo ? 'Assign to-do' : 'Hand off'}</button>
+        <button className="primary" ref={handoffButton} disabled={!canWrite || !to || handoffStale || !message.trim()}>{assigningTodo ? 'Assign to-do' : 'Hand off'}</button>
         <button
           type="button"
           onClick={() => {
             setHandoffMode(null)
             setTo('')
-            setHandoffMessage('')
+            handoffMessage.set('')
             setHandoffBase(null)
             clearError()
             if (assigningTodo && todos.length > 0) refocusTodoOpener()
@@ -2051,7 +2242,7 @@ function TaskDetail({
         >
           Cancel
         </button>
-      </div>
+      </div></>}</WithDraft>
     </form>
   )
   const details = (
@@ -2077,7 +2268,7 @@ function TaskDetail({
             <summary className="quiet-button" ref={actionSummary}>Task actions <Chevron /></summary>
             <div className="task-secondary-actions">
               {!handoffOpen && !conflicts.outcome && (
-                <OutcomeControl kind="task" record={task} revisions={revisions} submit={submit} disabled={!canWrite} verdicts={verdicts} />
+                <OutcomeControl kind="task" record={task} revisions={revisions} submit={submit} disabled={!canWrite} verdictDrafts={verdictDrafts} />
               )}
               <div className="actions">
                 <button type="button" className="quiet-button" disabled={!canWrite} onClick={() => setDraft({
@@ -2356,7 +2547,6 @@ function TaskDetail({
         {pickups.cursor && <button disabled={pickups.loadingOlder} onClick={() => pickups.older()}>Show older pickups</button>}
       </section>
       <div className="task-supporting">
-        {session.canControl && <TaskAgentRuns request={request} actors={actors} taskId={taskId} actor={actor} />}
         <IssueLinks taskId={taskId} issues={context.issues ?? []} canWrite={canWrite} submit={submit}
           notice={noticeFor('task.link-issue') || noticeFor('task.unlink-issue')} />
         {context.evidence.length > 0 && <section>
@@ -2391,39 +2581,44 @@ function TaskDetail({
     <>
       {panelHeading}
       {details}
-      <form className="comment-composer"
-        onSubmit={async (event) => {
-          event.preventDefault()
-          const receipt = await submit('comment.add', { taskId, text: message })
-          if (!receipt) refocusComment()
-        }}
-      >
-        {commentRestored && <RestoredDraft>
-          <button type="button" className="quiet-button" onClick={() => { onMessageChange(''); commentField.current?.focus() }}>
-            Discard draft
-          </button>
-        </RestoredDraft>}
-        <label>
-          Comment
-          <textarea
-            ref={commentField}
-            aria-label="Comment"
-            rows={2}
-            required
-            value={message}
-            onChange={(event) => onMessageChange(event.target.value)}
-            onFocus={() => setCommentFocused(true)}
-            onBlur={() => setCommentFocused(false)}
-            aria-describedby={hint ? 'comment-mention-hint' : undefined}
-            placeholder="Share progress or mention an Actor with @handle"
-          />
-        </label>
-        {hint && <p id="comment-mention-hint" className="muted mention-hint">{hint}</p>}
-        {noticeFor('comment.add')}
-        <button className={draft || handoffOpen ? undefined : 'primary'} ref={commentButton} disabled={!canWrite || !message.trim()}>
-          Add comment
-        </button>
-      </form>
+      <CommentComposer drafts={commentDrafts} taskId={taskId} actors={actors} submit={submit} canWrite={canWrite}
+        primary={!draft && !handoffOpen} notice={noticeFor('comment.add')} button={commentButton} refocus={refocusComment} />
     </>
+  )
+}
+
+function CommentComposer({ drafts, taskId, actors, submit, canWrite, primary, notice, button, refocus }) {
+  const message = useStored(drafts, current => current.get(taskId) ?? '')
+  const setMessage = useCallback(text => drafts.set(current => putDraft(current, taskId, text)), [drafts, taskId])
+  const [focused, setFocused] = useState(false)
+  // A restored form says so until its text is gone; text typed after the panel opened is not marked.
+  const [restored, setRestored] = useState(() => message.trim() !== '')
+  if (restored && !message.trim()) setRestored(false)
+  const field = useRef(null)
+  const hint = mentionHint(unmatchedHandles(message, actors, { focused }))
+  return (
+    <form className="comment-composer"
+      onSubmit={async (event) => {
+        event.preventDefault()
+        const receipt = await submit('comment.add', { taskId, text: message })
+        if (!receipt) refocus()
+      }}
+    >
+      {restored && <RestoredDraft>
+        <button type="button" className="quiet-button" onClick={() => { setMessage(''); field.current?.focus() }}>
+          Discard draft
+        </button>
+      </RestoredDraft>}
+      <label>
+        Comment
+        <CommentInput fieldRef={field} message={message} onMessageChange={setMessage}
+          setFocused={setFocused} hasHint={Boolean(hint)} />
+      </label>
+      {hint && <p id="comment-mention-hint" className="muted mention-hint">{hint}</p>}
+      {notice}
+      <button className={primary ? 'primary' : undefined} ref={button} disabled={!canWrite || !message.trim()}>
+        Add comment
+      </button>
+    </form>
   )
 }

@@ -82,7 +82,7 @@ and one WebSocket upgrade. Each request records its connection (`none`, `active`
 | `Handle(op)` | yes | `WorkspaceRuntime.execute` (refuses after `stopController.abort()`), `Workspace.apply`: `handle.change`, then `repo.flush` enqueued. The hub's membership record gate (`WorkspaceRuntime.addRecords`, `POST /automerge/membership/records`) is the same kind of request: it joins the operation queue, saves the records to the record store, makes one `handle.change` and answers after `repo.flush` | the change and the flush enqueue are one step; `STORAGE_FAILED` is the failure outcome of the flush |
 | `Handle(ack)` | yes | `WorkspaceRuntime.acknowledge` (no readiness guard), `Workspace.acknowledge`: `hasHeads` check, then `repo.flush` | same |
 | `PersistRun` | yes | `DurableRepo.enqueue` runs one job at a time. `persistDocument` updates `persistedHeads` after publication. A publication failure is returned to the caller. A soft-due save arms the idle-compaction timer after its publication | The model advances acknowledged storage heads in one step on success. Cleanup is best effort after publication and does not change the model's heads. `storageFailures` bounds publication failures. Arming a timer changes no modeled state; the job it queues later is `BackgroundEnqueue` |
-| `BackgroundEnqueue` | no | A background job that brings no new change: the idle compaction, queued by its timer (`this.enqueue(() => this.compactDocument(...))`) 2 s after a soft-due save or the open-time arming (`compactOpenedDocuments` → `compactWhenIdle` once the first background pass settles); a sync-state save (`background()`). The timer and `compactWhenIdle` queue nothing once `closing` is set, and `background()` drops work then | Appends a `bg` job, or coalesces with one already last in the queue. Optional (storage layout decides whether a timer is armed and when it fires), allowed while the store is open and not closing. `compactDocument` snapshots only heads a save already wrote and returns otherwise, so the job never advances disk past saved heads; running it as a `bg` job, which persists the hub's heads, over-approximates that. The `background-after-close` mutation lets the job arrive after closing began, including after the lease was released |
+| `BackgroundEnqueue` | no | A background job that brings no new change: the idle compaction, queued by its timer (`this.enqueue(() => this.compactDocument(...))`) 2 s after a soft-due save or the open-time arming (`compactWhenIdle`, once the first background pass settles). The timer and `compactWhenIdle` queue nothing once `closing` is set | Appends a `bg` job, or coalesces with one already last in the queue. Optional (storage layout decides whether a timer is armed and when it fires), allowed while the store is open and not closing. `compactDocument` snapshots only heads a save already wrote and returns otherwise, so the job never advances disk past saved heads; running it as a `bg` job, which persists the hub's heads, over-approximates that. The `background-after-close` mutation lets the job arrive after closing began, including after the lease was released |
 | `Respond` | yes | `res.json(...)` of the receipt or acknowledgement; `res.once('finish')` | writing the response and the socket becoming idle (keep-alive) or closed are one step |
 | `ReclaimIdle` | yes | `listen()` finish hook: `if (this.stopping) setImmediate(() => server.closeIdleConnections())` | the `setImmediate` callback eventually runs (fair); modeled for any idle connection while stopping, which also covers the idle connections `server.close()` closed itself |
 | `ListenerClosed` | yes | `server.close` callbacks settle (`listenersClosed`) | fires once no connection is active, idle or upgraded; one listener stands for the HTTP and WebSocket listeners, which `stop()` closes together with `Promise.allSettled` |
@@ -1363,3 +1363,202 @@ Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `Handle`,
 `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive`
 and `ReplicaAckCommit`: no guard, effect, atomicity note, anchor, invariant,
 witness or mutation text changed.
+
+## Memory on open mapping review
+
+Only `lib/durable-repo.js` changed among the mapped files, and only where it
+decodes a stored document. `decodeSavedChunks` can now hand Automerge the same
+stored files as one batch of changes, which needs far less memory when a large
+snapshot has many loose changes behind it. When Automerge still runs out of
+memory, the open fails with `OUT_OF_MEMORY` instead of `DAMAGED_STORAGE`.
+
+- Decoding stays one synchronous call before the document's handle has any
+  content. It yields the same heads and the same document, so `mem`, `disk` and
+  `persistedHeads` start where they did.
+- It writes nothing, queues no job and arms no timer. Saves, compaction, the
+  persistence queue and shutdown are the same code.
+- A failed open still rejects, whichever code it carries, so no request is
+  admitted. For `OUT_OF_MEMORY` the handle is left loading, because Automerge
+  usually refuses every later call; the process that asked ends.
+
+Re-reviewed `SyncUp`, `PersistRun`, `BackgroundEnqueue`, `StoreCloseBegin` and
+`StoreCloseComplete`: no guard, effect, atomicity note, anchor, invariant,
+witness or mutation text changed.
+
+## Split values mapping review
+
+Only `lib/durable-repo.js` changed among the mapped files. Before a document
+receives a large sync message, its values are split into smaller blocks of memory
+(`lib/split-values.js`), because Automerge 3.3 to 3.6 can otherwise use gigabytes
+for the message. The mapping does not cover `lib/split-values.js`.
+
+- The split is one synchronous step before Repo's own receive. It puts some keys
+  in one transaction and rolls that back, so the document has the same heads,
+  contents and saved bytes after it. No change is made, announced or saved.
+- The receive itself is Repo's and Automerge's, unchanged: the access check, the
+  heads that move, the save and the acknowledgement (`SyncUp`, `SyncDown`).
+- Saving, the persistence queue, compaction and shutdown are untouched
+  (`PersistRun`, `BackgroundEnqueue`, `StoreCloseBegin`, `StoreCloseComplete`).
+
+Re-reviewed `SyncUp`, `SyncDown`, `PersistRun`, `BackgroundEnqueue`,
+`StoreCloseBegin` and `StoreCloseComplete`: no guard, effect, atomicity note,
+anchor, invariant, witness or mutation text changed.
+
+## Record reads from the operation index mapping review
+
+Reading one task, vein or goal now finds its operations through the operation
+index instead of reading every operation on the board. Two mapped files changed.
+
+- `lib/workspace.js`: `taskContext()`, `veinContext()` and `goalContext()` pass
+  the reader's index through to `lib/workspace-schema.js`. They still read the
+  in-memory board at its current heads.
+- `lib/workspace-runtime.js`: `taskContext()` and `recordContext()` bring the
+  index up to the board through `readCurrentOperationIndex()`, also while a save
+  is pending. That is one synchronous step: it writes only the disposable index
+  file, changes no board, joins no operation queue, flushes nothing and
+  acknowledges nothing. The index can therefore name heads the board has not
+  saved. It is never evidence of a save: `persistedHeads` still moves only in
+  `DurableRepo.persistDocument()`, and a reopened board that lacks those heads
+  builds the index again.
+  A lookup is passed the board it reads: an index key that is not on it makes that
+  read scan the board and the next one build the index again. An index file found
+  damaged when the board opens is set aside in `openActivityIndex()`, before any
+  operation is admitted.
+
+The model's requests are operations, sync acknowledgements and upgrades; a read
+is none of them. Re-reviewed `ReplicaEdit`, `SyncDown`, `ReplicaSendAck`,
+`Handle`, `BackgroundEnqueue`, `Respond`, `StoreCloseBegin`,
+`StoreCloseComplete`, `ReplicaReceive` and `ReplicaAckCommit`: no guard, effect,
+atomicity note, anchor, invariant, witness or mutation text changed.
+
+## Board part read mapping review
+
+Three mapped files changed, all for `GET /automerge/doc?part=`, one more board read.
+
+- `automerge-sync-server.js`: the `doc` route answers a request that names a part
+  through `partOfDoc()`, behind the same first middleware (stopping refuses it with
+  503) and the same Actor-route admission as the rest of the route. A request that
+  names no part takes the path it took before.
+- `lib/workspace-runtime.js`: `partOfDoc()` reads the in-memory board at its current
+  heads. Unlike the other reads its handler can wait: `currentActivityIndex()` polls
+  for up to 500 ms while the Activity index takes in changes already saved. The wait
+  holds no lock and no queue: the client's project runtime runs requests one at a time
+  (`lib/client-runtime-child.js`), and runs this read beside that queue, so a save does
+  not wait behind it there. The wait is followed by one synchronous step that
+  reads the entries, the names and the heads. When the index cannot be read, that step
+  first derives a small remainder of changes in memory (`everyEntry()`), as a received
+  change already does. A read still waiting when `stop()` begins is a
+  request in flight like any other, so the listener closes after its reply, at most
+  that much later: `Respond` and `ListenerClosed` already allow a reply after
+  `StopBegin`.
+  `signingMachines()` is moved out of `attributionView()` unchanged.
+- `lib/workspace.js`: `snapshot()` can read only the maps it is asked for. Without
+  that option it reads the same maps, in the same order.
+
+The read changes no board, joins no operation queue, flushes nothing and
+acknowledges nothing. The model's requests are operations, sync acknowledgements
+and upgrades; a read is none of them. Re-reviewed `Arrive`, `UpgradeArrive`,
+`ReplicaEdit`, `SyncDown`, `ReplicaSendAck`, `StopBegin`, `IdleConnectionEnds`,
+`Handle`, `BackgroundEnqueue`, `Respond`, `ReclaimIdle`, `ListenerClosed`,
+`StoreCloseBegin`, `StoreCloseComplete`, `ReplicaReceive` and `ReplicaAckCommit`: no
+guard, effect, atomicity note, anchor, invariant, witness or mutation text changed.
+
+## Review part read mapping review
+
+One mapped file changed, for `GET /automerge/doc?part=review`, one more part of the
+board read above.
+
+- `lib/workspace-runtime.js`: `partOfDoc()` hands that part to `reviewPart()`, which
+  waits for the Activity index through `currentActivityIndex()` as the `activity`
+  part does, then reads the entries, the names, the counts and the heads in one
+  synchronous step. When the index cannot be used, that step reads every entry
+  through `everyEntry()`, as the `activity` part does. The client's project runtime
+  runs this read beside its request queue too (`readsActivityPart()`), so a save does
+  not wait behind it there.
+
+The read changes no board, joins no operation queue, flushes nothing and
+acknowledges nothing. Re-reviewed the same actions as for the board part read: no
+guard, effect, atomicity note, anchor, invariant, witness or mutation text changed.
+
+## Board view reuse mapping review (2026-12-30)
+
+`lib/workspace.js` and `lib/workspace-runtime.js` build the paged board view from
+the previous one, and read again only the records that later changes wrote. It is
+the same synchronous read of the same heads, held in memory only. When a stored
+entry cannot be read or does not say what it wrote, the whole view is read. It writes and
+acknowledges nothing, and no model action maps it. No guard, effect, atomicity
+note, anchor, invariant, witness or mutation text changed.
+
+## Board change frames mapping review (2026-12-31)
+
+`automerge-sync-server.js` sends a page that asks with `changes=1` each board
+update as the records that differ from the update before it on that socket. When
+an update is sent, to whom, and the admission of the socket are unchanged. It
+writes and acknowledges nothing, and no model action maps it. No guard, effect,
+atomicity note, anchor, invariant, witness or mutation text changed.
+
+## Standalone service removal mapping review (2026-12-31)
+
+`pardner serve` is removed, so a board opens only through a client, always with a
+machine key. The branches for a board without one are gone. Four mapped files changed:
+
+- `automerge-sync-server.js`: no environment settings, no mode without a password,
+  no page of its own, no Actor credentials or registration routes, and no Git trace
+  routes. Its middleware order, stopping guard, listeners and shutdown are unchanged.
+- `lib/workspace-runtime.js`: a new hub needs a signed genesis and every board has a
+  signature document, so the "no signatures" alternatives are gone from the local
+  change, the acknowledgement, the membership gate and the open-time compaction. The
+  in-memory Activity of an unsigned board is gone too.
+- `lib/workspace.js`: a comment only.
+- `lib/ack-step.js`: the round always covers both documents; the branch for a board
+  without signatures is gone.
+
+The model already described a signed board; its steps and their order in the code are
+the same. Seven anchors and one mutation changed text because a guard around them went
+away. No guard, effect, atomicity note, invariant or witness changed.
+
+## Sync-state save mapping review (2027-01-01)
+
+`lib/durable-repo.js` no longer writes each peer's sync state through the persistence
+queue. It keeps the latest per document and peer, and every five seconds writes those
+beside that queue, each after the jobs queued by then, so an edit waits for at most one.
+
+- `BackgroundEnqueue` no longer maps a sync-state save: it is not a job on the queue.
+  The idle compaction still is, so the action, its guard and its effect are unchanged.
+- `StoreCloseComplete` maps the two steps that keep it from writing without the lease:
+  a run stops at its next sync state once `closing` is set, and `shutdown` waits for the
+  one being written, also when a save fails during shutdown.
+- A sync state holds no change of the document, no request waits for it, and its failure
+  is `sync-state-error`, never a storage error. So it cannot affect an acknowledgement.
+- It can reach the disk before the changes it names, as it already could. It is now
+  ignored on load unless the opened document has every change it names.
+
+The `background-after-close` mutation still stands for a throttled Repo save of a late
+local change. The sync-state timer it also named can no longer queue work. No guard,
+effect, atomicity note, invariant or witness changed.
+
+## Signed Automerge changes mapping review (2027-01-01)
+
+Automerge 3.6 stores each change with its author's signature and refuses one whose
+signature does not check out. The separate signature document, its cache, its outbox and
+the questions to the hub about missing signatures are gone. Five mapped files changed:
+
+- `lib/ack-step.js`, `lib/workspace.js`, `lib/workspace-runtime.js` and
+  `automerge-sync-server.js`: an acknowledgement covers the board's heads alone
+  (`ReplicaSendAck`, `Handle`, `ReplicaReceive`, `ReplicaAckCommit`). A change is signed
+  in the synchronous step that makes it, so no barrier waits for a signature, and a
+  request never stops because one is unwritten.
+- `lib/durable-repo.js`: a board opens one way, from its snapshots and then its later
+  changes. Sync state is no longer saved, so the steps the review above mapped for it
+  are gone, and `StoreCloseComplete` waits only for the persistence queue.
+- `StoreCloseBegin`: closing attribution writes only the Activity index.
+
+The modeled heads already stood for both documents together, so they now stand for one.
+Twenty-one anchors and two mutations changed text or went away. No guard, effect,
+atomicity note, invariant or witness changed.
+
+Later the same day, `lib/workspace.js` and `lib/workspace-runtime.js` changed again. A
+board opens when any of its creation changes names this project and format, where only
+the first one counted before, and the repo is told which project the changes it signs
+are for. Both happen before a runtime takes requests. No model action, anchor or
+mutation text changed.
