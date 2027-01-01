@@ -341,6 +341,53 @@ it('after an oversized proof only the sync socket asks the hub again, on a growi
   }
 })
 
+it('a member keeps connecting to a project whose history has passed the limit, because it is sent only what it lacks', { timeout: 120000 }, async () => {
+  const history = [...atLimit(project.all), ...Array.from({ length: 50 }, (_, index) => profile(PROOF_MAX_RECORDS + index))]
+  const hub = await hostileHub({ records: history })
+  try {
+    for (const open of [(...args) => socketSession(args[0], 'sync', args[1]), httpSession]) {
+      const offers = []
+      const member = known => ({ knownRecords: () => known, onRemoval: () => null,
+        membershipWith: offered => { offers.push(offered.length); return computeMembership([...known, ...offered], { projectId: project.projectId }) } })
+      await open(hub, member(history.slice(0, -1)))
+      assert.ok(Math.max(...offers) >= 1 && Math.max(...offers) <= 40, `${Math.max(...offers)} records offered for one new one`)
+      await assert.rejects(open(hub, member(project.all)), { code: 'PROOF_TOO_LARGE' }, 'a machine that lacks more than the limit is still refused')
+    }
+  } finally { await hub.close() }
+})
+
+it('a machine that was away while another joined is sent a few records, not the history, and learns of the newcomer', { timeout: 120000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-away-')), crowd = testProject({ members: 60 })
+  const late = crowd.records.at(-1)
+  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors, project: crowd, retryMs: 100 }), env: {}, apiToken: 'away', httpPort: 0, wsPort: 0, logger: {} })
+  let member = null
+  const open = async () => {
+    member = replicaRuntime(join(root, 'replica'), crowd, 0, { hub: server, actors, retryMs: 100 })
+    const welcomes = [], admit = member.admitRecords
+    member.admitRecords = function (records) { welcomes.push(records.length); return admit.call(this, records) }
+    await member.init()
+    await eventually(() => member.status().hubConnected && !member.status().syncPending, 'the replica never caught up')
+    return welcomes
+  }
+  try {
+    await server.start()
+    for (let index = 0; index < 59; index += 16) await server.store.addRecords(crowd.records.slice(index, Math.min(index + 16, 59)))
+    await open()
+    await member.close()
+    assert.deepEqual(await open(), [0], 'nothing new: no records')
+    await member.close()
+    await server.store.addRecords([late])
+    const [received] = await open()
+    assert.ok(received >= 1 && received <= 30, `${received} of ${crowd.all.length} records`)
+    assert.ok(member.records.get(late.recordId))
+    assert.equal(member.records.size, server.store.records.size)
+  } finally {
+    await member?.close()
+    await server.stop()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('a restoring hub refuses an oversized membership reply by naming the limit it passed, and a malformed one as malformed', { timeout: 120000 }, async () => {
   const hub = await hostileHub({ records: project.all, restore: true })
   const limits = `\\(${PROOF_MAX_RECORDS} records, ${PROOF_MAX_BYTES / 1024 / 1024} MiB\\)`

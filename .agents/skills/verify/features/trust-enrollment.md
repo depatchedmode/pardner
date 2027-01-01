@@ -102,6 +102,14 @@ enrolls the acceptance topology through approvals.
   gateway failure and rejects it after the HTTP session is replaced. It also
   checks fresh authentication after tampering, session reuse after signed
   service errors, and resets during membership and removal checks.
+- **Only the records a machine lacks (#421).** `test/machine-handshake.test.js`: on
+  a socket and over HTTP a member that holds every record gets none, one that is
+  a record behind gets its group, and a first join gets them all; what a member
+  holds and is sent is always all the hub has; a claim that cannot be read gets
+  every record, and a false one does not admit anyone.
+  `test/membership-proof-limits.test.js` reopens a real replica that was away
+  while another machine joined, and connects a member of a project whose history
+  has passed the limit.
 - **Proof limits (#316).** `test/membership-proof-limits.test.js`: a hub
   answering on the native socket (sync and download phases) and over HTTP with
   one record past the count limit, or past the byte budget, in its welcome,

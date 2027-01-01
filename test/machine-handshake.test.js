@@ -1,4 +1,4 @@
-import crypto, { createPrivateKey } from 'node:crypto'
+import crypto, { createHash, createPrivateKey } from 'node:crypto'
 import { syncBuiltinESMExports } from 'node:module'
 import { channel, channelSecrets, deriveChannel, ephemeralKey, FRAME } from '../lib/machine-channel.js'
 
@@ -10,8 +10,8 @@ import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket, WebSocketServer } from 'ws'
 import {
-  aheadOf, answerHello, checkpointValid, createHello, HandshakeError, initiateHandshake, newRun, readConfirm, readHello, readReply, refusalFrame, respondHandshake,
-  sessionId, signCheckpoint, signRequest,
+  aheadOf, answerHello, checkpointValid, confirmHolding, createHello, HandshakeError, initiateHandshake, newRun, readConfirm, readHello, readReply, refusalFrame, respondHandshake,
+  sessionId, signCheckpoint, signRequest, welcomeBeyond,
 } from '../lib/machine-handshake.js'
 import { SEQUENCE_WINDOW, SessionClient, SessionServer } from '../lib/machine-session.js'
 import { computeMembership } from '../lib/membership.js'
@@ -91,6 +91,85 @@ test('the exchange over a socket admits a member and offers records only after b
     assert.equal(result.responder.machineId, project.owner.machineId)
     assert.equal(result.records.length, project.all.length)
   } finally { await pair.close() }
+})
+
+const ids = records => [...new Set(records.map(record => record.recordId))].sort()
+
+test('a member gets only the groups of records it does not hold alike, and still judges both machines itself', async () => {
+  const project = testProject({ members: 40 })
+  const all = project.all, extra = project.remove(project.stranger)
+  for (const [name, known, least, most] of [
+    ['every record, in any order', [...all].reverse(), 0, 0],
+    ['one record behind', all.slice(0, -1), 1, 20],
+    ['one record ahead', [...all, extra], 0, 20],
+    ['a first join', [], all.length, all.length],
+  ]) {
+    const pair = await socketPair()
+    try {
+      const responding = respondHandshake(pair.socket, { key: project.owner, projectId: project.projectId, role: 'hub', acceptRoute: () => true,
+        admit: async () => ({ records: all, documentUrl: 'automerge:x' }) })
+      const result = await initiateHandshake(pair.client, { key: project.keys[0], projectId: project.projectId, route: ROUTE, role: 'replica', knownRecords: () => known })
+      await responding
+      assert.ok(result.records.length >= least && result.records.length <= most, `${name}: ${result.records.length} of ${all.length} records`)
+      assert.deepEqual(ids([...known.filter(record => record !== extra), ...result.records]), ids(all), name)
+      assert.equal(result.documentUrl, 'automerge:x')
+    } finally { await pair.close() }
+  }
+  // A machine whose own records do not admit it is refused by its own check, even if a false claim silenced the hub's.
+  const without = all.filter(record => record.machineId !== project.keys[0].machineId)
+  const pair = await socketPair()
+  try {
+    respondHandshake(pair.socket, { key: project.owner, projectId: project.projectId, role: 'hub', acceptRoute: () => true, admit: async () => ({ records: without }) }).catch(() => {})
+    await assert.rejects(initiateHandshake(pair.client, { key: project.keys[0], projectId: project.projectId, route: ROUTE, role: 'replica', knownRecords: () => without }), { code: 'NOT_MEMBER' })
+  } finally { await pair.close() }
+})
+
+test('whatever either side lacks, the records a member holds and those it is sent are all the responder has', () => {
+  const record = index => ({ recordId: createHash('sha256').update(String(index)).digest('hex') })
+  const log = Array.from({ length: 6000 }, (_, index) => record(index))
+  let seed = 1
+  const random = () => (seed = seed * 48271 % 2147483647) / 2147483647
+  for (const size of [1, 2, 7, 8, 9, 64, 500, 4000, 6000]) {
+    for (const [hubLacks, memberLacks] of [[0, 0], [0, 0.01], [0.01, 0], [0.01, 0.01], [0.5, 0.5], [0, 0.99]]) {
+      const hub = log.slice(0, size).filter(() => random() >= hubLacks), member = log.slice(0, size).filter(() => random() >= memberLacks)
+      const { holds } = confirmHolding({}, member)
+      const sent = welcomeBeyond({ records: hub }, holds).records
+      const held = new Set([...member, ...sent])
+      assert.ok(hub.every(entry => held.has(entry)), `${size} records, hub lacks ${hubLacks}, member lacks ${memberLacks}`)
+      if (!hubLacks && !memberLacks) assert.equal(sent.length, 0)
+    }
+  }
+  // One new record in a long history costs about one group, and naming the history stays under 24 KB however long it is.
+  const { holds } = confirmHolding({}, log.slice(0, 3999))
+  const sent = welcomeBeyond({ records: log.slice(0, 4000) }, holds).records
+  assert.ok(sent.length >= 1 && sent.length <= 30, `${sent.length} records for one new one`)
+  assert.ok(confirmHolding({}, log).holds.length < 24 * 1024)
+})
+
+/** `holds` as docs/PARDNER-CHANNEL-SPEC.md describes it, written apart from the implementation. */
+function specHolds(records, groups) {
+  const digests = Array.from({ length: groups }, (_, group) => {
+    const members = records.map(record => record.recordId).filter(id => Math.floor(Number(`0x${id.slice(0, 8)}`) * groups / 2 ** 32) === group).sort()
+    return createHash('sha256').update(`pardner/records-held/v1${JSON.stringify(members)}`).digest()
+  })
+  return Buffer.concat(digests).toString('base64url')
+}
+
+test('held records are named as the channel spec says, in at most 512 groups', () => {
+  const { all } = testProject({ members: 20 })
+  assert.equal(confirmHolding({}, all).holds, specHolds(all, 3))
+  assert.deepEqual(welcomeBeyond({ records: all }, specHolds(all, 512)).records, [])
+  assert.deepEqual(welcomeBeyond({ records: all }, specHolds(all, 513)).records, all, 'a longer claim is not read')
+})
+
+test('a confirmation whose held records cannot be read gets every record', () => {
+  const { all } = testProject({ members: 3 })
+  const welcome = { records: all }, { holds } = confirmHolding({}, all)
+  assert.deepEqual(welcomeBeyond(welcome, holds).records, [])
+  for (const unread of [undefined, null, 5, {}, [], '', 'AAAA', holds.slice(0, -4), holds.repeat(600), '!'.repeat(holds.length)]) {
+    assert.deepEqual(welcomeBeyond(welcome, unread).records, all, String(unread).slice(0, 20))
+  }
+  assert.equal(Object.hasOwn(confirmHolding({}, []), 'holds'), false)
 })
 
 test('a restore cannot obtain records with a different member key or a removed pinned key', async () => {
@@ -434,6 +513,19 @@ test('both signed HTTP handshake steps require status 200 and recover on the nex
     assert.equal(requests.length, 0)
     unexpected = false
     assert.equal((await client.request('/people')).caller, project.keys[0].machineId)
+  }
+})
+
+test('an HTTP session, like a socket, is opened with only the groups of records the member lacks', async () => {
+  const project = testProject({ members: 40 })
+  const all = project.all
+  for (const [known, least, most] of [[all, 0, 0], [all.slice(0, -1), 1, 20], [[], all.length, all.length]]) {
+    const { client } = sessions(project)
+    client.knownRecords = async () => known
+    let welcomed = null
+    client.onWelcome = welcome => { welcomed = welcome.records }
+    assert.equal((await client.request('/people')).caller, project.keys[0].machineId)
+    assert.ok(welcomed.length >= least && welcomed.length <= most, `${welcomed.length} of ${all.length} records`)
   }
 })
 
