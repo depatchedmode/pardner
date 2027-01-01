@@ -37,7 +37,8 @@ The transcript object has exactly `checkpoint` (null when absent),
 responder sends `{type:"hello-reply",responder,signature}` under
 `pardner/hello/v2/responder`. The initiator verifies it against its own hello
 and sends sealed `{type:"hello-confirm",signature}` under
-`pardner/hello/v2/initiator`. The responder verifies the confirmation before
+`pardner/hello/v2/initiator`, with `encodings: ["zstd"]` when it can read
+compressed sync messages (see [Compression](#compression)). The responder verifies the confirmation before
 applying the checkpoint or replying with records. The checkpoint's own
 signature is separately checked. Including its full value in both signatures
 prevents stripping or substituting it en route.
@@ -52,7 +53,8 @@ with no project records. Before sharing its records, the replica checks
 that the pinned responder is still a member. A joiner without records
 can recognize the enrollment signer and return an empty list. The hub evaluates
 membership and its restore checkpoint again before serving.
-A sealed `welcome` carries records, checkpoint and the board document URL.
+A sealed `welcome` carries records, checkpoint and the board document URL,
+and `encoding: "zstd"` when the responder accepts an offer to compress.
 The initiator computes membership from the invitation's project root using
 the union of its own and offered records. Both machines must still be members
 after the initiator saves the records it can admit.
@@ -108,6 +110,7 @@ Production retries start at one second and reach a four-second cap.
 | 1 | UTF-8 JSON control message |
 | 2 | Native Automerge Repo CBOR message |
 | 3, 4 | Reserved for sealed ping and pong in #258. Empty payload. |
+| 6 | Zstd-compressed native Automerge Repo CBOR message. See [Compression](#compression). |
 
 The WebSocket limit is 100 MiB including the type and tag. WebSocket control
 ping/pong every five seconds keeps the route open until #258. A replica drops
@@ -123,7 +126,9 @@ sender ID has the format `<authenticated machine DID>/<Repo peer ID>`.
 The suffix is 1–128 ASCII alphanumeric, underscore or hyphen characters.
 The protected peer announcement binds the other endpoint's ID the same way.
 Every later native message must use exactly those sender and target IDs.
-Both sides validate message shape and storage IDs before dispatch.
+Both sides validate message shape and storage IDs before dispatch. The hub cuts
+a member that sends a Repo `ephemeral` message: Pardner sends none, and Repo
+would copy it to every other member.
 
 ## HTTP answers and enrollment
 
@@ -411,10 +416,32 @@ Node implementation. [X25519](https://www.rfc-editor.org/rfc/rfc7748#section-6.1
 [HKDF](https://www.rfc-editor.org/rfc/rfc5869) ·
 [ChaCha20-Poly1305](https://www.rfc-editor.org/rfc/rfc8439#section-2.8)
 
+## Compression
+
+Only the sync phase compresses. The initiator offers `encodings: ["zstd"]` in
+its sealed `hello-confirm`, and the responder answers `encoding: "zstd"` in its
+sealed `welcome`. Any other value, or none, leaves both sides on frame 2, and so
+does an answer nobody asked for. Frame 6 before that `welcome`, without that
+agreement or in a first download cuts the socket. A responder sends no frame 6
+until the initiator's join arrives: one that lands together with `welcome` is
+read before the initiator has switched compression on, and cuts the socket.
+
+Either side may send any message as frame 2. A frame 6 payload is exactly one
+[zstd frame](https://www.rfc-editor.org/rfc/rfc8878) with a window of at most
+2^27 bytes, and no skippable frame, second frame or trailing bytes. The receiver
+verifies the record first. It then unpacks to at most 64 times the compressed
+size, and never more than the 100 MiB WebSocket limit less the 17 bytes for type
+and tag. An empty payload, an empty or larger result, or a malformed frame cuts
+the socket. A sender therefore uses frame 2 for a message that compresses more
+than 64 times. This build also uses it for messages of 1,024 bytes or less.
+
 ## Limits
 
 A TLS terminator can read HTTP, opening frames, timing and sizes, deny
-service and cut a stream. An authenticated hub can lie about persistence or
+service and cut a stream. Compression makes a record's size depend on how much
+its text repeats, as well as on its length. Someone who watches sizes and can also
+get chosen text onto the board might learn whether it matches other text sent in
+the same message. An authenticated hub can lie about persistence or
 withhold data. Its signed answer identifies the signer and request; a replica
 needs independent evidence to detect a lie. A stale replica may still accept
 an authorized removal from an admin it has yet to learn was removed
