@@ -192,24 +192,20 @@ test('an agent Actor runs coordination commands through the client proxy with --
     const taskId = created.result.taskId
     const shown = await pardner(['show', taskId, '--token-file', grantFile])
     assert.equal(shown.history[0].actorId, grant.actorId)
-    // A person mentions the agent; the agent's inbox is its own without naming --actor.
+    // A person mentions the agent; the agent's inbox is its own.
     const { actors } = await api(`/projects/${project.id}`)
     const handle = actors.find(actor => actor.id === grant.actorId).handle
     const mention = await api(`/projects/${project.id}/api/automerge/operations`, { type: 'comment.add', operationId: 'mention', payload: { taskId, text: `@${handle} please review` } })
-    const env = { PARDNER_ACTOR: grant.actorId }
-    const reply = await pardner(['comment', taskId, 'Reviewing now', '--token-file', grantFile], env)
+    const reply = await pardner(['comment', taskId, 'Reviewing now', '--token-file', grantFile])
     assert.equal(reply.actorId, grant.actorId)
     for (const [command, scope] of [['activity', []], ['timeline', ['--task', taskId]]]) {
       const args = [command, ...scope, '--token-file', grantFile]
-      const all = (await pardner(args, { PARDNER_ACTOR: undefined })).activity
+      const all = (await pardner(args)).activity
       assert.ok(all.some(entry => entry.operationId === mention.operationId && entry.actorId === project.actorId))
       assert.ok(all.some(entry => entry.operationId === reply.operationId && entry.actorId === grant.actorId))
       const ids = entries => entries.map(entry => entry.entry)
-      assert.deepEqual(ids((await pardner(args, env)).activity), ids(all))
-      for (const flag of ['--actor', '--agent']) {
-        const filtered = (await pardner([...args, flag, project.actorId], env)).activity
-        assert.deepEqual(ids(filtered), ids(all.filter(entry => entry.actorId === project.actorId)))
-      }
+      const filtered = (await pardner([...args, '--actor', project.actorId])).activity
+      assert.deepEqual(ids(filtered), ids(all.filter(entry => entry.actorId === project.actorId)))
     }
     const mentionId = mention.result.mentionIds[0]
     const pickups = (...args) => pardner(['mentions', ...args, '--token-file', grantFile])
@@ -242,7 +238,7 @@ test('an agent Actor runs coordination commands through the client proxy with --
     const { result: agentTodo } = await api(`/projects/${project.id}/api/automerge/operations`, { type: 'todo.add', operationId: 'agent-todo', payload: { taskId, to: grant.actorId, text: 'Check the build' } })
     const agentRead = path => fetch(`${grant.apiBase}${path}`, { headers: { Authorization: `Bearer ${grant.token}` } })
     const { doc } = await (await agentRead('/automerge/doc')).json()
-    const openWork = await pardner(['open-work', '--goal', workGoalId, '--token-file', grantFile], { PARDNER_ACTOR: undefined })
+    const openWork = await pardner(['open-work', '--goal', workGoalId, '--token-file', grantFile])
     assert.deepEqual(openWork.tasks, [{ id: openTaskId, title: 'Unassigned goal task', veinIds: [workVeinId], state: 'open' }])
     assert.equal(openWork.page.complete, true)
     const wake = await pardner(['wait', '--goal', workGoalId, '--after', beforeOpen.boardVersion, '--timeout', '2', '--token-file', grantFile])
@@ -255,7 +251,7 @@ test('an agent Actor runs coordination commands through the client proxy with --
     const tasks = await pardner(['tasks', '--assignee', handle, '--token-file', grantFile])
     assert.deepEqual(tasks.tasks.map(task => task.title), ['Assigned to the agent'])
     assert.deepEqual(tasks.tasks, boardTasks(doc, { assignee: grant.actorId }))
-    const todos = await pardner(['todos', '--limit', '1', '--token-file', grantFile], { PARDNER_ACTOR: undefined })
+    const todos = await pardner(['todos', '--limit', '1', '--token-file', grantFile])
     assert.deepEqual(todos.todos.map(todo => todo.content), ['Check the build'], 'todos defaults to the credential’s Actor')
     assert.deepEqual(todos.todos, boardTodos(doc, grant.actorId))
     assert.equal(todos.page.complete, true)
@@ -293,15 +289,12 @@ test('an agent Actor runs coordination commands through the client proxy with --
     const ended = await agentRead('/automerge/doc?part=tasks')
     client.binding = binding; runtime.request = request
     assert.equal((await ended.json()).code, 'ACTOR_REVOKED')
-    // A file holding only the token works with an explicit --server; the Actor comes from the client session.
-    const rawFile = join(directory, 'agent-token')
-    await writeFile(rawFile, `${grant.token}\n`, { mode: 0o600 })
-    const comment = await pardner(['comment', taskId, 'Done', '--server', grant.apiBase, '--token-file', rawFile])
-    assert.equal(comment.actorId, grant.actorId)
-    const mismatch = await pardnerFailure(['comment', taskId, 'Pretend', '--actor', project.actorId, '--token-file', grantFile])
-    assert.equal(mismatch.code, 'ACTOR_MISMATCH')
-    const both = await pardnerFailure(['tasks', '--token', grant.token, '--token-file', grantFile])
-    assert.equal(both.code, 'INVALID_ARGUMENT')
+    // The credential alone says who acts: a request that names another Actor is refused, and no option names one.
+    const pretend = { type: 'comment.add', operationId: 'pretend', actorId: project.actorId, payload: { taskId, text: 'Pretend' } }
+    assert.equal((await pardnerFailure(['operation', '--request', JSON.stringify(pretend), '--token-file', grantFile])).code, 'ACTOR_MISMATCH')
+    for (const option of ['--actor', '--agent', '--server', '--token']) {
+      assert.equal((await pardnerFailure(['comment', taskId, 'Pretend', option, project.actorId, '--token-file', grantFile])).code, 'INVALID_ARGUMENT', option)
+    }
   } finally { await client?.stop(); await rm(directory, { recursive: true, force: true }) }
 })
 
@@ -358,10 +351,7 @@ test('an agent reports presence with its agent-grant credential file, and an unr
     assert.equal(lapsed.code, 'SESSION_EXPIRED')
     assert.equal(await agentOf(), undefined)
 
-    // A file holding only the token works with an explicit --server, as for coordination commands.
-    const rawFile = join(directory, 'agent-token')
-    await writeFile(rawFile, `${grant.token}\n`, { mode: 0o600 })
-    const fresh = await pardner(['presence', 'start', '--server', grant.apiBase, '--token-file', rawFile])
+    const fresh = await pardner(['presence', 'start', '--token-file', grantFile])
     assert.notEqual(fresh.sessionId, sessionId)
     assert.equal((await agentOf()).state, 'idle')
     assert.equal((await pardner(['presence', 'end', fresh.sessionId, '--token-file', grantFile])).ended, true)
@@ -449,7 +439,8 @@ test('CLI flags take the names the client shows for Actors and projects, refuse 
 
     // A name never selects who acts: naming another Actor where the author goes is refused as before, unique or not.
     for (const author of ['Gamma', 'Alice', gamma.id]) {
-      assert.equal((await agentFailure('comment', taskId, `As ${author}`, '--actor', author)).code, 'ACTOR_MISMATCH')
+      const request = { type: 'comment.add', operationId: `as-${author}`, actorId: author, payload: { taskId, text: `As ${author}` } }
+      assert.equal((await agentFailure('operation', '--request', JSON.stringify(request))).code, 'ACTOR_MISMATCH')
     }
     assert.ok(!(await agent('comments', taskId)).comments.some(comment => comment.content?.startsWith('As ')))
 

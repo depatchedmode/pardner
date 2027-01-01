@@ -108,9 +108,6 @@ it('claims, releases, and acknowledges hub deliveries through a joined machineâ€
     const context = await run(['show', taskId])
     assert.ok(context.comments.some(comment => comment.content === 'Accepted work continues while offline'))
 
-    const mismatch = await cli(bob.directory, ['wait', '--actor', project.actorId, '--after', context.boardVersion, '--timeout', '1', '--token-file', grantFile])
-    assert.equal(mismatch.code, 1)
-    assert.equal(mismatch.result.error.code, 'ACTOR_MISMATCH')
     const offline = await watch(context.boardVersion)
     const offlineMention = await bob.call(`/projects/${project.id}/api/automerge/operations`, {
       type: 'comment.add', operationId: 'offline-mention', payload: { taskId, text: `@${handle} saved on this replica` },
@@ -136,14 +133,13 @@ it('claims, releases, and acknowledges hub deliveries through a joined machineâ€
 
 it('says whether the request behind each pending mention is open, and leaves the mention pending once its to-do is completed', { timeout: 60000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-requests-'))
-  const service = await startCliService(directory)
+  const service = await startCliService(directory, { actors: [['alice', 'human'], ['builder', 'agent'], ['reviewer', 'agent']] })
   const run = async (args, actor) => {
-    const output = await cli(directory, [...args, '--actor', actor])
+    const output = await cli(directory, args, { actor })
     assert.equal(output.code, 0, output.stdout + output.stderr)
     return output.result
   }
   try {
-    for (const [id, kind] of [['alice', 'human'], ['builder', 'agent'], ['reviewer', 'agent']]) await run(['actors', 'register', id, '--handle', id, '--kind', kind], 'alice')
     const { result: { taskId } } = await run(['task', 'create', '--title', 'Release evidence'], 'alice')
     const asked = await run(['todo', 'add', taskId, '--to', 'reviewer', '--message', 'Check the logs'], 'builder')
     const plain = await run(['comment', taskId, '@reviewer the logs are attached'], 'alice')

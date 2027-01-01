@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import * as A from '@automerge/automerge'
 import { runCommand } from '../lib/cli.js'
+import { agentGrant, startClientFront } from '../support/client-front.js'
 import { shardOf, signChange } from '../lib/change-signatures.js'
 import { plain } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
@@ -32,7 +33,9 @@ it('activity, timeline, trace task and diff print each entry with the signer of 
     await eventually(() => server.store.getDoc().activity.find(entry => entry.id === recreated)?.changes[0].state === 'signed', 'the hub never checked the second copy')
     await eventually(() => server.store.getDoc().activity.find(entry => entry.id === forged)?.changes[0].state === 'signed', 'the hub never checked the copy')
     await eventually(() => server.store.attribution.summary().checking === 0, 'the hub never finished checking')
-    const cli = args => runCommand([...args, '--server', `http://127.0.0.1:${server.httpPort}`, '--token', 'signed-changes-token'], {})
+    await startClientFront(server, server.store.directory)
+    const grant = await agentGrant(server.store.directory, 'builder')
+    const cli = args => runCommand([...args, ...grant])
     for (const command of ['activity', 'timeline']) {
       const { activity } = await cli([command, '--task', taskId, '--limit', '50'])
       const mine = activity.find(item => item.entry === server.store.getDoc().activity.find(entry => entry.key === linked.operationId).id)

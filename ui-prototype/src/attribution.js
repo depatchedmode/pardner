@@ -476,8 +476,7 @@ export function newerAuthors({ fields, id: recordId, revisions = {}, activity = 
       }
       const written = (Array.isArray(activity) ? activity : []).filter(entry => entry?.kind === 'operation' && entry.key === id)
       const [entry] = written
-      // The standalone service checks no signatures: its entries are confirmed by what they record.
-      const signed = !attribution || entry?.changes?.every(change => change.state === 'signed')
+      const signed = entry?.changes?.every(change => change.state === 'signed')
       credit(written.length === 1 ? entry.shows?.actorId ?? null : null, !(written.length === 1 && !entry.review && signed && !reading), field)
     }
   }

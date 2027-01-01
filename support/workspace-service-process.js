@@ -1,10 +1,10 @@
 import AutomergeSyncServer from '../automerge-sync-server.js'
+import { machineKeyFromPem } from '../lib/machine-key.js'
 import { WorkspaceRuntime } from '../lib/workspace-runtime.js'
 
-const options = JSON.parse(process.argv[2])
+const { directory, key, genesis, actors, token } = JSON.parse(process.argv[2])
 const server = new AutomergeSyncServer({
-  store: new WorkspaceRuntime(options), env: {}, apiToken: options.token,
-  httpPort: options.httpPort ?? 0, wsPort: options.wsPort ?? 0, logger: {},
+  store: new WorkspaceRuntime({ directory, machineKey: machineKeyFromPem(key), genesis, actors }), apiToken: token, logger: {},
 })
 try {
   await server.start()

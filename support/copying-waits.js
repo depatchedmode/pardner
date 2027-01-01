@@ -176,7 +176,7 @@ export class CopyingWaits {
         else recordOf(board, 'vein', vein)
         scans.push(openWorkWatch(workspace, doc, scanned, { goal, vein }))
       } else {
-        requireValue(input.actorId, 'Supply --actor or PARDNER_ACTOR to wait for mentions', 'ACTOR_REQUIRED')
+        requireValue(input.actorId, 'Supply an Actor to wait for mentions', 'ACTOR_REQUIRED')
       }
       // A question or an assignment can come from any task, even when the agent watches one goal or vein.
       if (input.actorId !== undefined) {

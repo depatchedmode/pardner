@@ -35,7 +35,7 @@ async function withHub(run, { project = testProject({ members: 3 }) } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'pardner-admission-'))
   const started = []
   const hub = async (directory = join(root, 'hub'), options = {}) => {
-    const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors, project, retryMs: 100 }), env: {}, apiToken: token,
+    const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors, project, retryMs: 100 }), apiToken: token,
       httpPort: 0, wsPort: 0, logger: {}, ...options })
     await server.start()
     await admitMembers(server.store, project)
@@ -142,7 +142,7 @@ it('a recorded handshake is useless against a new connection, another hub of the
     const second = await hub(join(root, 'second-hub'))
     assert.deepEqual(await replay(second), ['ROUTE_REJECTED'])
     // Another project's hub.
-    const elsewhere = new AutomergeSyncServer({ store: hubRuntime(join(root, 'elsewhere'), { actors, project: other }), env: {}, apiToken: token,
+    const elsewhere = new AutomergeSyncServer({ store: hubRuntime(join(root, 'elsewhere'), { actors, project: other }), apiToken: token,
       httpPort: 0, wsPort: 0, logger: {} })
     await elsewhere.start()
     try { assert.deepEqual(await replay(elsewhere), ['WRONG_PROJECT']) } finally { await elsewhere.stop() }
@@ -180,7 +180,7 @@ it('the joiner refuses a hub machine that is not a member of the project it expe
   await withHub(async ({ root, project }) => {
     // This hub holds the project's real genesis and records but answers with a key no record certifies.
     const impostor = new AutomergeSyncServer({ store: hubRuntime(join(root, 'impostor'), { actors, project: { ...project, owner: project.stranger } }),
-      env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
+      apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
     await impostor.start()
     await admitMembers(impostor.store, project)
     try {
@@ -565,7 +565,7 @@ it('a restored hub that nobody can vouch for waits until its operator confirms n
     assert.equal(member.status().acknowledgementError, null)
     assert.equal(member.status().syncError, null)
     // Its new checkpoints are ahead of the old run's, so a later restart is not mistaken for another restore.
-    const reopened = new AutomergeSyncServer({ store: hubRuntime(join(root, 'restored'), {}), env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
+    const reopened = new AutomergeSyncServer({ store: hubRuntime(join(root, 'restored'), {}), apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
     await member.close()
     await server.stop()
     await reopened.start()

@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 /**
  * Real sockets cross these gates; partitioning destroys existing connections too. The HTTP listener also relays
  * WebSocket upgrades (a client hub URL carries HTTP and its native socket on one origin); the separate `wsUrl`
- * listener relays raw TCP to the target's socket port, for a standalone hub whose socket has its own port.
+ * listener relays raw TCP to the target's socket port, for a project service whose socket has its own port.
  */
 export class NetworkGate {
   constructor({ httpUrl, wsUrl }) {

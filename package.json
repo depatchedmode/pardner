@@ -11,7 +11,6 @@
   },
   "scripts": {
     "setup": "node scripts/setup.js",
-    "sync": "node automerge-sync-server.js",
     "test": "npm run ui:build && node --test",
     "test:gaps": "node --test test/fitness-gaps.test.js test/sync-use-cases.test.js",
     "test:qualification": "node --test test/storage-persistence.test.js test/storage-compaction.test.js test/storage-open-memory.test.js test/storage-open-compaction.test.js test/conflict-qualification.test.js test/ticket-reconnect.test.js test/storage-key-security.test.js test/native-peer-storage-security.test.js",

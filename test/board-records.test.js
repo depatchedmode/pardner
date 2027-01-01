@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import * as A from '@automerge/automerge'
 import { runCommand } from '../lib/cli.js'
+import { agentGrant, startClientFront } from '../support/client-front.js'
 import { reviewView } from '../lib/client-review.js'
 import { shardOf, signChange } from '../lib/change-signatures.js'
 import { Workspace } from '../lib/workspace.js'
@@ -283,9 +284,11 @@ it('a board holding records of the wrong kind leaves the hub, Activity, its Acto
     await step('task.link-commit', { taskId, commit: { hash: 'abc1234def', message: 'Implement it' } })
     const member = await bare(1)
     await eventually(() => A.hasHeads(member.board.doc(), A.getHeads(hub.docHandle.doc())), 'the member never synced')
-    const cli = args => runCommand([...args, '--server', `http://127.0.0.1:${server.httpPort}`, '--token', 'signed-changes-token'], {})
+    await startClientFront(server, server.store.directory)
+    const grant = await agentGrant(server.store.directory, 'builder')
+    const cli = args => runCommand([...args, ...grant])
     const reads = [['tasks'], ['goals'], ['veins'], ['actors', 'list'], ['show', taskId], ['show', branchId], ['comments', taskId], ['goal', 'show', goalId], ['vein', 'show', veinId],
-      ['activity', '--limit', '50'], ['timeline', '--limit', '50'], ['diff', taskId], ['trace', 'task', taskId], ['branches', taskId], ['status'], ['mentions', 'pending', '--actor', 'builder']]
+      ['activity', '--limit', '50'], ['timeline', '--limit', '50'], ['diff', taskId], ['trace', 'task', taskId], ['branches', taskId], ['status'], ['mentions', 'pending']]
     const writeSigned = async change => {
       member.board.change(change)
       const [hash] = A.getHeads(member.board.doc())

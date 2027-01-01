@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import AutomergeSyncServer from '../automerge-sync-server.js'
+import { startClientFront } from './client-front.js'
 import { hubRuntime } from './machines.js'
 
 export const ACTORS = [
@@ -14,9 +15,10 @@ export const ACTORS = [
 
 export async function withWorkspaceServer(run) {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-public-test-'))
-  const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors: ACTORS }), env: {}, apiToken: 'test-token', httpPort: 0, wsPort: 0, logger: {} })
+  const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors: ACTORS }), apiToken: 'test-token', httpPort: 0, wsPort: 0, logger: {} })
   try {
     await server.start()
+    const front = await startClientFront(server, directory)
     const api = async (path, body, { token = 'test-token', method = body === undefined ? 'GET' : 'POST' } = {}) => {
       const response = await fetch(`http://127.0.0.1:${server.httpPort}${path}`, { method,
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Connection: 'close' },
@@ -30,7 +32,7 @@ export async function withWorkspaceServer(run) {
       const { revisions } = await context(taskId)
       return operation('task.update', { taskId, updates, expectedRevisions: Object.fromEntries(Object.keys(updates).map(field => [field, revisions[field]])) }, actorId)
     }
-    await run({ directory, server, api, operation, create, context, update })
+    await run({ directory, server, front, api, operation, create, context, update })
   } finally {
     await server.stop()
     await rm(directory, { recursive: true, force: true })

@@ -39,7 +39,7 @@ export async function eventually(check, message, timeout = 20000) {
 export async function withHub(run, { members = 3, hubOptions = {} } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'pardner-signed-'))
   const project = testProject({ members })
-  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100, attribution: timing, ...hubOptions }), env: {}, apiToken: token,
+  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100, attribution: timing, ...hubOptions }), apiToken: token,
     httpPort: 0, wsPort: 0, logger: {} })
   const opened = []
   try {

@@ -409,13 +409,7 @@ export default function Pardner() {
     {failure && <><p>Check that Pardner is running on your computer. Start it with <code>pardner up</code>, then retry.</p>
       <button onClick={() => reload().catch(setFailure)}>Retry connection</button></>}
   </main>
-  if (config.mode === 'client') return <ClientApp config={config} />
-  // A standalone service has no human board: people use the local client, which keeps its own projects.
-  return <main className="connection">
-    <h1>Pardner</h1>
-    <p>This is the standalone agent and integration service, for agents and scripts on this computer. It serves no other machine.</p>
-    <p>People use the Pardner client: run <code>pardner up</code>. The client keeps its own projects, so this service’s tasks do not appear there.</p>
-  </main>
+  return <ClientApp config={config} />
 }
 
 /**
@@ -1104,8 +1098,7 @@ export function Workspace({ config, reloadConfiguration, session }) {
     ? (errorOrigin?.taskId === selected ? errorOrigin.type : 'panel') : 'page'
   const { read: outcomeRead } = refusedOutcome
   const outcomeNotice = error?.code === 'STALE_UPDATE' && errorOrigin?.outcomeSelect ? staleOutcomeNotice({
-    // The standalone service sends the whole Activity with the board instead of indexed revision entries.
-    read: outcomeRead && { ...outcomeRead, activity: outcomeRead.activity ?? doc.activity },
+    read: outcomeRead,
     current: error.details?.current,
     attribution: doc.attribution,
     settled: outcomeRead?.settled,

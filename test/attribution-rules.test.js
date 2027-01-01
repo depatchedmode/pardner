@@ -1186,7 +1186,7 @@ it('a change found in storage after a restart names no relayer, never the machin
   const directory = join(root, 'hub')
   const opened = []
   const serve = async () => {
-    const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors, project, retryMs: 100, attribution: unsignedTiming }), env: {}, apiToken: 'relayer-token',
+    const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors, project, retryMs: 100, attribution: unsignedTiming }), apiToken: 'relayer-token',
       httpPort: 0, wsPort: 0, logger: {} })
     opened.push(server)
     await server.start()

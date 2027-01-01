@@ -47,7 +47,7 @@ const groups = [
   {
     name: 'transport', scripts: ['test:qualification', 'test:runtime', 'test:cli', 'test:ui'], qualification: 'Offline reopen, authenticated transport, or acknowledgement ordering',
     // Retired paths stay listed (lib/native-peer-client.js, support/replica-credentials.js) so the change removing them is classified.
-    files: names(`automerge-sync-server.js shared/board-changes.js lib/local-service.js lib/actor-token.js lib/actor-credentials.js lib/workspace-runtime.js lib/ack-step.js lib/machine-channel.js lib/machine-handshake.js lib/machine-session.js lib/machine-response.js lib/native-network.js
+    files: names(`automerge-sync-server.js shared/board-changes.js lib/workspace-runtime.js lib/ack-step.js lib/machine-channel.js lib/machine-handshake.js lib/machine-session.js lib/machine-response.js lib/native-network.js
       lib/hub-note-replica.js lib/hub-route.js lib/hub-address.js lib/sync-client.js lib/sync-protocol.js lib/ticket-network-adapter.js lib/validated-websocket-server-adapter.js
       lib/first-download.js lib/first-download-pins.js lib/first-download-receiver.js lib/first-download-session.js lib/first-download-staging.js
       support/resources.js support/workspace-service-process.js support/machines.js support/hub-state-process.js lib/native-peer-client.js support/replica-credentials.js`),
@@ -66,7 +66,7 @@ const groups = [
   },
   {
     name: 'cli', scripts: ['test:cli'],
-    files: names('bin/pardner.js lib/cli.js lib/cli-options.js lib/cli-errors.js lib/cli-trace.js lib/mention-reach.js lib/agent-trace.js lib/github-remote.js lib/local-connection.js support/cli-resources.js support/blocked-network.js'),
+    files: names('bin/pardner.js lib/cli.js lib/cli-options.js lib/cli-errors.js lib/cli-trace.js lib/mention-reach.js lib/agent-trace.js lib/agent-credential.js support/cli-resources.js support/cli-service-process.js support/client-front.js support/blocked-network.js'),
   },
   {
     name: 'loopback', scripts: ['test:runtime'], files: ['lib/loopback.js'],
@@ -115,15 +115,17 @@ const groups = [
     focused: [{ command: 'node --test test/onboarding-invitation.test.js', note: 'Raw and prompted versioned invitation parsing; real redemption is exercised separately' }],
   },
   {
-    // The features that started agents are gone; their files stay listed so the change removing them is classified.
-    name: 'retired-dispatchers', scripts: ['test:runtime', 'test:cli', 'test:ui'],
+    // The features that started agents, and the service that ran without a client, are gone; their files stay listed
+    // so the change removing them is classified.
+    name: 'retired-features', scripts: ['test:runtime', 'test:cli', 'test:ui'],
     files: names(`lib/agent-bridge.js lib/bridge-inbox.js lib/bridge-paths.js lib/bridge-retirement.js lib/codex-bridge-adapter.js
       lib/control-pane.js lib/cursor-cloud-client.js lib/cursor-cloud-execution.js lib/local-endpoint.js lib/t3-execution.js lib/t3-mcp-client.js
       scripts/bridge-approval-rehearsal.js scripts/bridge-codex-smoke.js scripts/bridge-real-rehearsal.js scripts/bridge-three-agent-rehearsal.js
       scripts/selfhost79-cloud.js scripts/selfhost79.py scripts/t3-qualification.js
       support/bridge-completion-rehearsal.js support/bridge-rehearsal.js support/coordinator-process.js support/fake-cursor-cloud.js
       support/fake-t3-server.js support/selfhost79/checker.py support/selfhost79/fixture.json support/selfhost79/probe.mjs
-      support/t3-fake-codex.mjs support/three-agent-coordinator.js support/three-agent-review.js`),
+      support/t3-fake-codex.mjs support/three-agent-coordinator.js support/three-agent-review.js
+      lib/local-service.js lib/actor-token.js lib/actor-credentials.js lib/github-remote.js lib/local-connection.js`),
   },
   // Which typed @names match no Actor, read by the composer and by the CLI after a save.
   { name: 'mention-names', scripts: ['test:cli', 'test:ui'], files: ['shared/mentions.js'],

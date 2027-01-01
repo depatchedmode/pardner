@@ -28,7 +28,7 @@ it('save checks leave a replaced gateway returning an unsigned JSON 404', { time
 
 async function checkGatewayMove(t, status, contentType, response) {
   const root = await mkdtemp(join(tmpdir(), 'pardner-move-'))
-  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), env: {}, apiToken: randomUUID(), httpPort: 0, wsPort: 0, logger: {} })
+  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), apiToken: randomUUID(), httpPort: 0, wsPort: 0, logger: {} })
   let gate, replica
   t.after(async () => {
     await replica?.close()
@@ -108,7 +108,7 @@ const trickling = (parts, gapMs) => async (req, res) => {
 
 it('a member notices a hub that goes silent without closing, keeps saving, and syncs once it is back', { timeout: 60000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-silent-hub-'))
-  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), env: {}, apiToken: randomUUID(), httpPort: 0, wsPort: 0, logger: {} })
+  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), apiToken: randomUUID(), httpPort: 0, wsPort: 0, logger: {} })
   let gate, replica
   t.after(async () => {
     await replica?.close()
@@ -166,7 +166,7 @@ it('a member notices a hub that goes silent without closing, keeps saving, and s
 
 it('a member that waits to redial reconnects as soon as the hub answers a save check', { timeout: 60000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-redial-'))
-  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), env: {}, apiToken: randomUUID(), httpPort: 0, wsPort: 0, logger: {} })
+  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), apiToken: randomUUID(), httpPort: 0, wsPort: 0, logger: {} })
   let gate, replica
   t.after(async () => {
     await replica?.close()
@@ -213,7 +213,7 @@ async function timed(start) {
 
 it('a member is acknowledged by its hub when the welcome arrives slowly but steadily', { timeout: 90000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-slow-hub-'))
-  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), env: {}, apiToken: 'slow-hub-token', httpPort: 0, wsPort: 0, logger: {} })
+  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), apiToken: 'slow-hub-token', httpPort: 0, wsPort: 0, logger: {} })
   let gate, replica
   try {
     await hub.start()

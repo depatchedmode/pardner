@@ -2,6 +2,7 @@ import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import AutomergeSyncServer from '../automerge-sync-server.js'
+import { hubRuntime } from '../support/machines.js'
 import { withWorkspaceServer } from '../support/workspace-test.js'
 
 const claim = (api, actorId = 'builder', requestId = randomUUID(), ttlMs = 1000) => api('/automerge/deliveries/claim', { actorId, requestId, ttlMs })
@@ -93,16 +94,16 @@ it('active leases and completed acknowledgements survive a production service re
   await withWorkspaceServer(async ({ create, operation, api, server, directory }) => {
     await mention(create, operation)
     const receipt = await claim(api, 'builder', 'durable-claim', 60000)
-    const options = { directory, apiToken: 'test-token', env: {}, logger: {}, httpPort: server.httpPort, wsPort: server.wsPort }
+    const service = () => new AutomergeSyncServer({ store: hubRuntime(directory), apiToken: 'test-token', logger: {}, httpPort: server.httpPort, wsPort: server.wsPort })
     await server.stop()
-    let reopened = new AutomergeSyncServer(options)
+    let reopened = service()
     try {
       await reopened.start()
       assert.deepEqual(await pending(api), [])
       assert.equal((await claim(api, 'builder', 'durable-claim')).claimToken, receipt.claimToken)
       assert.equal((await finish(api, 'ack', receipt)).acknowledged, true)
       await reopened.stop()
-      reopened = new AutomergeSyncServer(options)
+      reopened = service()
       await reopened.start()
       assert.equal((await finish(api, 'ack', receipt)).replayed, true)
       assert.equal((await claim(api)).claimed, false)
