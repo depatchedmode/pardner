@@ -362,7 +362,9 @@ comment contained.
 assignee, adds a comment and mentions the recipient in one operation. Supply the
 `assignee` revision from `show`. Fields edited independently merge. Competing
 values keep their authors. Use `resolve TASK --field FIELD --value VALUE
---revisions JSON` with all observed alternatives to choose a value.
+--revisions JSON` with all observed alternatives to choose a value. Editing the
+handoff comment later keeps the recipient mentioned, whether or not the new text
+names them.
 
 `comment`, `comment-edit`, `comment-resolve`, `todo add` and `handoff` save first,
 then check who the message reaches. When it may not reach someone, the result has

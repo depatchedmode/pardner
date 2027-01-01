@@ -123,6 +123,24 @@ it('deleting a comment cancels its delivery and invalidates an outstanding claim
   })
 })
 
+it('editing a handoff message keeps its recipient’s delivery, and only its recipient’s', async () => {
+  await withWorkspaceServer(async ({ create, operation, api, context }) => {
+    const taskId = await create()
+    const { revisions } = await context(taskId)
+    // The message names @reviewer and not the recipient, whom only --to names.
+    const handoff = await operation('task.handoff', { taskId, to: 'builder', message: 'Plaese finish the tests, @reviewer', expectedRevisions: { assignee: revisions.assignee } })
+    const [delivery] = await pending(api, 'builder')
+    const first = await operation('comment.edit', { commentId: handoff.result.commentId, text: 'Please finish the tests', expectedRevisions: [handoff.operationId] })
+    assert.deepEqual((await pending(api, 'builder')).map(mention => mention.id), [delivery.id])
+    assert.deepEqual(await pending(api, 'reviewer'), [], 'an Actor only the message named is withdrawn as before')
+    await operation('comment.edit', { commentId: handoff.result.commentId, text: 'Please finish the tests today', expectedRevisions: [first.operationId] })
+    const claimed = await claim(api)
+    assert.equal(claimed.mention.id, delivery.id)
+    assert.equal((await finish(api, 'ack', claimed)).acknowledged, true)
+    assert.deepEqual(await pending(api), [], 'the edits make no second delivery')
+  })
+})
+
 it('comments on separate tasks retain separate delivery identities and task context', async () => {
   await withWorkspaceServer(async ({ create, operation, api }) => {
     const first = await mention(create, operation)
