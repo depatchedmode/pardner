@@ -9,7 +9,6 @@
 - [Thread model: decided, not implemented](PARDNER-THREAD-MODEL.md)
 - [Acceptance criteria](PARDNER-ACCEPTANCE.md)
 - [Milestone audit](PARDNER-GOAL-AUDIT.md)
-- [Implementation evidence](PARDNER-EVIDENCE.md)
 - [Lifecycle ordering model](PARDNER-LIFECYCLE-MODEL.md)
 - [Commit and trace attribution](AGENT-TRACE.md)
 - [Two-machine rehearsal](PARDNER-REHEARSAL.md)
@@ -18,4 +17,5 @@
 
 Product direction and setup are in the root [README.md](../README.md).
 
-- [#66 readiness](PARDNER-66-READINESS.md) and [historical qualification](PARDNER-66-QUALIFICATION.md).
+Test results belong in pull request descriptions. Reports written before 2027 are in
+[Git history](https://github.com/depatchedmode/pardner/tree/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs).

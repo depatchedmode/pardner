@@ -117,12 +117,12 @@ work is deferred separately by the owner to [#107](https://github.com/depatchedm
 which is not an additional merge gate. Fresh complete qualification under
 this revised contract is required before the scoped implementation can be
 accepted. That decision left UI visibility, offline restart, convergence, HTTP
-timeouts, retries and watchdog limits unchanged. See its [readiness record](PARDNER-66-READINESS.md).
+timeouts, retries and watchdog limits unchanged. See its [readiness record](https://github.com/depatchedmode/pardner/blob/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs/PARDNER-66-READINESS.md).
 
 Later on November 5, 2026, after reviewing an offline restart of 5,380.913 ms,
 the owner explicitly changed the offline startup/restart acceptance bound from
 5,000 to 6,000 ms. This is a second acceptance-policy decision, not a performance
-repair. The [original failed gate and two diagnostic arms](PARDNER-CURSOR-CLOUD-VERIFICATION.md)
+repair. The [original failed gate and two diagnostic arms](https://github.com/depatchedmode/pardner/blob/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs/PARDNER-CURSOR-CLOUD-VERIFICATION.md)
 remain historical evidence under their original 5,000 ms contract; they are not
 retroactive passes. The unexplained startup cause is deferred until profiling
 infrastructure in [#107](https://github.com/depatchedmode/pardner/issues/107) is available.

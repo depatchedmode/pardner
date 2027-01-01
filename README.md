@@ -578,8 +578,7 @@ has 100 tasks, 400 comments and 200 scripted updates:
 
 - [Acceptance contract](docs/PARDNER-ACCEPTANCE.md): scenarios and artifact
   locations.
-- [Implementation evidence](docs/PARDNER-EVIDENCE.md) and
-  [milestone audit](docs/PARDNER-GOAL-AUDIT.md): what has actually passed.
+- [Milestone audit](docs/PARDNER-GOAL-AUDIT.md): what has actually passed.
 - [Two-machine real-agent rehearsal](docs/PARDNER-REHEARSAL.md): prepared for
   separate human signoff. Automated success does not claim it ran.
 - [Client rehearsal](docs/PARDNER-CLIENT-REHEARSAL.md): the separate

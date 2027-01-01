@@ -298,7 +298,7 @@ these were preserved. No test orphan remained. The driver exited zero and releas
 `/tmp/pardner-selfhost-heavy-tests.lock` without unlinking it. No automatic handoff
 to another track was sent; the coordinator controls the next slot after #102.
 
-The [public evidence summary](evidence/security-post103-qualification.json) contains
+The [public evidence summary](https://github.com/depatchedmode/pardner/blob/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs/evidence/security-post103-qualification.json) contains
 only allowlisted identities, counts, timing measurements and outcomes. Local exact
 commands, plan/semantic review, logs, screenshots, fingerprints and process attribution
 are in `output/verification/security-post103-1/`. Original acceptance artifacts

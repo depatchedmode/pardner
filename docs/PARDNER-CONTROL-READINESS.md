@@ -26,7 +26,7 @@ avoid mistaking restricted visibility for service failure. It does **not** prove
 that the ports are free or that no unrelated process is serving there. Do not kill
 or replace a listener discovered later merely because it uses the desired port.
 
-The [#75 report](PARDNER-CONTROL-RUNTIME-EVIDENCE.md) records successful schema-2
+The [#75 report](https://github.com/depatchedmode/pardner/blob/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs/PARDNER-CONTROL-RUNTIME-EVIDENCE.md) records successful schema-2
 recovery on October 30. Those historical observations do not establish present
 liveness or recovery of the newer control ledger. Status output was filtered
 before reporting: no tokens, workspace contents or Actor identities were emitted.
@@ -250,7 +250,7 @@ undefined lookup failed, then was corrected to the existing 2,000-ms acknowledge
 bound. All reports passed inspection. This was a report-inspector correction,
 not a failed product run or a changed gate assertion.
 
-[Published allowlisted evidence](evidence/control-runtime-qualification.json)
+[Published allowlisted evidence](https://github.com/depatchedmode/pardner/blob/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs/evidence/control-runtime-qualification.json)
 contains counts, timings and report hashes. Raw reports/traces remain private in
 `output/acceptance/2026-11-04T17-42-10.557Z/`. Logs, fingerprints, refreshed planner,
 inspection script and detailed report are in
