@@ -1535,3 +1535,9 @@ the questions to the hub about missing signatures are gone. Five mapped files ch
 The modeled heads already stood for both documents together, so they now stand for one.
 Twenty-one anchors and two mutations changed text or went away. No guard, effect,
 atomicity note, invariant or witness changed.
+
+Later the same day, `lib/workspace.js` and `lib/workspace-runtime.js` changed again. A
+board opens when any of its creation changes names this project and format, where only
+the first one counted before, and the repo is told which project the changes it signs
+are for. Both happen before a runtime takes requests. No model action, anchor or
+mutation text changed.
