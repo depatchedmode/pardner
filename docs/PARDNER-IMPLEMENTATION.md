@@ -262,14 +262,19 @@ answers with every change after the newest ones both hold, in batches of about
 1 MiB, or with its heads when there are none. A peer that lacks one of those heads
 missed a message and asks again. No sync state is saved, and a backlog has no size
 limit. A peer with more than 1 MiB on its way gets nothing new until it has read it,
-so one that stops reading costs one copy of the board.
+so one that stops reading costs one copy of the board. What it asked meanwhile is
+answered then, once, and a peer that sends many messages gets one answer every
+50 ms.
 
 Changes that many actors made side by side are slow to write until Automerge packs
 them, which it does behind a change whose hash starts with a zero byte. When a peer's
 changes bring 100 new actors and 500 or more are unpacked, the machine that received
 them adds two empty changes: one merges them, and the next has a message chosen to
-give it such a hash. So no peer has to name thousands of heads either. In practice
-only a modified client sends changes like that.
+give it such a hash. It does the same for a board with 1,000 heads, since a message
+that names more than 10,000 is refused. In practice only a modified client sends
+changes like that. One that also gives thousands of its changes such a hash itself
+still makes the board slow to receive and open, in Automerge 3.5 and 3.6 alike: about
+8 seconds for 4,000 of them.
 
 ## What a signer line means
 

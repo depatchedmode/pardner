@@ -111,6 +111,16 @@ test('reading a hostile message takes time and memory in proportion to its size'
   const start = performance.now()
   assert.deepEqual([...provenBy(key.publicKey, proven, () => true)], [many.at(-50).hash])
   assert.ok(performance.now() - start < 500, 'the other 9,900 are not checked')
+  // Nor do a machine's other changes use up the checks, however many it signed: they do not build on the one in question.
+  const asked = signed(many[0], key), others = many.slice(1, 500).map(change => signed(change, key))
+  assert.ok(provenBy(key.publicKey, [asked, ...others], () => true, [asked]).has(asked.hash))
+  // A later change that builds on it proves it.
+  const later = signed({ ...many[501], deps: [asked.hash] }, key)
+  assert.ok(provenBy(key.publicKey, [{ ...asked, proof: null }, ...others, later], () => true, [asked]).has(asked.hash))
+  // A proof with more signatures than there are changes is not read, and neither are frames without end.
+  assert.ok(readChanges(Buffer.concat([bundle.bytes, proof]), 100).every(change => change.proof === null))
+  const filler = Array(30).fill([...frames(proofFrame([]))][0].bytes)
+  assert.deepEqual(readChanges(Buffer.concat([...filler, bundle.bytes]), 10), [])
 })
 
 test('a board thousands of actors wrote side by side is merged and packed, and keeps every change', () => {
