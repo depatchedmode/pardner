@@ -1,5 +1,6 @@
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
+import { machineKey } from './test-key.js'
 
 /**
  * Opens a workspace directory in this process and reports how much memory Automerge needed: WebAssembly memory never
@@ -26,15 +27,16 @@ if (mode && !preloaded) {
   const { WorkspaceRuntime } = await import('../lib/workspace-runtime.js')
   const { machineKeyFromPem } = await import('../lib/machine-key.js')
   const { decodeDocument } = await import('../lib/first-download.js')
+  const machineKey = machineKeyFromPem(key)
   const before = process.memoryUsage().external
   let runtime
   try {
     if (mode === 'full-download') {
       const { files, heads } = JSON.parse(await readFile(directory, 'utf8'))
-      decodeDocument(files.map(file => ({ ...file, bytes: Buffer.from(file.bytes, 'base64') })), heads)
+      decodeDocument(files.map(file => ({ ...file, bytes: Buffer.from(file.bytes, 'base64') })), heads, machineKey.publicKey)
       process.send({ decoded: true })
     } else {
-      runtime = await new WorkspaceRuntime({ directory, machineKey: machineKeyFromPem(key), compactionIdleMs: 600_000 }).init()
+      runtime = await new WorkspaceRuntime({ directory, machineKey, compactionIdleMs: 600_000 }).init()
       process.send({ megabytes: Math.round((process.memoryUsage().external - before) / 2 ** 20),
         requests: Object.keys(runtime.workspace.handle.doc().operationRequests), savedLocally: runtime.status().savedLocally })
     }

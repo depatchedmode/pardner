@@ -5,7 +5,6 @@ import * as A from '@automerge/automerge'
 import { runCommand } from '../lib/cli.js'
 import { agentGrant, startClientFront } from '../support/client-front.js'
 import { reviewView } from '../lib/client-review.js'
-import { shardOf, signChange } from '../lib/change-signatures.js'
 import { Workspace } from '../lib/workspace.js'
 import { createWorkspaceData, plain } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
@@ -86,8 +85,8 @@ it('each top-level key holding a value of the wrong kind is listed as unreadable
 it('a write that needs a top-level map holding a value of the wrong kind is refused as unreadable, never as an internal error', async () => {
   const { doc: start, taskId } = populated()
   const doc = A.change(A.clone(start, { actor: `${BOB}${'32'.repeat(8)}` }), draft => { draft.threadFields = null })
-  const handle = { doc: () => doc, documentId: 'board' }
-  const workspace = new Workspace({ repo: { flush: async () => {} }, handle, replicaId: 'replica-test', workspaceId: plain(doc.workspaceId), change: () => { throw new Error('nothing may be written') } })
+  const handle = { doc: () => doc, documentId: 'board', change: () => { throw new Error('nothing may be written') } }
+  const workspace = new Workspace({ repo: { flush: async () => {} }, handle, replicaId: 'replica-test', workspaceId: plain(doc.workspaceId) })
   await assert.rejects(workspace.execute({ operationId: randomUUID(), actorId: 'alice', type: 'task.update', payload: { taskId, updates: { title: 'x' }, expectedRevisions: { title: [] } } }),
     error => error.code === 'UNREADABLE' && /threadFields/.test(error.message))
 })
@@ -111,9 +110,7 @@ it('each top-level key replaced by a value of the wrong kind leaves the board, A
       ['activity', '--limit', '5'], ['timeline', '--limit', '5'], ['diff', taskId], ['trace', 'task', taskId], ['branches', taskId], ['status'], ['mentions', 'pending']]
     /** Writes `change` on the member's board as one change, signed by its machine; returns once the hub has checked it. */
     const write = async change => {
-      member.board.change(change)
-      const [hash] = A.getHeads(member.board.doc())
-      member.signatures.change(doc => { doc[shardOf(hash)][hash] = signChange(member.key, project.projectId, hash) })
+      const hash = member.change(change)
       await eventually(() => A.hasHeads(hub.docHandle.doc(), [hash]) && hub.attribution.log.entries.has(hash) && hub.attribution.stateOf(hash).state === 'signed',
         `change ${hash.slice(0, 12)} never reached the hub`)
       return hash

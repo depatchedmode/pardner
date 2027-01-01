@@ -144,49 +144,24 @@ replica keeps a removed admin's earlier admissions.
 
 ## Signed changes
 
-Every Automerge change carries an actor ID with the first 16 bytes of the
-SHA-256 of the machine's raw public key, followed by 8 random bytes drawn each
-time the project's documents are loaded. The project runtime signs each change its own write path
-makes (operations, the record gate, record write-backs and the board's creation)
-at once with the machine key, over the project ID and the change's hash; it never
-signs a change because of the actor it carries. It saves the signature
-in the project's signature cache, `signatures.sqlite`, before the change can be
-saved. It then writes the signature into the project's **signature document**, a
-second Automerge document beside the board. Every member derives that document's
-ID from the project ID, so no member can point a project at another one; the hub
-creates it with the board, and the client serves only those two documents. The
-signature document is saved in the background at most once a second and synced
-like the board, off the acknowledgement path: a write is acknowledged once the
-board is on disk. When a project runtime starts, and whenever an entry it verified
-is deleted or overwritten, it writes back every signature in its cache that the
-shared document lacks, its own included. A change that carries this machine's own
-actor but has no signature here is unattributed, and the board and `client review`
-say so: another machine may have used this computer's actor, or this computer lost
-power or stopped before saving the signature.
+Every change on a board names its author, the public key of the machine that made
+it, and carries that key's Ed25519 signature over the change's hash. The project
+runtime makes and signs a change in one step, and Automerge never saves or sends an
+unsigned one. Signatures are kept in the board's own files: there is nothing else
+to save, sync or back up. A write is acknowledged once the board is on disk.
 
-**Checking.** Every change that arrives is applied first, as before, then
-checked: its signature must verify under the machine its actor names, and that
-machine must be or have been a member. Each signature this machine verifies goes
-into its cache, which only grows, so an entry deleted from the shared document
-does not unattribute a change here, and is written back. A change is never
-refused, dropped or hidden. Each one is in one of four states:
+**Checking.** Automerge checks every signature, when a change arrives and when the
+board opens. It refuses a received batch that holds an unsigned or badly signed
+change. Any other change is applied, and is never dropped or hidden. Each one is
+in one of three states as soon as it arrives:
 
 - **Signed** by its machine, shown as that machine's person (or the agent the
   machine names) and the machine.
-- **Signature pending**, while the signature may still be on its way. The hub
-  waits while the machine that sent the change is disconnected, and for a second
-  on a live connection after the change arrived; a member machine asks the hub,
-  and waits while the hub does or while the hub holds a signature that has not
-  arrived yet. Pending lasts milliseconds normally, or the length of an outage.
-  The board shows nothing for the first moment and then "Signature pending". A
-  change pending for more than a minute is listed under review as pending, not
-  flagged, and the review never says every change is signed while one is pending.
-  A connected machine that has not caught up gets five minutes at most.
-- **Unattributed: relayed by** a named machine, once that wait is over and no
-  valid signature exists, for example because the change was never signed or its
-  signature doesn't check out. Only the machine that delivered the change is
-  named: for one found in storage after a restart it says "relayer unknown". It
-  becomes signed if a valid signature arrives later.
+- **Unattributed: relayed by** a named machine, with the reason: its signer isn't a
+  machine of this project, or it was made for another project. Each change names
+  the project it was made for, and its signature covers that. Only the machine
+  that delivered the change is named, and after a restart it says "relayer
+  unknown". It becomes signed if the project's records later name its signer.
 - **Made by a removed machine**, for a signed change by a machine this computer
   holds as removed that does not come before the removal in the board's history.
   Its earlier work stays signed and attributed.
@@ -237,20 +212,12 @@ deleted later keeps its signed words in Activity; its note names who deleted it 
 when the deleting change is that Actor's own signed, unflagged `comment.delete`, and
 otherwise names the change's signer and points to Activity.
 
-**Malformed data.** What a peer reads from the signature document is checked for
-shape; every concurrent shard map and value is read, so no member can hide a valid
-signature behind others, and the hub makes a shard that holds more than one value
-into one map holding every entry. Every value stored for a change is read, and
-candidates are verified in passes of at most 32 for one change, each resumed where
-the last stopped, so no number of copies hides a genuine signature or holds up the
-board. Candidates for a change whose signer cannot be established yet are all kept,
-up to 16 (what may be genuine first), until it can. One change's data never stops a
+**Malformed data.** One change's data never stops a
 view: an entry, row or CLI item that cannot be read fails on its own and says so; a
 board record that is not a map is left out and named ("Not shown: …"), and a field
 holding a value of the wrong kind is shown empty and named ("Shown empty: …"),
 without changing the board; and a change time no date can show is shown as unknown
-and flagged. A shard that is not a map is made again as one
-with its entries kept. A failure in a background attribution task is contained,
+and flagged. A refused batch, or a failure in a background attribution task, is
 logged and shown in the project's status as `attribution.failures`; it never stops
 the project runtime.
 
@@ -272,24 +239,20 @@ review** filter. `pardner client review --project ID` lists the same changes as
 text, or as data with `--json`.
 
 **Equivocation.** Two different changes with one actor and sequence number can't
-both be in a document: Automerge refuses the second, and automerge-repo then
-applies nothing from any message that carries it. The machine that refuses keeps
-the report on its own board with both change hashes and the machine the actor
-names; other members are not promised to see it ([#336](https://github.com/depatchedmode/pardner/issues/336)).
-When both changes carry
-valid signatures, that machine signed both, and the board and `client review` say
-so. The report is kept in the signature cache with the signatures that prove it
-(a failed save is retried until it succeeds), so it survives a restart and the entries' deletion from the signature document. Board
-changes from the peer that carries the conflicting change stop applying here until
-that machine is removed and its copy rebuilt; every other peer keeps syncing.
+both be on a board: Automerge refuses the second and the batch it came in. When one
+machine signed both, the machine that refuses reports it on its own board and in
+`client review`, with both change hashes and the machine that signed them. Other
+members are not promised to see it ([#336](https://github.com/depatchedmode/pardner/issues/336)).
+The report is kept in `records.sqlite`, so it survives a restart. Changes that
+arrive with the conflicting one, or build on it, stop applying here until that
+machine is removed and its copy rebuilt; every other peer keeps syncing.
 
 **Hub acknowledgement.** A member machine's change counts as synced only when the
-hub acknowledges that it has persisted the heads of both the board and the
-signature document. The member asks only once every signature it made is written
-into the signature document whose heads it sends, so each of its acknowledged
-changes has its signature on the hub's disk too.
+hub acknowledges that it has persisted the board's heads, which covers the
+signatures too.
 
-Current clients use registry version 6 and board schema 14. Membership records
+Current clients use registry version 7 and board schema 16. A board made by an
+earlier version does not open, and is left untouched. Membership records
 and join requests use version 3 and carry public keys in machine DIDs. Pardner
 refuses older directories and preserves their registry, keys and project data.
 It can create an empty lock file when checking an older directory. Start with a
@@ -876,7 +839,7 @@ saving through an outage. Issuing an agent credential (`agent-grant`) uses the s
 local check. A removal takes effect locally when this machine holds the proof.
 The hub stops syncing with it from the moment the hub applies the removal.
 
-The replica opens a v2 sync channel and checks the hub's membership in the
+The replica opens a sync channel and checks the hub's membership in the
 project the invitation named. The handshake binds the project, roles, both
 machine IDs, fresh keys and the advertised route. Sync uses protected frames.
 Short HTTP sessions sign their requests and answers. Enrollment verifies signed

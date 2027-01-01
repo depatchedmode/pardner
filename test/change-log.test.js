@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as A from '@automerge/automerge'
 import { LinearBoardCursor } from '../lib/board-history.js'
-import { ChangeLog, MAX_CHANGE_OPS, MAX_DEPTH, deriveAll } from '../lib/change-log.js'
+import { ChangeLog, MAX_CHANGE_BYTES, MAX_CHANGE_OPS, MAX_DEPTH, deriveAll } from '../lib/change-log.js'
 import { activityView } from '../lib/activity.js'
 import { OPERATION_TYPES, prepareOperation } from '../lib/workspace-commands.js'
 import { OperationError, canonical, commentView, issueLinkIndex, linkAlternatives, plain, recordState, taskState } from '../lib/workspace-schema.js'
@@ -113,6 +113,15 @@ test('what later changes do to the board never changes an entry: its time, text 
   assert.equal(view(doc).find(entry => entry.changes[0].hash === A.getHeads(doc)[0]).kind, 'unrecognised', 'the change that wrote no event is listed on its own')
 })
 
+test('a member’s change that wrote nothing is not listed, and one by anyone else is', () => {
+  const { doc: start } = board(), before = view(start).length
+  const merged = A.emptyChange(A.clone(start, { actor: bob(2) })), [hash] = A.getHeads(merged)
+  assert.equal(view(merged).length, before)
+  const stateOf = () => ({ state: 'unattributed', reason: 'unknown-signer' })
+  const listed = activityView({ entries: deriveAll(merged).values(), stateOf }).find(entry => entry.id === hash)
+  assert.deepEqual([listed?.wrote.empty, listed?.review], [true, true])
+})
+
 test('an edit inside an entry another change made, a deletion and a re-creation are each the editing change’s own entry, and the original stays', () => {
   const { doc: start } = board()
   const created = run(start, { type: 'task.create', payload: { title: 'Signed by Alice' } })
@@ -172,6 +181,20 @@ test('a change too large to read is listed for review without being decoded', ()
   assert.deepEqual([entry.kind, entry.oversized, entry.ops], ['unrecognised', true, MAX_CHANGE_OPS + 2])
   assert.equal(entry.wrote, undefined, 'nothing it wrote was read')
   assert.equal(activityView({ entries: log.entries.values(), stateOf: signedByActor(big) }).find(item => item.id === hash).review, true)
+})
+
+test('a change whose keys or names hold too much is listed without them, whatever its values hold', () => {
+  const { doc: start } = board(), long = 'k'.repeat(MAX_CHANGE_BYTES + 1)
+  const keyed = A.change(A.clone(start), draft => { draft.threadFields[long] = 1 })
+  const described = A.change(A.clone(start), { message: long }, draft => { draft.threadFields.k = 1 })
+  // A change names each value it replaces by that value's actor.
+  const named = A.change(A.clone(start, { actor: 'ab'.repeat(100_000) }), draft => { for (let index = 0; index < 100; index++) draft.threadFields[`k${index}`] = 0 })
+  const replaces = A.change(A.clone(named, { actor: bob(7) }), draft => { for (let index = 0; index < 100; index++) draft.threadFields[`k${index}`] = 1 })
+  for (const doc of [keyed, described, replaces]) {
+    const entry = deriveAll(doc).get(A.getHeads(doc)[0])
+    assert.deepEqual([entry.kind, entry.oversized], ['unrecognised', true])
+    assert.ok(JSON.stringify(entry).length < 1000)
+  }
 })
 
 test('an event is read from its change exactly as Automerge reads the object as of that change; text inside it is not plain data', () => {

@@ -4,10 +4,9 @@ import { it } from 'node:test'
 import { WebSocket } from 'ws'
 import { canonical } from '../lib/workspace-schema.js'
 import { boardChanges, withBoardChanges } from '../shared/board-changes.js'
-import { eventually, execute, withHub } from '../support/signed-hub.js'
+import { eventually, execute, settled, withHub } from '../support/signed-hub.js'
 
 const same = (actual, expected, message) => assert.equal(canonical(actual), canonical(expected), message)
-const settled = runtime => eventually(() => !runtime.attribution.unsigned.size && !runtime.attribution.activityStale, 'Activity did not finish checking')
 
 it('sends a page that asks only what changed, and every other page the whole board', { timeout: 45_000 }, async () => {
   await withHub(async ({ server }) => {

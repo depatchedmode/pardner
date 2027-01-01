@@ -1002,14 +1002,6 @@ nav label {
   color: var(--warning);
   margin: 4px 0;
 }
-/* A signature normally arrives milliseconds after its change: say "pending" only once the wait is noticeable. */
-.event-signer[data-tone="pending"] {
-  animation: pardner-reveal 0s linear 1.5s both;
-}
-@keyframes pardner-reveal {
-  from { visibility: hidden; }
-  to { visibility: visible; }
-}
 .review-notice p {
   margin: 0 0 8px;
 }

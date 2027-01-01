@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -19,7 +20,9 @@ import { acquireStorageLease } from '../lib/storage-lease.js'
 import { joinApproved } from '../support/enrollment.js'
 import { eventually, sameComputerRoute } from '../support/client-workspace.js'
 import { blockedNetwork } from '../support/blocked-network.js'
-import { unsignedWrite } from '../support/unsigned-peer.js'
+import { signedWrite } from '../support/bare-peer.js'
+import { generateMachineKey } from '../lib/machine-key.js'
+import { prepareOperation } from '../lib/workspace-commands.js'
 import { boardTasks, boardTodos } from '../support/work-oracle.js'
 
 // up and stop must never inspect the developer's login items.
@@ -974,12 +977,11 @@ test('client people lists people, machines, agents and removed entries in words;
 test('client review lists the changes whose signer could not be confirmed, in words, with who relayed them', { timeout: 90000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-cli-review-'))
   const clients = []
-  let peer
+  let peer, outside
   try {
     const start = async (name, deviceName) => {
       const directory = join(root, name)
-      const client = await startClient({ directory, ...await sameComputerRoute(), deviceName, gitDirectory: root,
-        runtimeOptions: { attribution: { catchUpMs: 1500 } } })
+      const client = await startClient({ directory, ...await sameComputerRoute(), deviceName, gitDirectory: root })
       clients.push(client)
       const call = async (path, body) => {
         const response = await fetch(`${client.url}/pardner/client/v1${path}`, { method: body === undefined ? 'GET' : 'POST',
@@ -997,7 +999,7 @@ test('client review lists the changes whose signer could not be confirmed, in wo
     await alice.json(['invite', '--project', project.id, '--purpose', 'human', '--operation-id', 'invite-bob', '--output-file', output])
     await joinApproved({ join: body => bob.call('/join', body), approver: alice.call, invitation: await readFile(output, 'utf8'), operationId: 'join' })
     await bob.call(`/projects/${project.id}/api/automerge/operations`, { type: 'task.create', operationId: 'signed', payload: { title: 'Signed on the workshop' } })
-    // Said once nothing is still waiting for a signature or being checked, and only then.
+    // Said once every change is read, and only then.
     let early
     await eventually(async () => {
       const text = await alice.text(['review', '--project', project.id])
@@ -1005,22 +1007,24 @@ test('client review lists the changes whose signer could not be confirmed, in wo
       early ??= text
       return false
     }, 'the review never said every change is signed', 30000)
-    if (early) assert.match(early, /\nNothing needs review so far, but (1 change isn’t|\d+ changes aren’t) confirmed yet\.\n$/)
-    // A modified client on Bob's machine writes a change it never signs.
+    if (early) assert.match(early, /\n(1 change isn’t|\d+ changes aren’t) read yet\.\n[\s\S]*Nothing needs review so far\.\n$/)
+    // A modified client on Bob's machine writes a change with a key of its own making.
     const bobActor = bob.client.project(project.id).actorId
     const { url: boardUrl } = await alice.call(`/projects/${project.id}/api/automerge/url`)
-    peer = await unsignedWrite({ key: bob.client.registry.machineKey, projectId: project.id, boardUrl, actorId: bobActor, title: 'Never signed',
-      nativeUrl: `${alice.client.url.replace(/^http/, 'ws')}/pardner/client/v1/replica/${project.id}/native` })
+    peer = await signedWrite({ key: bob.client.registry.machineKey, author: generateMachineKey(), projectId: project.id, boardUrl,
+      nativeUrl: `${alice.client.url.replace(/^http/, 'ws')}/pardner/client/v1/replica/${project.id}/native`,
+      write: doc => (outside = prepareOperation(doc, { operationId: randomUUID(), actorId: bobActor, type: 'task.create', payload: { title: 'Made by nobody here' } },
+        { replicaId: 'replica-modified', timestamp: new Date().toISOString() })).change(doc) })
     const listing = await eventually(async () => {
       const text = await alice.text(['review', '--project', project.id])
       return text.startsWith('CLI review: 1 change needs review') && text
-    }, 'the unsigned change was never listed', 30000)
-    assert.match(listing, /\nUnattributed: no signature arrived · relayed by Bob · Workshop \[[1-9A-HJ-NP-Za-km-z]{6}\]\n {2}Bob: task\.create “Never signed” at /)
+    }, 'the change was never listed', 30000)
+    assert.match(listing, /\nUnattributed: its signer isn’t a machine of this project · relayed by Bob · Workshop \[[1-9A-HJ-NP-Za-km-z]{6}\]\n {2}Bob: task\.create “Made by nobody here” at /)
     assert.match(listing, /\n {2}Change [a-f0-9]{64}/, 'the change hash only as a detail')
     const data = await alice.json(['review', '--project', project.id])
     assert.equal(data.changes.length, 1)
     assert.equal(data.changes[0].state, 'unattributed')
-    assert.deepEqual(data.changes[0].operations, [peer.operationId])
+    assert.deepEqual(data.changes[0].operations, [outside.event.operationId])
     // As every CLI item: its entry's flags, its review state, and its signer as data.
     assert.deepEqual([typeof data.changes[0].flags, data.changes[0].review, data.changes[0].signers.map(signer => [signer.hash, signer.state])], ['object', true, [[data.changes[0].change, 'unattributed']]])
     assert.equal(data.listing, undefined)

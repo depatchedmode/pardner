@@ -2,11 +2,10 @@ import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import * as A from '@automerge/automerge'
-import { machineActor } from '../lib/change-signatures.js'
 import { signHubNote } from '../lib/hub-note.js'
 import { canonical } from '../lib/workspace-schema.js'
 import { replicaRuntime } from '../support/machines.js'
-import { eventually, withHub } from '../support/signed-hub.js'
+import { eventually, settled, withHub } from '../support/signed-hub.js'
 
 const slot = key => 'hub.note:' + key.machineId
 const encode = note => new Uint8Array(Buffer.from(canonical([note])))
@@ -54,8 +53,8 @@ it('a hub note arrives in the first download, renews after an outage and stays r
     await hub.publishHubNote(original)
     const first = await replica(0, { directory })
     // Read the exact installed cut. A later native sync must not be able to make this check pass.
-    const signatures = first.workspace.signatures
-    const installed = A.view(signatures.doc(), first.manifest.firstDownload.heads[signatures.documentId])
+    const board = first.workspace.handle
+    const installed = A.view(board.doc(), first.manifest.firstDownload.heads[board.documentId])
     assert.deepEqual(installed[slot(key)], encode(original))
     assert.deepEqual(entry(first, key).person, { id: project.ownerId, name: 'Owner' })
     assert.equal(entry(first, key, original.startsAt - 1).state, 'scheduled')
@@ -78,7 +77,7 @@ it('a hub note arrives in the first download, renews after an outage and stays r
       await offline.init()
       assert.throws(() => offline.nativeRoute(), { code: 'HUB_RETIRED' })
       await assert.rejects(offline.requestHub('/people'), { code: 'HUB_RETIRED' })
-      const handle = offline.workspace.signatures
+      const handle = offline.workspace.handle
       handle.change(doc => { doc[slot(key)] = encode(original) })
       await eventually(() => Buffer.from(encode(retirement)).equals(handle.doc()[slot(key)]), 'a replay displaced the saved retirement')
       assert.deepEqual(entry(offline, key).notes, [retirement])
@@ -94,35 +93,67 @@ it('a relay cannot forge another member’s note or hide one side of a concurren
     const left = offer(project, 1, {}, signer)
     const right = offer(project, 1, { address: 'https://elsewhere.example' }, signer)
     const put = note => doc => { doc[slot(signer)] = encode(note) }
-    relay.signatures.change(put({ ...left, number: 100 }))
+    relay.change(put({ ...left, number: 100 }))
     await eventually(() => hub.hubNotes.view().refused.some(item => item.machineId === signer.machineId), 'forgery not reported')
     assert.equal(entry(hub, signer), undefined)
 
     // Send both changes together so a reader that inspects only the winning value misses the conflict.
-    const base = relay.signatures.doc()
-    const fork = note => A.change(A.clone(base, { actor: machineActor(relay.key) }), put(note))
-    const concurrent = A.merge(fork(left), fork(right))
-    relay.signatures.update(doc => A.merge(doc, concurrent))
+    relay.merge(A.merge(relay.fork(put(left)), relay.fork(put(right))))
     for (const runtime of [hub, reader]) {
       await eventually(() => entry(runtime, signer)?.state === 'conflict', 'equal-number offers were silently resolved')
       assert.deepEqual(new Set(entry(runtime, signer).notes), new Set([left, right]))
       assert.throws(() => runtime.hubNotes.checkRoute(signer.machineId), { code: 'HUB_NOTE_CONFLICT' })
     }
     const next = offer(project, 2, {}, signer)
-    relay.signatures.change(put(next))
+    relay.change(put(next))
     await eventually(() => entry(reader, signer)?.state === 'active', 'a higher signed note did not resolve the conflict')
     assert.deepEqual(entry(reader, signer).notes, [next])
-    relay.signatures.change(put({ ...next, number: 99 }))
+    relay.change(put({ ...next, number: 99 }))
     await eventually(() => hub.hubNotes.view().refused.some(item => item.machineId === signer.machineId), 'forged overwrite not reported')
-    await eventually(() => Buffer.from(encode(next)).equals(relay.signatures.doc()[slot(signer)]), 'valid note was not restored')
+    await eventually(() => Buffer.from(encode(next)).equals(relay.board.doc()[slot(signer)]), 'valid note was not restored')
     assert.ok(hub.hubNotes.view().refused.some(item => item.machineId === signer.machineId), 'the repair hid the refusal')
     assert.deepEqual(hub.records.all(), before, 'a hub offer cannot change the membership proof')
   })
 })
 
-it('publication waits for the signature document to reach disk and a failed save can be retried', { timeout: 30000 }, async t => {
+it('only an authentic note in its own slot is left out of Activity', { timeout: 60000 }, async () => {
+  await withHub(async ({ project, server, bare }) => {
+    const hub = server.store, member = await bare(0), [, , signer, other] = [...project.keys, project.owner], note = offer(project, 1, {}, signer)
+    const written = {
+      note: doc => { doc[slot(signer)] = encode(note) },
+      text: doc => { doc['hub.note:junk'] = new A.ImmutableString('Any text at all') },
+      bytes: doc => { doc[slot(signer)] = new Uint8Array(Buffer.from('Any text at all')) },
+      altered: doc => { doc[slot(signer)] = encode({ ...note, number: 7 }) },
+      'another machine’s': doc => { doc[slot(other)] = encode(note) },
+      'another project’s': doc => { doc[slot(signer)] = encode(offer({ ...project, projectId: 'ab'.repeat(32) }, 1, {}, signer)) },
+      'with hidden text': doc => { doc[slot(signer)] = new Uint8Array(Buffer.from(canonical([note]).replace('{', '{"kind":"Any text at all",'))) },
+      'with something else': doc => { doc[slot(signer)] = encode(note); doc.junk = 1 },
+    }
+    for (const [label, write] of Object.entries(written)) {
+      const hash = member.change(write)
+      await eventually(() => hub.attribution.metas.has(hash), `${label}: never arrived`)
+      await settled(hub)
+      const shown = [hub.getDoc().activity.some(item => item.changes.some(change => change.hash === hash)), hub.getDoc().attribution.review.some(item => item.change === hash)]
+      assert.deepEqual(shown, label === 'note' ? [false, false] : [true, true], label)
+    }
+  })
+})
+
+it('a hub that writes several deleted notes back at once lists none of that for review', { timeout: 60000 }, async () => {
+  await withHub(async ({ project, server, bare }) => {
+    const hub = server.store, member = await bare(0), notes = project.keys.map(key => offer(project, 1, {}, key))
+    for (const [index, key] of project.keys.entries()) member.change(doc => { doc[slot(key)] = encode(notes[index]) })
+    await eventually(() => hub.hubNotes.view().hubs.length === project.keys.length, 'the notes never arrived')
+    const deleted = member.change(doc => { for (const key of project.keys) delete doc[slot(key)] })
+    await eventually(() => hub.attribution.metas.has(deleted) && project.keys.every(key => hub.docHandle.doc()[slot(key)]), 'never written back')
+    await settled(hub)
+    assert.deepEqual(hub.getDoc().attribution.review.map(item => item.change), [deleted])
+  })
+})
+
+it('publication waits for the board to reach disk and a failed save can be retried', { timeout: 30000 }, async t => {
   await withHub(async ({ project, server }) => {
-    const hub = server.store, id = hub.workspace.signatures.documentId
+    const hub = server.store, id = hub.workspace.handle.documentId
     const save = hub.repo.saveDocument, blocked = Promise.withResolvers(), release = Promise.withResolvers()
     const write = t.mock.method(hub.repo, 'saveDocument', async (documentId, doc) => {
       if (documentId === id && doc[slot(project.owner)]) {
@@ -134,11 +165,11 @@ it('publication waits for the signature document to reach disk and a failed save
     const published = hub.publishHubNote(offer(project, 1))
     try {
       await Promise.race([blocked.promise, published.then(() => assert.fail('publication returned before the save'))])
-      assert.equal(hub.status().signatures.savedLocally, false)
+      assert.equal(hub.status().savedLocally, false)
     } finally { release.resolve(); write.mock.restore() }
     await published
     const persisted = hub.repo.persistedHeads.get(id)
-    assert.ok(A.view(hub.workspace.signatures.doc(), persisted)[slot(project.owner)])
+    assert.ok(A.view(hub.workspace.handle.doc(), persisted)[slot(project.owner)])
 
     const next = offer(project, 2)
     const fail = t.mock.method(hub.repo, 'saveDocument', async (documentId, doc) => {
@@ -148,7 +179,7 @@ it('publication waits for the signature document to reach disk and a failed save
     try { await assert.rejects(hub.publishHubNote(next)) } finally { fail.mock.restore() }
     assert.deepEqual(hub.repo.persistedHeads.get(id), persisted)
     await hub.publishHubNote(next)
-    const saved = A.view(hub.workspace.signatures.doc(), hub.repo.persistedHeads.get(id))
+    const saved = A.view(hub.workspace.handle.doc(), hub.repo.persistedHeads.get(id))
     assert.deepEqual(saved[slot(project.owner)], encode(next))
   })
 })

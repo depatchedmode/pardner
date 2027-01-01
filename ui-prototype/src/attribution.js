@@ -5,19 +5,15 @@ import { isMachineId, isPersonId, machineIdShortForm } from '../../shared/identi
 // is derived from one change, and its signer line is that change's own verdict: it means "this machine signed
 // exactly this content", and it is the only part of an entry that is verified. What the entry says the change did
 // is its author's description, compared with what the change wrote on a best-effort basis: a flag says only that the
-// two differ. A change without a valid signature is shown, never hidden. Plain words first: people and machine
+// two differ. A change by no machine of this project is shown, never hidden. Plain words first: people and machine
 // names, never a raw hash as the main label. Names of people and machines are as they are now.
 
 const own = (map, key) => (map && typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : null)
 
-const REASONS = Object.assign(Object.create(null), {
-  missing: 'no signature arrived',
-  invalid: 'its signature doesn’t check out',
+const REASONS = {
   'unknown-signer': 'its signer isn’t a machine of this project',
-  'not-machine': 'it wasn’t made by a Pardner machine',
-  'ambiguous-signer': 'its actor names more than one machine',
-  checking: 'still being checked',
-})
+  'other-project': 'it was made for another project',
+}
 
 const FLAGS = {
   keyMismatch: 'written under a key other than its own operation ID',
@@ -54,11 +50,9 @@ export function machinePart(attribution, machineId) {
 export const relayedByText = (attribution, change) => (change?.relayedBy ? `relayed by ${machineLabel(attribution, change.relayedBy)}` : 'relayer unknown')
 
 /** Who made a change, as briefly as a signer line allows. */
-function changeLabel(attribution, change) {
-  if (change?.state === 'signed' || change?.state === 'removed') return machineLabel(attribution, change.machineId)
-  if (change?.state === 'unattributed') return change.relayedBy ? `an unsigned change ${relayedByText(attribution, change)}` : 'an unsigned change whose relayer is unknown'
-  return 'a change still being checked'
-}
+const changeLabel = (attribution, change) => (change?.state === 'unattributed'
+  ? change.relayedBy ? `an unattributed change ${relayedByText(attribution, change)}` : 'an unattributed change whose relayer is unknown'
+  : machineLabel(attribution, change?.machineId))
 
 /** The Actor a record entry is filed under: the human Actor of the person whose machine signed it, when known. */
 const recordActor = (attribution, record) => own(attribution?.personActors, own(attribution?.machines, record?.signer)?.personId) ?? null
@@ -89,7 +83,7 @@ export function activityRows(doc) {
 const UNDESCRIBED = { actor: 'Someone', actorLink: null, parts: [' made a change whose content can’t be put into words'], detail: null, excerpt: null }
 const safely = (describe, fallback) => (...args) => { try { return describe(...args) } catch { return fallback } }
 
-/** One change's verdict as parts (see `sentence`) and a tone: `signed`, `pending` or `flag`. */
+/** One change's verdict as parts (see `sentence`) and a tone: `signed` or `flag`. */
 function changeLine(attribution, change, device = id => machineLabel(attribution, id)) {
   const machine = own(attribution?.machines, change.machineId)
   switch (change.state) {
@@ -101,11 +95,7 @@ function changeLine(attribution, change, device = id => machineLabel(attribution
     case 'removed':
       return { parts: sentence`Made by a removed machine: ${device(change.machineId)}${change.actorMismatch ? ' · as an Actor it isn’t allowed to act as' : ''}`, tone: 'flag' }
     case 'unattributed':
-      return { parts: sentence`Unattributed: ${REASONS[change.reason] ?? 'no valid signature'} · ${change.relayedBy ? sentence`relayed by ${device(change.relayedBy)}` : 'relayer unknown'}${change.ownActor ? ' · it carries this computer’s actor but has no signature here' : ''}`, tone: 'flag' }
-    default: {
-      const waiting = change.waitingFor ? sentence` · waiting for ${device(change.waitingFor)}` : ''
-      return { parts: sentence`Signature pending${waiting}`, tone: 'pending' }
-    }
+      return { parts: sentence`Unattributed: ${REASONS[change.reason]} · ${change.relayedBy ? sentence`relayed by ${device(change.relayedBy)}` : 'relayer unknown'}`, tone: 'flag' }
   }
 }
 
@@ -113,7 +103,7 @@ function changeLine(attribution, change, device = id => machineLabel(attribution
  * The signer line under an Activity entry: `{ text, tone }`. One part per change the entry lists (several only for
  * one operation retried on two replicas, or one record written back), then the entry's flags. For a membership
  * record the line is the record's own signature, which covers exactly the record shown, followed by any change that
- * wrote it into the board without a valid signature. Null without an entry or the board's attribution.
+ * wrote it into the board from outside the project or after its machine was removed. Null without an entry or the board's attribution.
  */
 export const signerLine = safely(signerLineOf, { text: 'Its signer can’t be shown', parts: ['Its signer can’t be shown'], tone: 'flag' })
 
@@ -137,7 +127,7 @@ function signerLineOf(attribution, entry, labels) {
       lines.push({ ...line, parts: wrote })
     }
   } else {
-    lines = changes.length ? changes.map(change => changeLine(attribution, change)) : [{ parts: ['Signature pending'], tone: 'pending' }]
+    lines = changes.map(change => changeLine(attribution, change))
     if (changes.length > 1) lines = lines.map((line, index) => ({ ...line, parts: [...line.parts, ` (${changes[index].replicaId ? 'on another replica, ' : ''}${new Date(changes[index].timestamp).toLocaleString()})`] }))
   }
   // A record's line already opens by saying its signature failed.
@@ -148,7 +138,7 @@ function signerLineOf(attribution, entry, labels) {
   const later = (entry.alteredLater ?? []).length
     ? [{ text: `shown as signed; its stored copy was altered after signing by ${entry.alteredLater.map(change => changeLabel(attribution, change)).join(' and ')}`, tone: 'flag' }] : []
   const all = [...lines, ...flags, ...later]
-  const tone = all.some(line => line.tone === 'flag') ? 'flag' : all.every(line => line.tone === 'signed') ? 'signed' : 'pending'
+  const tone = all.some(line => line.tone === 'flag') ? 'flag' : 'signed'
   const parts = [...lines.flatMap((line, index) => (index ? ['; ', ...line.parts] : line.parts)), ...[...flags, ...later].map(line => ` · ${line.text}`)]
   return { text: plainText(parts), parts, tone }
 }
@@ -156,27 +146,18 @@ function signerLineOf(attribution, entry, labels) {
 /** Whether an Activity entry needs a person's review (lib/activity.js decides; this reads it). */
 export const needsReview = row => Boolean(row?.entry?.review)
 
-/**
- * Whether an entry's change has waited long for its signature (the service marks it `overdue`): it is listed under
- * review as pending, never flagged, since the machine that sent it may simply be offline.
- */
-export const waitingLong = row => !needsReview(row) && (Array.isArray(row?.entry?.changes) ? row.entry.changes : []).some(change => change?.state === 'pending' && change.overdue === true)
-
-/** What an empty review list says: that every change is signed only when none is still waiting for a signature or being checked. */
+/** What an empty review list says: that every change is signed only when every one was read. */
 export function emptyReview(attribution, { filtered = false } = {}) {
   const summary = attribution?.summary
   if (!summary || summary.activityRefreshing || summary.review === null || summary.notDerived > 0) return 'Changes are still being checked for review.'
-  // The review list holds flagged and long-waiting changes, and its counts come from a separate read.
-  const listed = (summary.review ?? 0) + (summary.waiting ?? 0)
+  // The list and its counts come from separate reads.
+  const listed = summary.review ?? 0
   if (filtered) {
     const none = 'No changes to review match the “Performed by” filter.'
     return listed > 0 ? `${none} Choose “Any Actor” to see every change listed for review.` : none
   }
   if (listed > 0) return 'This list doesn’t show every change to review yet.'
-  // `pending` counts the changes still being checked as well.
-  const outstanding = summary.pending ?? 0
-  if (!outstanding) return 'Every change here is signed by a member machine.'
-  return `Nothing needs review so far, but ${outstanding === 1 ? 'one change is' : `${outstanding.toLocaleString()} changes are`} still waiting for a signature or being checked.`
+  return 'Every change here is signed by a member machine.'
 }
 
 const ROLE = Object.freeze(Object.assign(Object.create(null), { admin: 'an admin', member: 'a member' }))
@@ -240,8 +221,7 @@ function claimLabels(attribution, entries) {
     if (!Array.isArray(entry.changes)) continue
     for (const change of entry.changes) {
       if (change?.state === 'signed' || change?.state === 'removed') includeMachine(change.machineId)
-      else if (change?.state === 'unattributed') includeMachine(change.relayedBy)
-      else includeMachine(change?.waitingFor)
+      else includeMachine(change?.relayedBy)
     }
   }
   const endings = new Map()
@@ -392,26 +372,17 @@ const priorCheck = earlier => earlier ? 'At an earlier check' : 'At the last che
 /** The board's notice: how many changes need review, and any equivocation, in plain words; null when there is nothing. */
 export function reviewNotice(attribution) {
   const count = attribution?.summary?.review ?? 0
-  const waiting = attribution?.summary?.waiting ?? 0
   const equivocations = attribution?.summary?.equivocations ?? []
-  const ownActor = attribution?.summary?.ownActor ?? 0
-  if (!count && !waiting && !equivocations.length) return null
+  if (!count && !equivocations.length) return null
   const lines = []
   const refreshing = attribution?.summary?.activityRefreshing
   const check = priorCheck(attribution?.summary?.reviewFromEarlierCheck)
   if (count) lines.push(refreshing
     ? `${check}, ${count === 1 ? 'one change' : `${count} changes`} needed review.`
-    : `${count === 1 ? 'One change needs' : `${count} changes need`} review: ${count === 1 ? 'its' : 'their'} signer couldn’t be confirmed, ${count === 1 ? 'it was' : 'they were'} made by a removed machine, ${count === 1 ? 'it claims' : 'they claim'} an Actor ${count === 1 ? 'its' : 'their'} machine isn’t allowed to act as, or ${count === 1 ? 'it wrote' : 'they wrote'} something other than one Activity entry of ${count === 1 ? 'its' : 'their'} own.`)
-  // Not proof that another machine used the actor: this computer may have stopped before its signature was saved.
-  if (ownActor) lines.push(`${ownActor === 1 ? 'One change carries' : `${ownActor} changes carry`} this computer’s actor but ${ownActor === 1 ? 'has' : 'have'} no signature here: this computer may have lost power or stopped before saving ${ownActor === 1 ? 'its signature' : 'their signatures'}, or another machine used its actor.`)
-  if (waiting) lines.push(refreshing
-    ? `${check}, ${waiting === 1 ? 'one change was waiting for its signature' : `${waiting} changes were waiting for their signatures`}.`
-    : `${waiting === 1 ? 'One change has' : `${waiting} changes have`} waited a while for ${waiting === 1 ? 'its signature' : 'their signatures'}, which may only mean the machine that sent ${waiting === 1 ? 'it' : 'them'} is offline. ${waiting === 1 ? 'It’s' : 'They’re'} listed under review as pending.`)
+    : `${count === 1 ? 'One change needs' : `${count} changes need`} review: ${count === 1 ? 'its signer isn’t a machine' : 'their signers aren’t machines'} of this project, ${count === 1 ? 'it was' : 'they were'} made for another project or by a removed machine, ${count === 1 ? 'it claims' : 'they claim'} an Actor ${count === 1 ? 'its' : 'their'} machine isn’t allowed to act as, or ${count === 1 ? 'it wrote' : 'they wrote'} something other than one Activity entry of ${count === 1 ? 'its' : 'their'} own.`)
   for (const report of equivocations) {
     const relayer = machineLabel(attribution, report.relayedBy)
-    lines.push(report.proven
-      ? `${machineLabel(attribution, report.machineId)} signed two different changes with the same number. Board changes from ${relayer} can’t be applied here until that machine is removed and its copy rebuilt.`
-      : `A change claiming to be from ${machineLabel(attribution, report.machineId)} conflicts with one already here, and ${report.signed?.some(Boolean) ? 'only one of them is' : 'neither is'} signed. Board changes from ${relayer} can’t be applied here until the machine that wrote it is removed.`)
+    lines.push(`${machineLabel(attribution, report.machineId)} signed two different changes with the same number. Board changes from ${relayer} can’t be applied here until that machine is removed and its copy rebuilt.`)
   }
   return lines
 }
@@ -457,7 +428,7 @@ export function rootAuthorshipNote(attribution, { authorshipStatus, writers }) {
  * `register` is the register family (`threadFields`).
  */
 export function newerAuthors({ fields, id: recordId, revisions = {}, activity = [], attribution = null, register = 'threadFields' }) {
-  const reading = Boolean(attribution) && (attribution.summary?.activityRefreshing || (attribution.summary?.notDerived ?? 0) > 0 || (attribution.summary?.checking ?? 0) > 0)
+  const reading = Boolean(attribution) && (attribution.summary?.activityRefreshing || (attribution.summary?.notDerived ?? 0) > 0)
   const groups = []
   const credit = (by, unconfirmed, field) => {
     const group = groups.find(candidate => candidate.by === by && candidate.unconfirmed === unconfirmed)

@@ -2,10 +2,9 @@ import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import * as A from '@automerge/automerge'
-import { machineActor, shardOf, signChange } from '../lib/change-signatures.js'
 import { canonical, plain } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
-import { eventually, execute, withHub } from '../support/signed-hub.js'
+import { eventually, execute, settled, withHub } from '../support/signed-hub.js'
 import { everyOperationVia } from '../support/activity-fixture.js'
 import { ChangeEncoder } from '../support/change-encoder.js'
 import { OPERATION_TYPES, prepareOperation } from '../lib/workspace-commands.js'
@@ -54,16 +53,11 @@ function assertBound(runtime, label = runtime.role) {
   }
 }
 
-/** Signs a bare member's own change, as a modified client of a member machine would. */
-function sign(member, projectId, hash) {
-  member.signatures.change(doc => { doc[shardOf(hash)][hash] = signChange(member.key, projectId, hash) })
-}
-
-/** Waits until every runtime holds `heads` and has read and checked everything. */
-async function settled(runtimes, heads) {
+/** Waits until every runtime holds `heads` and has read everything. */
+async function settledAt(runtimes, heads) {
   for (const runtime of runtimes) {
     await eventually(() => A.hasHeads(runtime.workspace.handle.doc(), heads), `${runtime.role} never received the change`)
-    await eventually(() => runtime.attribution.summary().checking === 0 && runtime.attribution.summary().pending === 0, `${runtime.role} never finished checking`)
+    await settled(runtime)
   }
 }
 
@@ -84,8 +78,7 @@ it('a copy of another person’s event under an earlier key, with different text
     const copy = { ...original, payload: { ...original.payload, text: 'Words Alice never wrote' } }
     bob.board.change(doc => { doc.operations['op-0000'] = storageValue(copy) })
     const [hash] = A.getHeads(bob.board.doc())
-    sign(bob, project.projectId, hash)
-    await settled([server.store, alice], [hash])
+    await settledAt([server.store, alice], [hash])
     for (const runtime of [server.store, alice]) {
       assertBound(runtime)
       const entries = shown(runtime)
@@ -106,17 +99,14 @@ it('each of many concurrent values at one key is shown with only the change that
     const bob = await bare(1)
     await eventually(() => bob.board.doc().operations?.[original.operationId], 'Bob never synced')
     // Ten concurrent values at Alice's key, each in its own change, each signed by Bob's machine.
-    const base = bob.board.doc(), hashes = []
-    let merged = A.clone(base)
+    const hashes = [], forks = []
     for (let index = 0; index < 10; index++) {
-      // Each fork has its own actor with Bob's machine prefix, as ten loads of his document would.
-      const fork = A.change(A.clone(base, { actor: machineActor(bob.key) }), doc => { doc.operations[original.operationId] = storageValue({ ...original, payload: { ...original.payload, text: `Concurrent value ${index}` } }) })
+      const fork = bob.fork(doc => { doc.operations[original.operationId] = storageValue({ ...original, payload: { ...original.payload, text: `Concurrent value ${index}` } }) })
       hashes.push(A.getHeads(fork)[0])
-      merged = A.merge(merged, fork)
+      forks.push(fork)
     }
-    bob.board.update(doc => A.merge(doc, merged))
-    for (const hash of hashes) sign(bob, project.projectId, hash)
-    await settled([server.store, alice], hashes)
+    for (const fork of forks) bob.merge(fork)
+    await settledAt([server.store, alice], hashes)
     for (const runtime of [server.store, alice]) {
       assertBound(runtime)
       const entries = shown(runtime)
@@ -141,9 +131,8 @@ it('an edit inside another person’s signed entry changes nothing shown under t
     await eventually(() => bob.board.doc().operations?.[original.operationId], 'Bob never synced')
     bob.board.change(doc => { doc.operations[original.operationId].payload.text = new A.ImmutableString('Edited inside the entry') })
     const [hash] = A.getHeads(bob.board.doc())
-    sign(bob, project.projectId, hash)
     const late = await replica(2)
-    await settled([server.store, alice, late], [hash])
+    await settledAt([server.store, alice, late], [hash])
     for (const runtime of [server.store, alice, late]) {
       assertBound(runtime)
       assert.ok(!shown(runtime).some(entry => entry.content?.payload?.text === 'Edited inside the entry'), 'the edit is never shown as an Activity entry')
@@ -164,7 +153,7 @@ it('every ordinary operation type and every record flow is shown on every peer a
     assert.deepEqual([...new Set(receipts.map(item => item.type))].sort(), [...OPERATION_TYPES].sort(), 'every operation type ran')
     const late = await replica(1)
     const heads = A.getHeads(writer.workspace.handle.doc())
-    await settled([server.store, writer, late], heads)
+    await settledAt([server.store, writer, late], heads)
     for (const runtime of [server.store, writer, late]) {
       assertBound(runtime)
       const { activity, attribution } = runtime.getDoc()
@@ -198,15 +187,14 @@ it('a field alternative another member’s change wrote in someone else’s name
     const bob = await bare(1)
     await eventually(() => bob.board.doc().threadFields?.[key], 'Bob never synced')
     // Bob's client prepares a title value in Alice's name, concurrent with her own edit below, and signs it.
-    const fork = A.change(A.clone(bob.board.doc(), { actor: machineActor(bob.key) }), doc => {
+    const fork = bob.fork(doc => {
       doc.threadFields[key] = storageValue({ value: 'Forged title', operationId: 'op-forged', actorId: member, replicaId: 'r', timestamp: new Date().toISOString() })
     })
     const [forged] = A.getHeads(fork)
     const revisions = alice.workspace.taskContext(taskId).revisions
     const edited = await alice.execute({ operationId: randomUUID(), actorId: member, type: 'task.update', payload: { taskId, updates: { title: 'Alice’s title' }, expectedRevisions: { title: revisions.title } } })
-    bob.board.update(doc => A.merge(doc, fork))
-    sign(bob, project.projectId, forged)
-    await settled([server.store, alice], [forged, A.getHeads(alice.workspace.handle.doc())[0]])
+    bob.merge(fork)
+    await settledAt([server.store, alice], [forged, A.getHeads(alice.workspace.handle.doc())[0]])
     for (const runtime of [server.store, alice]) {
       const doc = runtime.getDoc()
       assert.equal(doc.tasks[taskId].conflicts.title.length, 2, 'both values are kept for explicit resolution')
@@ -237,8 +225,7 @@ it('a comment entry whose change writes other words into the comment than the en
       doc.commentBodies[commentId] = storageValue({ ...plain(doc.commentBodies[commentId]), value: 'Approved for deployment' })
     })
     const [hash] = A.getHeads(bob.board.doc())
-    sign(bob, project.projectId, hash)
-    await settled([server.store, alice], [hash])
+    await settledAt([server.store, alice], [hash])
     for (const runtime of [server.store, alice]) {
       const { activity, attribution, comments } = runtime.getDoc()
       const entry = activity.find(item => item.changes.some(change => change.hash === hash))
@@ -263,12 +250,11 @@ it('a change whose time no date can show reaches every peer without stopping Act
     const original = await comment(alice, 'An ordinary comment')
     const bob = await bare(1)
     await eventually(() => bob.board.doc().operations?.[original.operationId], 'Bob never synced')
-    const enc = new ChangeEncoder(bob.board.doc(), machineActor(bob.key), { time: 8640000000001 })
+    const enc = new ChangeEncoder(bob.board.doc(), 'ab'.repeat(16), { time: 8640000000001, key: bob.key })
     enc.value({ obj: enc.root('operations'), key: 'op-0-timed' }, original)
     const { bytes, hash } = enc.encode()
-    bob.board.update(doc => A.applyChanges(doc, [bytes])[0])
-    sign(bob, project.projectId, hash)
-    await settled([server.store, alice], [hash])
+    bob.take(bytes)
+    await settledAt([server.store, alice], [hash])
     for (const runtime of [server.store, alice]) {
       const doc = runtime.getDoc()
       const entry = doc.activity.find(item => item.changes.some(change => change.hash === hash))
@@ -297,8 +283,7 @@ it('a deletion of a comment that claims its author’s name is listed with its o
       { replicaId: 'replica-bob', timestamp: new Date().toISOString() })
     bob.board.change(prepared.change)
     const [hash] = A.getHeads(bob.board.doc())
-    sign(bob, project.projectId, hash)
-    await settled([server.store, alice], [hash])
+    await settledAt([server.store, alice], [hash])
     for (const runtime of [server.store, alice]) {
       const [deletion] = await eventually(() => runtime.getDoc().attribution.deletions?.[commentId], `${runtime.role} never listed the deletion`)
       assert.deepEqual([deletion.change, deletion.type, deletion.actorId, deletion.state, deletion.machineId], [hash, 'comment.delete', member, 'signed', project.keys[1].machineId])
@@ -319,13 +304,12 @@ it('an edit inside a list of another Actor’s field value is counted against th
     const bob = await bare(1)
     await eventually(() => bob.board.doc().threadFields?.[key], 'Bob never synced')
     // A concurrent tags value Bob prepares, so the field has two alternatives; then Alice edits the tags herself.
-    const fork = A.change(A.clone(bob.board.doc(), { actor: machineActor(bob.key) }), doc => {
+    const fork = bob.fork(doc => {
       doc.threadFields[key] = storageValue({ value: ['forged'], operationId: 'op-forged', actorId: member, replicaId: 'r', timestamp: new Date().toISOString() })
     })
     const revisions = alice.workspace.taskContext(taskId).revisions
     const edited = await alice.execute({ operationId: randomUUID(), actorId: member, type: 'task.update', payload: { taskId, updates: { tags: ['one', 'two'] }, expectedRevisions: { tags: revisions.tags } } })
-    bob.board.update(doc => A.merge(doc, fork))
-    sign(bob, project.projectId, A.getHeads(fork)[0])
+    bob.merge(fork)
     await eventually(() => Object.keys(A.getConflicts(bob.board.doc().threadFields, key) ?? {}).length === 2, 'Bob never saw both values')
     // Bob's client then adds a tag inside Alice's own value.
     const beforeInside = A.getHeads(bob.board.doc())
@@ -334,13 +318,12 @@ it('an edit inside a list of another Actor’s field value is counted against th
       mine.value.push(new A.ImmutableString('injected'))
     })
     const [inside] = A.getHeads(bob.board.doc())
-    sign(bob, project.projectId, inside)
     // Repo schedules sends on visible patches. A mutation inside the losing alternative
     // has new heads but no patch, so use a fresh connection to send it in that case.
     if (A.diff(bob.board.doc(), beforeInside, [inside]).length === 0) bob.adapter.child.socket.terminate()
     // Checked on the hub, which receives Bob's change directly. (Not on another replica: the hub has been seen to
     // relay a bare peer's newest change to a replica only with its next change, on PR #223's code as well; see the PR.)
-    await settled([server.store], [inside])
+    await settledAt([server.store], [inside])
     for (const runtime of [server.store]) {
       const listed = await eventually(() => runtime.getDoc().attribution.registers?.[`threadFields:${key}`]?.[edited.operationId], `${runtime.role} never counted the edit against Alice’s value`)
       assert.ok(listed.changedBy.some(writer => writer.change === inside), 'the change that edited inside it is named')
@@ -361,8 +344,7 @@ it('a field value without alternatives that another change wrote or wrote into i
     await eventually(() => bob.board.doc().threadFields?.[key], 'Bob never synced')
     bob.board.change(doc => { doc.threadFields[key].value.push(new A.ImmutableString('injected')) })
     const [inside] = A.getHeads(bob.board.doc())
-    sign(bob, project.projectId, inside)
-    await settled([server.store, alice], [inside])
+    await settledAt([server.store, alice], [inside])
     for (const runtime of [server.store, alice]) {
       const listed = await eventually(() => runtime.getDoc().attribution.registers?.[`threadFields:${key}`]?.[created.operationId], `${runtime.role} never listed the value`)
       assert.ok(listed.changedBy.some(writer => writer.change === inside))

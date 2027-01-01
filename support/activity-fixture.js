@@ -2,6 +2,7 @@ import * as A from '@automerge/automerge'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { commentView, createWorkspaceData, issueLinkIndex, linkAlternatives, plain, recordState, taskState } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
+import { authorOf } from '../lib/signed-board.js'
 import { testProject } from './machines.js'
 
 // Test-only: boards built change by change, as a machine's write path makes them, for the per-change derivation
@@ -19,6 +20,9 @@ export const actorsOf = machineId => new Set(machineId === MACHINES[ALICE] ? ['a
 
 export const ACTORS = [{ id: 'alice', handle: 'alice', kind: 'human', displayName: 'Alice' }, { id: 'bob', handle: 'bob', kind: 'human', displayName: 'Bob' },
   { id: 'builder', handle: 'builder', kind: 'agent', displayName: 'Builder' }]
+
+/** A copy of the signed board `doc`, as the machine with `key` holds it. */
+export const copyFor = (key, doc) => A.clone(doc, { author: authorOf(key.publicKey) })
 
 /** The Actor a project starts with. */
 export const OWNER = ACTORS.slice(0, 1)

@@ -36,13 +36,12 @@ describe('idle compaction of a store opened soft-due', () => {
     await runtime.repo.persistenceQueue
   }
 
-  it('compacts a soft-due board opened without an edit once idle, after the first signature check, and reopens it unchanged', { timeout: 30000 }, async () => {
+  it('compacts a soft-due board opened without an edit once idle, after the first background pass, and reopens it unchanged', { timeout: 30000 }, async () => {
     const A = await import('@automerge/automerge')
     const { createHash } = await import('node:crypto')
     const { openRuntime, seedSoftDueBoard, workspaceChunks } = await support()
     await withStorage(async directory => {
       const seeded = await seedSoftDueBoard(directory)
-      const others = await Promise.all(seeded.documents.filter(id => id !== seeded.boardId).map(id => workspaceChunks(directory, id)))
       const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
       let firstPassAt = null
       try {
@@ -51,14 +50,12 @@ describe('idle compaction of a store opened soft-due', () => {
         void firstPass(runtime).then(() => { firstPassAt = performance.now() })
         await untilCompacted(runtime, seen, seeded.boardId)
         assert.ok(firstPassAt !== null, 'compaction was armed before the first background pass settled')
-        assert.deepEqual(seen.map(metric => metric.documentId), [seeded.boardId], 'only the soft-due board is compacted')
+        assert.deepEqual(seen.map(metric => metric.documentId), [seeded.boardId], 'the board is compacted once')
         assert.deepEqual(seen[0].savedHeads, seeded.heads)
         const chunks = await workspaceChunks(directory, seeded.boardId)
         assert.deepEqual(chunks.map(chunk => chunk.split(':')[0]), [`snapshot/${createHash('sha256').update(seeded.heads.join('')).digest('hex')}`])
         assert.deepEqual(A.getHeads(runtime.workspace.handle.doc()), seeded.heads)
         assert.equal(runtime.status().savedLocally, true)
-        // The signature document is a lone snapshot: nothing to fold in, so it is left as it was.
-        assert.deepEqual(await Promise.all(seeded.documents.filter(id => id !== seeded.boardId).map(id => workspaceChunks(directory, id))), others)
         assert.equal(await new NodeFSStorageAdapter(join(directory, 'repo')).load([seeded.boardId, 'incremental-compaction']), undefined)
       } finally { await runtime.close() }
 
@@ -232,7 +229,7 @@ describe('idle compaction of a store opened soft-due', () => {
         assert.deepEqual(A.getHeads(runtime.workspace.handle.doc()), seeded.heads)
 
         const seen = compactions(runtime.repo)
-        runtime.compactOpenedDocuments()
+        runtime.repo.compactWhenIdle(seeded.boardId)
         await untilCompacted(runtime, seen, seeded.boardId)
         assert.equal(snapshotWrites, 2)
         assert.deepEqual((await workspaceChunks(directory, seeded.boardId)).map(chunk => chunk.split('/')[0]), ['snapshot'])

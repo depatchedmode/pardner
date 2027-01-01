@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { getHeads } from '@automerge/automerge'
 import { SNAPSHOT_INCREMENTAL_RATIO, SNAPSHOT_BACKSTOP_RATIO } from '../lib/durable-repo.js'
 import { hubRuntime } from './machines.js'
+import './no-bundles.js'
 import { noise, storedChunks } from './storage-fixtures.js'
 
 export const SOFT_DUE_ACTORS = [{ id: 'writer', handle: 'writer', kind: 'human' }]
@@ -39,6 +40,6 @@ export async function seedSoftDueBoard(directory, { due = true } = {}) {
       if (!due || incremental >= snapshot * SNAPSHOT_INCREMENTAL_RATIO) break
     }
     const doc = runtime.workspace.handle.doc()
-    return { boardId, documents: runtime.workspace.documents(), chunks, heads: getHeads(doc), tasks: Object.keys(runtime.getDoc().tasks).length }
+    return { boardId, chunks, heads: getHeads(doc), tasks: Object.keys(runtime.getDoc().tasks).length }
   } finally { await runtime.close() }
 }

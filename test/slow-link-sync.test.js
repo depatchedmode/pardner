@@ -14,6 +14,7 @@ import { HubNetworkAdapter } from '../lib/native-network.js'
 import { DownloadClient } from '../lib/first-download-session.js'
 import { initiateHandshake, respondHandshake } from '../lib/machine-handshake.js'
 import { admitMembers, advertiseRoutes, hubRuntime, replicaRuntime, testProject } from '../support/machines.js'
+import '../support/no-bundles.js'
 
 const actors = [{ id: 'alice', handle: 'alice', kind: 'human' }]
 const token = 'slow-link-test-token'
@@ -201,7 +202,7 @@ async function createTasks(runtime, count, descLen, prefix) {
       payload: { title: `${prefix} ${i}`, description: pseudoText(i * 7919 + 17, descLen) },
     })
   }
-  await runtime.repo.flush(runtime.workspace.documents())
+  await runtime.repo.flush()
 }
 
 it('HubNetworkAdapter only pings admitted sync sockets and terminates a silent admitted peer promptly', { timeout: 10000 }, async () => {
@@ -278,13 +279,14 @@ it('DownloadClient keeps streaming pipelined parts past partDeadlineMs on a slow
   try {
     await hub.start()
     await admitMembers(hub.store, project)
-    // Several chunks so `fetch` pipelines OUTSTANDING_PARTS (4) concurrently over the throttled link.
+    // One large task and then smaller ones, which stay in files of their own beside it, so `fetch` pipelines
+    // OUTSTANDING_PARTS (4) concurrently over the throttled link.
     for (let i = 0; i < 6; i++) {
       await hub.store.execute({
         operationId: `chunk-${i}`, actorId: 'alice', type: 'task.create',
-        payload: { title: `Chunk ${i}`, description: pseudoText(i * 997, 8000) },
+        payload: { title: `Chunk ${i}`, description: pseudoText(i * 997, i ? 8000 : 60000) },
       })
-      await hub.store.repo.flush(hub.store.workspace.documents())
+      await hub.store.repo.flush()
     }
     proxy = createThrottledProxy(hub.wsPort)
     const proxyPort = await proxy.start()
@@ -435,7 +437,7 @@ it('first download of a compacted 650+ KB board completes at 50 KB/s without kee
     await admitMembers(hub.store, project)
     await createTasks(hub.store, 35, 20000, 'dl')
     await hub.store.repo.enqueue(() => hub.store.repo.compactDocument(hub.store.docHandle.documentId))
-    await hub.store.repo.flush(hub.store.workspace.documents())
+    await hub.store.repo.flush()
 
     wsProxy = createThrottledProxy(hub.wsPort)
     const wsProxyPort = await wsProxy.start()

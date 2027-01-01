@@ -85,7 +85,7 @@ enrolls the acceptance topology through approvals.
   peer IDs are owned by authenticated machines; two copies are reported; a restored hub waits
   and resumes; an unproven party gets the same answer for an unknown, a removed and
   a member's key. `test/client-local-admission.test.js`: writes check local records
-  with no hub request. The v2 tests verify the independent wire vector,
+  with no hub request. The channel tests verify the independent wire vector,
   reject reordered and replayed records and test response binding before
   acknowledgement or HTTP retry. They also check exact successful session
   statuses, refusal metadata, and dispatch exceptions for live and queued

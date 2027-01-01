@@ -63,7 +63,7 @@ async function buildFixture(size, directory) {
     const write = async (actorId, type, payload) => {
       const prepared = prepareOperation(runtime.docHandle.doc(), { operationId: `bench-work-${written}`, actorId, type, payload },
         { replicaId: 'bench-work', timestamp: new Date(Date.UTC(2026, 0, 1) + written * 1000).toISOString() })
-      runtime.boardChange(prepared.change)
+      runtime.docHandle.change(prepared.change)
       await runtime.repo.flush([runtime.docHandle.documentId])
       written++
       return prepared.event.result

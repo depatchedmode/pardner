@@ -14,18 +14,19 @@ import { PROOF_MAX_BYTES, PROOF_MAX_RECORDS, initiateHandshake, proofExcess } fr
 import { decodeDocument, digestOf, manifestId, manifestParts, readManifest, receiptBody, signReceipt } from '../lib/first-download.js'
 import { FirstDownloadStaging } from '../lib/first-download-staging.js'
 import { DownloadClient } from '../lib/first-download-session.js'
-import { signaturesDocumentId } from '../lib/change-signatures.js'
 import { DurableRepo } from '../lib/durable-repo.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
+import { changeSigned, signedAs } from '../lib/signed-board.js'
 import { admitMembers, hubRuntime, replicaRuntime, testProject } from '../support/machines.js'
+import '../support/no-bundles.js'
+import { noise } from '../support/storage-fixtures.js'
+import { machineKey } from '../support/test-key.js'
 
 // Resumable first download (#306, docs/PARDNER-FIRST-DOWNLOAD.md): a joining replica installs the hub's saved board
-// and signature files through an admitted download session, publishes both together, returns a receipt, and only
-// then syncs natively from the installed heads on a fresh connection.
+// through an admitted download session, publishes it, returns a receipt, and only then syncs natively from the installed heads on a fresh connection.
 
 const token = 'first-download-token'
 const actors = [{ id: 'alice', handle: 'alice', kind: 'human' }]
-const timing = { quietMs: 400, pollMs: 100 }
 
 async function eventually(check, message, timeout = 20000) {
   const deadline = Date.now() + timeout
@@ -38,7 +39,7 @@ async function eventually(check, message, timeout = 20000) {
 }
 
 const exists = path => stat(path).then(() => true, () => false)
-const task = (runtime, title, actorId = 'alice') => runtime.execute({ operationId: randomUUID(), actorId, type: 'task.create', payload: { title } })
+const task = (runtime, title, description = '') => runtime.execute({ operationId: randomUUID(), actorId: 'alice', type: 'task.create', payload: { title, description } })
 const heads = handle => A.getHeads(handle.doc()).sort()
 
 async function withHub(run, { members = 3 } = {}) {
@@ -47,15 +48,17 @@ async function withHub(run, { members = 3 } = {}) {
   const servers = [], runtimes = []
   const hub = async (directory = join(root, 'hub')) => {
     // A long idle delay keeps each saved edit in its own chunk file, so a download has several parts.
-    const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors, project, retryMs: 100, attribution: timing, compactionIdleMs: 600000 }),
+    const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors, project, retryMs: 100, compactionIdleMs: 600000 }),
       apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
     await server.start()
     await admitMembers(server.store, project)
     servers.push(server)
+    // A large task, and one more that folds it into the snapshot. Edits after them are small beside it and stay loose.
+    if (!Object.keys(server.store.getDoc().tasks).length) for (const size of [30000, 0]) await task(server.store, 'Seed', noise(size))
     return server
   }
   const replica = (server, index, directory, options = {}) => {
-    const runtime = replicaRuntime(directory, project, index, { hub: server, actors, retryMs: 100, attribution: timing, ...options })
+    const runtime = replicaRuntime(directory, project, index, { hub: server, actors, retryMs: 100, ...options })
     runtimes.push(runtime)
     return runtime
   }
@@ -70,7 +73,7 @@ async function withHub(run, { members = 3 } = {}) {
 async function edits(server, count, prefix = 'Hub task') {
   for (let i = 0; i < count; i++) {
     await task(server.store, `${prefix} ${i}`)
-    await server.store.repo.flush(server.store.workspace.documents())
+    await server.store.repo.flush([server.store.docHandle.documentId])
   }
 }
 
@@ -89,7 +92,7 @@ function countParts(server, after = null) {
   return seen
 }
 
-it('a joining replica installs both documents from saved files, sends one receipt, then syncs natively both ways', { timeout: 60000 }, async () => {
+it('a joining replica installs the board from saved files, sends one receipt, then syncs natively both ways', { timeout: 60000 }, async () => {
   await withHub(async ({ root, hub, replica, project }) => {
     const server = await hub()
     await edits(server, 4)
@@ -101,10 +104,7 @@ it('a joining replica installs both documents from saved files, sends one receip
     assert.equal(installed.state, 'installed')
     assert.equal(runtime.manifest.state, 'ready')
     assert.equal(runtime.manifest.url, server.store.manifest.url)
-    const boardId = runtime.docHandle.documentId, signaturesId = signaturesDocumentId(project.projectId)
-    // The installed pair is exactly the pinned cut, and both documents were decoded from it.
-    assert.deepEqual(installed.heads[boardId], heads(server.store.docHandle))
-    assert.ok(A.hasHeads(runtime.workspace.signatures.doc(), installed.heads[signaturesId]))
+    assert.deepEqual(installed.heads, { [runtime.docHandle.documentId]: heads(server.store.docHandle) })
     assert.ok(served.count >= 4, `several parts were served (${served.count})`)
     // The receipt released the pin, its completion was saved, and the staging went.
     await eventually(() => server.store.pins.pins.size === 0, 'the receipt never released the pin')
@@ -118,7 +118,6 @@ it('a joining replica installs both documents from saved files, sends one receip
     const fromReplica = await runtime.execute({ operationId: randomUUID(), actorId: 'alice', type: 'task.create', payload: { title: 'After install, on the replica' } })
     await eventually(() => server.store.getDoc().tasks[fromReplica.result.taskId], 'the replica’s edit never reached the hub')
     await eventually(() => !runtime.status().syncPending, 'the hub never acknowledged the replica’s exact heads')
-    assert.deepEqual(runtime.status().catchUp.blocked, [])
     const after = heads(runtime.docHandle)
     await runtime.close()
 
@@ -155,7 +154,7 @@ it('a receiver restart resumes the same pin and fetches only the parts it had no
   })
 })
 
-it('publishes the verified pair even when the transfer connection cannot stay open through verification', { timeout: 60000 }, async t => {
+it('publishes the verified board even when the transfer connection cannot stay open through verification', { timeout: 60000 }, async t => {
   await withHub(async ({ root, hub, replica, project }) => {
     const server = await hub()
     await edits(server, 2)
@@ -267,7 +266,7 @@ it('removal during a transfer cuts the session without another frame, and verifi
   })
 })
 
-it('publication is refused when local records show a removal after the grant, and the verified pair stays staged', { timeout: 60000 }, async () => {
+it('publication is refused when local records show a removal after the grant, and the verified board stays staged', { timeout: 60000 }, async () => {
   await withHub(async ({ root, hub, replica, project }) => {
     const server = await hub()
     await edits(server, 2)
@@ -497,7 +496,7 @@ it('a capture racing a queued compaction pins one consistent cut that decodes to
         assert.equal(digestOf(bytes), file.digest)
         files.push({ type: file.type, name: file.name, bytes })
       }
-      decodeDocument(files, document.heads)
+      decodeDocument(files, document.heads, machineKey.publicKey)
     }
   })
 })
@@ -527,9 +526,9 @@ it('a pin leaves out only chunks a published compaction proved superseded, and t
     if (failCleanup && key[1] !== 'incremental-compaction') throw Object.assign(new Error('injected cleanup failure'), { code: 'EIO' })
     return remove(key)
   }
-  const repo = new DurableRepo({ storage, compactionIdleMs: 600000 })
+  const repo = new DurableRepo({ key: machineKey, storage, compactionIdleMs: 600000 })
   try {
-    const handle = repo.import(A.save(A.from({ edits: [] })))
+    const handle = repo.create({ edits: [] })
     await repo.flush()
     for (let i = 0; i < 4; i++) {
       handle.change(doc => { doc.edits.push(`edit ${i}`) })
@@ -542,7 +541,7 @@ it('a pin leaves out only chunks a published compaction proved superseded, and t
     assert.ok(inventory.superseded > 0 && onDisk.length > inventory.chunks.length, 'superseded chunks stay on disk and out of the pin')
     assert.equal(inventory.chunks.length, onDisk.length - inventory.superseded, 'only the proven superseded chunks are left out')
     const files = await Promise.all(inventory.chunks.map(async chunk => ({ type: chunk.type, name: chunk.key[2], bytes: await storage.load(chunk.key) })))
-    assert.deepEqual(A.getHeads(decodeDocument(files, inventory.heads)).sort(), [...inventory.heads].sort())
+    assert.deepEqual(A.getHeads(decodeDocument(files, inventory.heads, machineKey.publicKey)).sort(), [...inventory.heads].sort())
     assert.deepEqual([...inventory.heads].sort(), A.getHeads(handle.doc()).sort())
   } finally {
     failCleanup = false
@@ -551,49 +550,44 @@ it('a pin leaves out only chunks a published compaction proved superseded, and t
   }
 })
 
-it('signature reopen and download verification reject incomplete incremental files even with matching file hashes', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'pardner-signature-reopen-'))
+it('reopen and download verification reject incomplete incremental files even with matching file hashes', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-incomplete-'))
   const storage = new NodeFSStorageAdapter(directory)
-  const documentId = signaturesDocumentId('a'.repeat(64))
-  const url = `automerge:${documentId}`
-  const snapshot = A.from({ entries: [] })
-  const base = { type: 'snapshot', name: digestOf(A.getHeads(snapshot).join('')), bytes: A.save(snapshot) }
-  const first = A.change(snapshot, doc => { doc.entries.push('first') })
-  const second = A.change(first, doc => { doc.entries.push('second'.repeat(200)) })
-  const firstBytes = A.saveSince(first, A.getHeads(snapshot))
-  const lastBytes = A.saveSince(second, A.getHeads(first))
+  const changed = (doc, entry) => changeSigned(A.clone(doc), machineKey, draft => { draft.entries.push(entry) })
+  const snapshot = changeSigned(A.init(signedAs(machineKey.publicKey)), machineKey, draft => { draft.entries = [] })
+  const first = changed(snapshot, 'first'), second = changed(first, 'second'.repeat(200))
+  const firstBytes = A.saveSince(first, A.getHeads(snapshot)), lastBytes = A.saveSince(second, A.getHeads(first))
   const packedBytes = Buffer.concat([firstBytes, lastBytes])
+  const base = { type: 'snapshot', name: digestOf(A.getHeads(snapshot).join('')), bytes: A.save(snapshot) }
   const delta = bytes => ({ type: 'incremental', name: digestOf(bytes), bytes })
   const heads = A.getHeads(second)
-  const actor = '13'.repeat(24)
-  const verify = files => decodeDocument(files, heads, { staged: true })
+  const repo = new DurableRepo({ key: machineKey, storage })
+  const { url, documentId } = repo.adopt(repo.empty())
+  await repo.shutdown()
+  const verify = files => decodeDocument(files, heads, machineKey.publicKey)
   const reopen = async files => {
+    await storage.removeRange([documentId, 'snapshot'])
     await storage.removeRange([documentId, 'incremental'])
     for (const { type, name, bytes } of files) await storage.save([documentId, type, name], bytes)
-    const repo = new DurableRepo({ storage, actorForLoad: () => actor, stagedLoadDocumentId: documentId })
+    const repo = new DurableRepo({ key: machineKey, storage })
     try {
-      const handle = await repo.find(url, { signal: AbortSignal.timeout(2000) })
-      return { heads: A.getHeads(handle.doc()), entries: [...handle.doc().entries], actor: A.getActorId(handle.doc()) }
-    } finally {
-      await repo.shutdown()
-    }
+      const doc = (await repo.find(url, { signal: AbortSignal.timeout(2000) })).doc()
+      return { heads: A.getHeads(doc), entries: [...doc.entries] }
+    } finally { await repo.shutdown() }
   }
   try {
     const complete = [base, delta(lastBytes), delta(packedBytes)]
-    const verified = verify(complete)
-    assert.deepEqual(A.getHeads(verified), heads)
-    A.free(verified)
-    assert.deepEqual(await reopen(complete), { heads, entries: [...second.entries], actor })
+    assert.deepEqual(A.getHeads(verify(complete)), heads)
+    assert.deepEqual(await reopen(complete), { heads, entries: [...second.entries] })
 
     // Its filename still matches its bytes, but the last frame in the pack is truncated.
     const truncated = [base, delta(packedBytes.subarray(0, -1))]
     assert.throws(() => verify(truncated), { code: 'DOWNLOAD_DAMAGED' })
     await assert.rejects(reopen(truncated), { code: 'DAMAGED_STORAGE' })
 
-    const missingDependency = [base, delta(lastBytes)]
-    assert.throws(() => verify(missingDependency), /unresolved change dependencies/)
-    await assert.rejects(reopen(missingDependency), /unresolved change dependencies/)
-  } finally {
-    await rm(directory, { recursive: true, force: true })
-  }
+    // The last change without the one before it.
+    const incomplete = [base, delta(lastBytes)]
+    assert.throws(() => verify(incomplete), { code: 'DOWNLOAD_DAMAGED' })
+    await assert.rejects(reopen(incomplete), { code: 'DAMAGED_STORAGE' })
+  } finally { await rm(directory, { recursive: true, force: true }) }
 })

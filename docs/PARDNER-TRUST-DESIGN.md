@@ -90,9 +90,10 @@ In version 3, `signer`, `machineId` and `personId` hold DIDs. Certifications and
 
 ### 3. Signed changes (attribution)
 
-- **What is signed.** Every Automerge change a machine makes is signed: `Ed25519(machine key, "pardner/change/v1" ‖ projectId ‖ changeHash)`, where `changeHash` is Automerge's raw 32-byte change hash. The signature covers the change bytes exactly, so nobody can wrap it around different content.
-- **Actor IDs.** The change's Automerge actor ID starts with the first 16 bytes of the SHA-256 of the machine's raw public key and ends with 8 random bytes chosen each time a document is loaded. A restored backup and its original, or two handles in one process, therefore never reuse an actor and sequence number, which Automerge refuses (measured: one suffix per process failed 16 of 166 runtime tests). automerge-repo picks a random actor on every load, so Pardner sets its own after loading, and makes the creation change with the machine actor.
-- **What a peer checks.** The signature verifies, the change's actor prefix names the signing machine, and that machine is or was a member. A change that fails is flagged, never refused. The board shows the change as made by that machine's person, or by the agent the machine names. Peers take the machine's word only for *which* Actor on that machine acted (see [The local trust zone](#the-local-trust-zone)).
+- **What is signed.** Every change a machine makes names that machine's raw Ed25519 public key as its author and carries its signature, `Ed25519(machine key, "automerge-change-signature-v1" ‖ changeHash)`, where `changeHash` is Automerge's raw 32-byte change hash. The signature covers the change exactly, so nobody can wrap it around different content. This is Automerge's own signed history: an unsigned change is never saved or sent, and the signatures live in the board's own files.
+- **Every change names its project.** A member of two projects can carry another machine's changes from one into the other. So the message of each change is the ID of the project it was made for, which the change hash, and so the signature, covers. A change that names another project, or none, is shown as unattributed, made for another project, whatever it builds on. What a change builds on proves nothing: a member can bring this project's board into another project, and what others write there then builds on it.
+- **Actor IDs.** Automerge draws a random actor ID each time a board is loaded, so a restored backup and its original, or two handles in one process, never reuse an actor and sequence number.
+- **What a peer checks.** Automerge checks the signature. Pardner then checks that the author is or was a member machine. The board shows the change as made by that machine's person, or by the agent the machine names. Peers take the machine's word only for *which* Actor on that machine acted (see [The local trust zone](#the-local-trust-zone)).
 - **What a peer does not check.** Whether the operation was "allowed". Members may change anything, as in git. The local service still enforces the board's rules (for example, only the author deletes a comment, #160) on every write it makes, and the operations log shows every change with its signer, so a bad change can be reviewed and undone.
 - **What the signature covers, and what it does not.** The guarantee is the signer of each change. The description Activity shows for a change (which fields it changed, from what to what) is the author's own statement, like a git commit message.
   - Pardner derives each entry from the signed change, compares the description with what the change wrote and with the board as it stood before, and warns when they differ.
@@ -106,16 +107,13 @@ In version 3, `signer`, `machineId` and `personId` hold DIDs. Certifications and
   - The product never says "all signed" when it isn't.
 
   A review finding blocks merge only if it breaks one of these, has a failing test, is triggered by a member machine or by an ordinary fault (a restart, a disconnect), and does not heal on its own. Every other finding is filed as an issue.
-- **Where signatures travel (decided by the spike).** A signature cannot sit inside the change it signs. Signatures live in a second Automerge document beside the board, sharded by the first byte of the change hash, and synced by automerge-repo as it is today.
-  - Writers sign each change at once and save the entry with the next background save, off the acknowledgement path. Ed25519 signatures are deterministic, so at start-up a writer re-creates any of its own entries that are missing.
-  - Each peer keeps the signatures it has verified in a local grow-only cache, so deleting an entry from the shared document does not unattribute a change for peers that saw it.
-  - The hub's persistence acknowledgement covers both documents.
-- **Unsigned or badly signed changes are never silent, and never refused.** Every change is applied, then checked. The board shows one of:
-  - "signature pending", while a valid signature can still arrive. The board and signature documents sync independently, and a peer's last advertised signature heads can predate the board change. After one minute the change is listed for review as pending. It stays pending while the machine that can deliver the signature is disconnected.
-  - "unattributed: relayed by <machine>", when a change still lacks a valid signature after its five-minute catch-up window and the final quiet period on a live connection. Reconnecting does not extend that deadline. Only the machine that delivered the change is named. A change found in storage after a restart may say "relayer unknown". An actor prefix that names no project machine can be flagged immediately.
+- **A bad signature is refused; an unknown signer is not.** Automerge refuses a received batch that holds an unsigned or badly signed change. Every other change is applied, and the board shows one of:
+  - its signer;
+  - "unattributed: relayed by <machine>", when no machine of this project signed it, or it was made for another project. Only the machine that delivered the change is named, or "relayer unknown" after a restart;
   - "made by a removed machine", when the peer holds the signer's removal.
-- **Why not verify before applying.** The spike built it. A refused change blocks every later change built on it, automerge-repo's sync loops, and peers that refuse by arrival order diverge for good.
-- **Equivocation (known limit).** A member machine can send two different changes with the same actor and sequence number to two peers. Each change verifies, but Automerge refuses the second on a merge. What automerge-repo does when one arrives by sync is unverified. Two signed changes for one actor and sequence number are proof. **The machine that refuses the conflicting sync message reports it on its own board** (as in [PARDNER-CLIENT.md](PARDNER-CLIENT.md#equivocation)); the hub may never learn of it. Carrying that report or proof to other machines is tracked separately ([#336](https://github.com/depatchedmode/pardner/issues/336)). The remedy is `machine.remove` and rebuilding the minority replica.
+- **Why not refuse an unknown signer.** A refused change blocks every later change built on it, and peers that refuse by arrival order diverge for good (measured in the spike). An honest machine never builds on a badly signed change, so refusing those costs nothing.
+- **Equivocation (known limit).** A member machine can send two different changes with the same actor and sequence number to two peers. Automerge refuses the second. When one machine signed both, that is proof, and **the machine that refuses reports it on its own board** (as in [PARDNER-CLIENT.md](PARDNER-CLIENT.md#signed-changes)); the hub may never learn of it. Carrying that report or proof to other machines is tracked separately ([#336](https://github.com/depatchedmode/pardner/issues/336)). The remedy is `machine.remove` and rebuilding the minority replica.
+- **Taking another machine's place (known limit).** A member can sign its own change under the actor ID and sequence number another machine has just started to use. Where it arrives first, the other machine's real change is refused. This is logged, not reported as equivocation.
 
 ### 4. Joining: invitations and pairing
 
@@ -131,14 +129,14 @@ In version 3, `signer`, `machineId` and `personId` hold DIDs. Certifications and
 
 ### 5. Transport admission (the gate)
 
-- The [v2 channel specification](PARDNER-CHANNEL-SPEC.md) binds the project,
+- The [channel specification](PARDNER-CHANNEL-SPEC.md) binds the project,
   route, roles, machine IDs, checkpoint and fresh keys to a signed transcript.
   The hub serves current members after they prove their key. The first sealed
   welcome proves the hub's membership and the new machine's admission.
 - Removal closes active sync sessions and drops signed HTTP sessions. A replica
   applies the removal after computing it from its own record store.
 - Hub HTTP sessions sign each request and its answer. A persistence
-  acknowledgement covers the request for the saved board and signature heads.
+  acknowledgement covers the request for the saved board heads.
 - **No bearer fallback.** Once the handshake ships, `deviceToken` and `replicaToken` are refused. The pre-save `/policy` call becomes a local membership check. The AGENTS.md admission rule is reworded in that PR to "do not weaken admission: every sync connection must authenticate as a member machine" (Q2, decided).
 - **Hand-run hubs and replicas are retired.** `pardner serve --role hub|replica`, `--hub-token` and `PARDNER_REPLICA_TOKEN` go away. Client mode is the only way to host or join a project. `pardner serve` is removed too: agents use the client with their own credential (decided).
 - **Enrollment point.** The hub stays the only place enrollment is recorded until the direct lane is qualified (Q3, decided).
@@ -161,7 +159,7 @@ Consequences:
 ## Backup, restore and loss
 
 - **What a cold backup holds.** The client directory, including the machine key and the grow-only record store. A backup is a credential, as it is today.
-- **Restoring.** A restored client is the same machine and resumes signing. Each document load picks its own actor suffix, so a restored copy and its original cannot corrupt each other's history. Running both is still a duplicated credential (#165, STORY-142). A peer that sees two live sessions for one machine pings the earlier one first, since a reconnect after a network change looks the same, and then reports it, and the remedy is `machine.remove` and a fresh key.
+- **Restoring.** A restored client is the same machine and resumes signing. Each load of a board draws a new actor ID, so a restored copy and its original cannot corrupt each other's history. Running both is still a duplicated credential (#165, STORY-142). A peer that sees two live sessions for one machine pings the earlier one first, since a reconnect after a network change looks the same, and then reports it, and the remedy is `machine.remove` and a fresh key.
 - **A stale hub backup.** A restored hub does not serve, accept or enroll until a member that has seen a later state than the backup has synced with it, or until its operator confirms with `pardner client resume` that nothing newer exists.
   - **Detecting staleness.** The hub signs a checkpoint into every handshake, and members keep the latest. A member holding a checkpoint the restored hub never reached shows it is behind. The hub also notices that its record store file was replaced.
   - **Waiting survives a restart.** The waiting state is saved with a comparison point fixed when waiting starts, and cleared only by a successful catch-up or the operator. A hub that has data but no state file waits.
@@ -220,7 +218,7 @@ README states each stage's guarantee as it lands, so no stage claims more than i
 - refuse loopback-only invitations (#162).
 
 **Spike (done, #193).** Results are in [research/trust-signature-spike.md](research/trust-signature-spike.md). All figures were measured on one shared machine with synthetic boards.
-- **Signature transport:** the second-document store. Verify-before-apply was built and rejected.
+- **Signature transport:** the second-document store, replaced in January 2027 (see [Decision history](#decision-history)). Verify-before-apply was built and rejected.
 - **Signing cost:** signing takes about 40 µs and checking about 110 µs. At 10,000 operations signing adds under 0.3% to authoring, and checking uses about 1% of the budget at 50 operations per second.
 - **Text storage:** Automerge text crossed the decision rule and goes (Q7). At 10,000 operations a text board takes 52 s and 4.9 GB to open, and at 50,000 it cannot be loaded. Plain string values open in 6.5 s at 10,000.
 - **Open time:** still fails the 3-second rule with plain values through automerge-repo (6.5 s; 2.8 s with a direct `Automerge.load`). This needs its own work before signed changes land.
@@ -229,7 +227,7 @@ README states each stage's guarantee as it lands, so no stage claims more than i
 **Stage 1: the gate and attribution.** The guarantee: only member machines sync, and every change shows which machine made it. Members may change anything.
 1. **Keys, records and signed changes.**
    - Machine keys, the membership records and the grow-only store.
-   - The signed genesis record, the machine-prefixed actor ID and signed changes, using the spike's mechanism.
+   - The signed genesis record and signed changes, using the spike's mechanism.
    - Invitations and pairing with confirmation codes.
    - Hub admission derived from the records.
    - A breaking change: prior installs are rejected and preserved, not migrated (AGENTS.md).
@@ -277,8 +275,8 @@ This is a plan. None of these scenarios has been run.
 | 1 | An expired invitation is used | Refused by the enrollment point |
 | 1 | Someone pairs a machine into another person's identity | Refused: only that person's machine or an admin can sign `machine.add`, after a code match |
 | 1 | A change is relayed by a second member | Shown as made by the original machine; the signature verifies |
-| 1 | A change with a missing or bad signature | Applied and flagged as pending, then unattributed; never refused or dropped |
-| 1 | A signature arrives after its change | Pending, then attributed |
+| 1 | A change with a missing or bad signature | Refused, with the batch it came in; the service keeps running |
+| 1 | A change signed by a machine of no member, or carried over from another project | Applied and shown as unattributed, with the machine that relayed it |
 | 1 | A removed machine's change is relayed by a member | Applied and flagged "made by a removed machine"; every peer converges |
 | 1 | Two handles of one document in one process | Distinct actors; no duplicate sequence numbers |
 | 1 | The same field is edited on two disconnected machines | Both changes verify; both alternatives are kept for explicit resolution, as today |
@@ -311,7 +309,7 @@ This is a plan. None of these scenarios has been run.
 | Removal | An admin's removal leaves the people they admitted in. Removals are grow-only and order-free; if two machines remove each other, both go |
 | Admins | Only the owner removes or demotes admins. A lost owner freezes the admin list (Q4) |
 | Invitations | Admin approval with a confirmation code only, with no forge check. The code includes an approver nonce added after the request is stored |
-| Signing | Every change is signed from stage 1. Signatures live in a second Automerge document. Changes are applied then checked, and flagged, never refused |
+| Signing | Every change is signed, by Automerge's signed history, and the signatures are part of the board. A bad signature is refused; a change by an unknown signer is applied and flagged |
 | Descriptions | The signature guarantees who made a change. What Activity says the change did is the author's statement, checked on a best-effort basis (#228) |
 | Hand-run roles | Retired. Client mode is the only way to host or join |
 | Admission rule | The handshake replaces bearer tokens, and AGENTS.md is reworded with it (Q2) |
@@ -329,3 +327,4 @@ This is a plan. None of these scenarios has been run.
 - **Where the earlier text is.** The earlier text, including its measurements of replay cost and fork behaviour, is in git history at `2aacfbf0`.
 - **did:key identifiers (November 2026).** While the sync channel (#215) was being designed, the owner decided to name machines and people by `did:key`, in the form freeq uses for agents, as a path to linking outside identities later (#257). Only the identifiers change. There is still no person key, no UCAN and no DID resolution. It is a storage-breaking change, landed as its own milestone before #215.
 - **Key validity (November 2026).** A review of the #215 design found that Node 24.11.1 verifies forged signatures against small-order Ed25519 keys, and that Pardner imported keys without checking for them. Pardner now refuses those keys itself (#253).
+- **Signatures inside the board (2027-01-01).** Signatures used to live in a second Automerge document beside the board, with a local cache, a pending state and a repair path. Automerge 3.6 signs history itself, so all of that is gone. Three things changed with it: a badly signed change is now refused, not flagged; the project is named in the change's message, which the signature covers; and boards made before this do not open, and are left untouched.

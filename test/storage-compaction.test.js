@@ -5,21 +5,23 @@ import { join } from 'node:path'
 import { once } from 'node:events'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { DurableRepo, SNAPSHOT_INCREMENTAL_RATIO, SNAPSHOT_BACKSTOP_RATIO, COMPACTION_IDLE_MS } from '../lib/durable-repo.js'
+import { changeSigned, signedAs } from '../lib/signed-board.js'
 import { withStorage, noise, storedChunks, holdTimers } from '../support/storage-fixtures.js'
+import '../support/no-bundles.js'
+import { machineKey } from '../support/test-key.js'
 
 // compactionIdleMs for a repo whose idle-compaction timers the test holds and fires (holdTimers): used by nothing else.
 const HELD_IDLE_MS = 987_654
 
-it('saves a reopened document\'s edits as small chunks, schedules idle compaction at SNAPSHOT_INCREMENTAL_RATIO, and stays readable by Repo', async t => {
+it('saves a reopened document\'s edits as small chunks, and schedules idle compaction at SNAPSHOT_INCREMENTAL_RATIO', async t => {
   const A = await import('@automerge/automerge')
   const { createHash } = await import('node:crypto')
-  const { Repo } = await import('@automerge/automerge-repo')
   await withStorage(async directory => {
     const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
-    const writer = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+    const writer = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
     let url, documentId
     try {
-      // A document made in this process is saved by Repo itself: this is the layout the reopened one must keep.
+      // The layout the reopened document must keep.
       // Padding sized so several ~3 KiB edits are required before incremental bytes hit
       // SNAPSHOT_INCREMENTAL_RATIO of the snapshot — same reopen/incremental/compact shape.
       const handle = writer.create({ padding: noise(48000), edits: [] });
@@ -39,7 +41,7 @@ it('saves a reopened document\'s edits as small chunks, schedules idle compactio
 
     // Held, so the compaction armed by the save reaching the ratio cannot start before the loop reads its chunks.
     const idle = holdTimers(t, HELD_IDLE_MS)
-    const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
+    const reader = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
     let expected
     try {
       const handle = await reader.find(url)
@@ -89,12 +91,12 @@ it('saves a reopened document\'s edits as small chunks, schedules idle compactio
       assert.deepEqual(reader.persistedHeads.get(documentId), A.getHeads(expected))
     } finally { await reader.shutdown() }
 
-    const upstream = new Repo({ storage: new NodeFSStorageAdapter(directory) })
+    const final = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
     try {
-      const handle = await upstream.find(url)
+      const handle = await final.find(url)
       assert.deepEqual(A.getHeads(handle.doc()), A.getHeads(expected))
       assert.deepEqual(handle.doc(), expected)
-    } finally { await upstream.shutdown() }
+    } finally { await final.shutdown() }
   })
 })
 
@@ -103,8 +105,7 @@ describe('idle snapshot compaction', () => {
 
   /** Grow a board past the soft-due ratio with idle compaction disabled, then shut down. */
   async function seedSoftDueStore(directory) {
-    const writer = new DurableRepo({
-      storage: new NodeFSStorageAdapter(directory),
+    const writer = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory),
       compactionIdleMs: 60_000,
     })
     const handle = writer.create({ padding: noise(48000), edits: [] })
@@ -134,7 +135,7 @@ describe('idle snapshot compaction', () => {
     const { createHash } = await import('node:crypto')
     await withStorage(async directory => {
       const idle = holdTimers(t, HELD_IDLE_MS)
-      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
+      const repo = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
       try {
         const handle = repo.create({ padding: noise(48000), edits: [] })
         const { documentId } = handle
@@ -171,7 +172,7 @@ describe('idle snapshot compaction', () => {
     await withStorage(async directory => {
       const { url, documentId } = await seedSoftDueStore(directory)
       const idle = holdTimers(t, HELD_IDLE_MS)
-      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
+      const repo = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
       try {
         const handle = await repo.find(url)
         await repo.flush()
@@ -202,7 +203,7 @@ describe('idle snapshot compaction', () => {
       const adapter = new NodeFSStorageAdapter(directory)
       const incrementals = list => list.filter(chunk => chunk.startsWith('incremental/'))
       // An idle window longer than the test, so only the save path writes.
-      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: 60_000 })
+      const repo = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), compactionIdleMs: 60_000 })
       try {
         const handle = await repo.find(url)
         await repo.flush()
@@ -228,7 +229,7 @@ describe('idle snapshot compaction', () => {
       }
 
       const idle = holdTimers(t, HELD_IDLE_MS)
-      const compacting = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
+      const compacting = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
       try {
         const handle = await compacting.find(url)
         await compacting.flush()
@@ -260,7 +261,7 @@ describe('idle snapshot compaction', () => {
     await withStorage(async directory => {
       const { url, documentId } = await seedSoftDueStore(directory)
       const idle = holdTimers(t, HELD_IDLE_MS)
-      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
+      const repo = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
       try {
         const handle = await repo.find(url)
         await repo.flush()
@@ -289,8 +290,7 @@ describe('idle snapshot compaction', () => {
 
   it('compacts inline at the SNAPSHOT_BACKSTOP_RATIO save', async () => {
     await withStorage(async directory => {
-      const writer = new DurableRepo({
-        storage: new NodeFSStorageAdapter(directory),
+      const writer = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory),
         compactionIdleMs: 60_000,
       })
       try {
@@ -341,7 +341,7 @@ describe('idle snapshot compaction', () => {
         }
         return save(key, data)
       }
-      const repo = new DurableRepo({ storage, compactionIdleMs: HELD_IDLE_MS })
+      const repo = new DurableRepo({ key: machineKey, storage, compactionIdleMs: HELD_IDLE_MS })
       try {
         const handle = await repo.find(url)
         await repo.flush()
@@ -401,7 +401,7 @@ describe('idle snapshot compaction', () => {
         }
         return save(key, data)
       }
-      const repo = new DurableRepo({ storage, compactionIdleMs: HELD_IDLE_MS })
+      const repo = new DurableRepo({ key: machineKey, storage, compactionIdleMs: HELD_IDLE_MS })
       const handle = await repo.find(seeded.url)
       await repo.flush()
       // Arm the idle timer with a fast soft-due save (no hold yet).
@@ -441,7 +441,7 @@ describe('idle snapshot compaction', () => {
       assert.equal(compactAfterShutdown, 0, 'no compaction may run after the store closes')
       assert.equal(repo.idleCompactionTimers.size, 0)
 
-      const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+      const reader = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
       try {
         const found = await reader.find(seeded.url)
         await reader.flush()
@@ -458,7 +458,7 @@ describe('idle snapshot compaction', () => {
     await withStorage(async directory => {
       const seeded = await seedSoftDueStore(directory)
       const idle = holdTimers(t, HELD_IDLE_MS)
-      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
+      const repo = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
       const handle = await repo.find(seeded.url)
       await repo.flush()
       handle.change(doc => { doc.edits.push('arm pending idle') })
@@ -475,7 +475,7 @@ describe('idle snapshot compaction', () => {
       assert.equal(idle.pending, 0, 'shutdown must clear the pending timer')
       assert.deepEqual(await storedChunks(directory, seeded.documentId), before, 'shutdown must not run the pending compaction')
 
-      const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+      const reader = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
       try {
         const found = await reader.find(seeded.url)
         await reader.flush()
@@ -493,7 +493,7 @@ describe('idle snapshot compaction', () => {
     await withStorage(async directory => {
       const seeded = await seedSoftDueStore(directory)
       const idle = holdTimers(t, HELD_IDLE_MS)
-      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
+      const repo = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
       const storage = repo.storageSubsystem
       const saveDoc = storage.saveDoc
       try {
@@ -535,7 +535,7 @@ describe('idle snapshot compaction', () => {
     await withStorage(async directory => {
       const seeded = await seedSoftDueStore(directory)
       const idle = holdTimers(t, HELD_IDLE_MS)
-      const repo = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
+      const repo = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), compactionIdleMs: HELD_IDLE_MS })
       const handle = await repo.find(seeded.url)
       await repo.flush()
       handle.change(doc => { doc.edits.push('arm idle before shutdown') })
@@ -559,7 +559,7 @@ describe('idle snapshot compaction', () => {
       assert.deepEqual(compacted, [], 'a compaction queued before shutdown wrote a snapshot while the store closed')
       assert.deepEqual(await storedChunks(directory, seeded.documentId), before)
 
-      const reader = new DurableRepo({ storage: new NodeFSStorageAdapter(directory), compactionIdleMs: 600_000 })
+      const reader = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), compactionIdleMs: 600_000 })
       try {
         const found = await reader.find(seeded.url)
         await reader.flush()
@@ -588,7 +588,7 @@ describe('idle snapshot compaction', () => {
         }
         return remove(key)
       }
-      const repo = new DurableRepo({ storage, compactionIdleMs: HELD_IDLE_MS })
+      const repo = new DurableRepo({ key: machineKey, storage, compactionIdleMs: HELD_IDLE_MS })
       let expectedHeads
       let expectedCount
       try {
@@ -624,7 +624,7 @@ describe('idle snapshot compaction', () => {
         await repo.shutdown()
       }
 
-      const recovered = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+      const recovered = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
       try {
         const found = await recovered.find(seeded.url)
         await recovered.flush()
@@ -640,7 +640,7 @@ describe('idle snapshot compaction', () => {
 
   it('does not snapshot a document again at the heads its snapshot already covers', async () => {
     await withStorage(async directory => {
-      const writer = new DurableRepo({ storage: new NodeFSStorageAdapter(directory) })
+      const writer = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
       const handle = writer.create({ count: 0 })
       try {
         await writer.flush()
@@ -672,19 +672,19 @@ describe('idle snapshot compaction', () => {
 it('reopens both sides of interrupted incremental packing and preserves a pinned checkpoint', async () => {
   const A = await import('@automerge/automerge')
   const { createHash } = await import('node:crypto')
-  const { Repo, generateAutomergeUrl, parseAutomergeUrl } = await import('@automerge/automerge-repo')
+  const { generateAutomergeUrl, parseAutomergeUrl } = await import('@automerge/automerge-repo')
   await withStorage(async directory => {
     const url = generateAutomergeUrl()
     const { documentId } = parseAutomergeUrl(url)
     const adapter = new NodeFSStorageAdapter(directory)
     const digest = bytes => createHash('sha256').update(bytes).digest('hex')
-    let doc = A.from({ count: 0 })
+    let doc = changeSigned(A.init(signedAs(machineKey.publicKey)), machineKey, value => { value.count = 0 })
     const snapshot = A.save(doc)
     assert.ok(snapshot.length < 1024)
     await adapter.save([documentId, 'snapshot', digest(A.getHeads(doc).join(''))], snapshot)
     const append = async change => {
       const heads = A.getHeads(doc)
-      doc = A.change(doc, change)
+      doc = changeSigned(doc, machineKey, change)
       const delta = A.saveSince(doc, heads)
       await adapter.save([documentId, 'incremental', digest(delta)], delta)
     }
@@ -715,7 +715,7 @@ it('reopens both sides of interrupted incremental packing and preserves a pinned
         if (key[1] === 'incremental' && removed++ > 0) throw Object.assign(new Error('during pack cleanup'), { code: 'EIO' })
         return remove(key)
       }
-      const repo = new DurableRepo({ storage, snapshotMaxOps: 8 })
+      const repo = new DurableRepo({ key: machineKey, storage, snapshotMaxOps: 8 })
       try {
         const handle = await repo.find(url)
         await repo.flush()
@@ -747,14 +747,14 @@ it('reopens both sides of interrupted incremental packing and preserves a pinned
     const compacted = await storedChunks(directory, documentId)
     assert.equal(compacted.length, 2, 'the original snapshot and the new pack')
     assert.equal(await adapter.load([documentId, 'incremental-compaction']), undefined)
-    const stock = new Repo({ storage: new NodeFSStorageAdapter(directory) })
-    const pinned = new DurableRepo({ storage: checkpoint })
+    const current = new DurableRepo({ key: machineKey, storage: new NodeFSStorageAdapter(directory) })
+    const pinned = new DurableRepo({ key: machineKey, storage: checkpoint })
     try {
-      assert.deepEqual(A.getHeads((await stock.find(url)).doc()), recoveredHeads)
+      assert.deepEqual(A.getHeads((await current.find(url)).doc()), recoveredHeads)
       assert.deepEqual(await storedChunks(pin, documentId), original)
       assert.deepEqual(A.getHeads((await pinned.find(url)).doc()), acknowledged)
     } finally {
-      await stock.shutdown()
+      await current.shutdown()
       await pinned.shutdown()
     }
   })

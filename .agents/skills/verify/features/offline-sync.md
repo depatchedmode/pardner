@@ -113,29 +113,25 @@ are refused without changing their bytes.
 `test/storage-persistence.test.js` covers the loader: reopening through kills,
 overlapping snapshots, a read-only reopen, an open that does not announce every
 patch, the first-edit barrier, a failed unlink after a published replacement,
-the refusal of an oversized first save, damaged chunks, and the deadline the
-board and its signature document share.
-It also covers the sync state saved for each peer: only the latest is written, an
-edit waits for at most one, a failed write is not a storage error, and one that
-names a change the document lacks is ignored. `test/native-peer-storage-security.test.js`
-shows a member with such a sync state catching up with a real hub.
+the refusal of an oversized first save, and damaged chunks.
 `test/storage-compaction.test.js` covers what a reopened document saves, idle
 and backstop compaction, and interrupted packing with a pinned checkpoint.
 `test/storage-open-compaction.test.js` covers compaction of a store opened
 soft-due.
 `test/storage-open-memory.test.js` opens a board with 200 loose changes under
-random operation IDs in its own process and limits its memory. It also compares
-the loader's two orders over generated histories and damaged files.
+random operation IDs, and a bundle of them, in its own process and limits its
+memory. It also checks that generated histories, overlapping files and duplicated
+files open as the saved document, and that damaged and truncated files are refused.
 
 `test/split-values.test.js` covers a large batch of received changes: the memory
-it takes, and on generated histories the same saved bytes, patches, sync state,
-reply and refusals as Automerge gives without the split.
+it takes, and on generated histories the same saved changes, patches
+and refusals as Automerge gives without the split.
 `SPLIT_VALUES_ROUNDS=150` runs a longer search, and `SPLIT_VALUES_FIRST=151` one
 from a later seed.
 The reopened board has the upstream loader's heads and view, through kills
 during and just after open, with Activity equal once it is derived again;
 overlapping snapshots with concurrent incremental tails load whole. An intact
-read-only reopen writes neither document. A published replacement can finish
+read-only reopen writes nothing. A published replacement can finish
 cleanup when it reopens, and a persistent unlink failure allows later saves.
 The first edit adds a small chunk. Small documents compact to a full snapshot. Large
 documents pack incremental chunks in bounded batches and keep the existing
@@ -149,15 +145,13 @@ stored chunk refuses to open at the repo and at the runtime with
 `DAMAGED_STORAGE`, every stored file keeps its bytes, and the restored chunk
 opens the whole board. Intact files that need more memory than Automerge has are
 refused with `OUT_OF_MEMORY` instead, also in a first download, and the message
-asks for no restore. A document unlike a board, such as text kept letter by letter,
-is checked to keep the usual loading order, which needs less memory for it. `test/client-onboarding.test.js` checks that the client says
+asks for no restore. `test/client-onboarding.test.js` checks that the client says
 so and opens the board once there is memory, and that a join ends the same way.
 `test/client-onboarding-ui.test.js` checks that the join page then stops waiting
-and shows the reason. The signed case holds the board
-read open while signature validation fails. The open is checked not to announce
+and shows the reason. The open is checked not to announce
 every patch of the stored document, which pins the private Automerge field the
 loader relies on.
 Not covered: which chunks a damaged store could still yield, and any repair
-tool. `scripts/bench-open.js` times the open by phase on a signed
-10,000-operation fixture; no timing assertion is added to shared-machine
-regression tests.
+tool. `scripts/bench-open.js` times the open of a generated board in this checkout,
+and in another with `--baseline DIR`; no timing assertion is added to
+shared-machine regression tests.

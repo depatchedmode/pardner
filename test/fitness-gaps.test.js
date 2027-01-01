@@ -1,28 +1,20 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
-import { Repo } from '@automerge/automerge-repo'
 import { withWorkspaceServer } from '../support/workspace-test.js'
-import { admitMembers, memberAdapter } from '../support/machines.js'
+import { admitMembers } from '../support/machines.js'
+import { bareMember } from '../support/signed-hub.js'
 import { SCHEMA_VERSION, taskView, plain } from '../lib/workspace-schema.js'
 
-it('a native Automerge Repo peer resolves the production schema over the CBOR WebSocket endpoint', { timeout: 10000 }, async () => {
-  await withWorkspaceServer(async ({ server, api, create }) => {
+it('a bare peer resolves the production schema over the CBOR WebSocket endpoint', { timeout: 10000 }, async () => {
+  await withWorkspaceServer(async ({ server, create }) => {
     const taskId = await create({ title: 'Native wire contract' })
-    // A member machine's socket opens with the machine handshake, then speaks the pinned Automerge protocol.
-    const project = await admitMembers(server.store)
-    const { url } = await api('/automerge/url')
-    const adapter = memberAdapter(project, 0, `ws://127.0.0.1:${server.wsPort}/automerge`)
-    const repo = new Repo({ network: [adapter] })
+    const { repo, board } = await bareMember(server, await admitMembers(server.store), 0)
     try {
-      const handle = await repo.find(url, { signal: AbortSignal.timeout(3000) })
-      const doc = handle.doc()
+      const doc = board.doc()
       assert.equal(doc.schemaVersion, SCHEMA_VERSION)
       assert.equal(taskView(doc, taskId).title, 'Native wire contract')
       assert.equal(plain(doc.actors.builder.kind), 'agent')
-    } finally {
-      adapter.disconnect()
-      await repo.shutdown()
-    }
+    } finally { await repo.shutdown() }
   })
 })
 

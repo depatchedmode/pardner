@@ -100,10 +100,9 @@ it('publishes one full board view for a burst of document and attribution notifi
     let projections = 0
     server.store.getDoc = () => { projections++; return getDoc() }
 
-    // Reconnect can deliver board and signature changes together.
-    server.store.docHandle.emit('change')
+    server.store.docHandle.emit('change', { patches: [] })
     server.store.emit('attribution')
-    server.store.docHandle.emit('change')
+    server.store.docHandle.emit('change', { patches: [] })
     assert.equal(projections, 0, 'notifications return before projecting the board')
 
     const updates = await Promise.all(clients.map(client => client.next('document-update')))

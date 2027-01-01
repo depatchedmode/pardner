@@ -347,8 +347,8 @@ it('drops background storage work requested after the store closed, so nothing i
     const { documentId } = runtime.workspace.handle
     await runtime.close()
     const storage = instrumentStorage(runtime)
-    // A change made once the store closed, and the background save Repo asks for, as a late write-back would; the
-    // explicit request stands in for Repo's throttled one.
+    // A change made once the store closed, and the background save Repo asks for, as a late write-back or a
+    // sync-state timer would; the explicit request stands in for Repo's throttled one.
     runtime.workspace.handle.change(doc => { doc.name = 'Changed after close' })
     await runtime.repo.storageSubsystem.saveDoc(documentId)
     await delay(300)

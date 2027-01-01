@@ -9,27 +9,22 @@ import { DatabaseSync } from 'node:sqlite'
 import { change, clone, from, getChangesMetaSince, getHeads, ImmutableString, merge } from '@automerge/automerge'
 import { ACTIVITY_INDEX_FILE, ActivityIndex } from '../lib/activity-index.js'
 import { ChangeLog, DERIVATION_VERSION } from '../lib/change-log.js'
-import { shardOf, signChange } from '../lib/change-signatures.js'
+import { generateMachineKey } from '../lib/machine-key.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { canonical, commentView, taskState } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
-import { SIGNATURE_CACHE_FILE } from '../lib/signature-cache.js'
 import { ALICE, BOB, actorsOf, board, signedByActor, writeRecords } from '../support/activity-fixture.js'
-import { eventually, execute, unsignedTiming, withHub, writeTask } from '../support/signed-hub.js'
+import { eventually, execute, settled, withHub, writeTask } from '../support/signed-hub.js'
 import { hubRuntime, replicaRuntime, testProject } from '../support/machines.js'
 
 const same = (actual, expected, message) => assert.equal(canonical(actual), canonical(expected), message)
-
-async function ready(runtime) {
-  await eventually(() => !runtime.attribution.unsigned.size && !runtime.attribution.activityStale, 'Activity did not finish checking')
-}
 
 function compareViews(runtime) {
   const full = runtime.getDoc()
   const board = runtime.getDoc({ paged: true })
   const { activity, operations, attribution, ...state } = full
   const { activity: page, activityPage, attribution: indexed, ...current } = board
-  const { review, waiting, ...attributionSummary } = attribution
+  const { review, ...attributionSummary } = attribution
   same(current, state, 'current board and links equal the full view')
   same(page, activity.slice(0, 50), 'first page equals the full view')
   assert.equal(activityPage.total, activity.length)
@@ -158,7 +153,7 @@ function fork(doc, count, pick) {
   return merge(merge(laptop.doc, retry(doc, DESKTOP)), retry(bob.doc, BOBS))
 }
 
-const VERDICTS = [{ state: 'pending', reason: 'checking' }, { state: 'pending', reason: 'missing', overdue: true }, { state: 'unattributed', reason: 'missing', claimed: null, relayedBy: null }]
+const VERDICTS = [{ state: 'unattributed', reason: 'unknown-signer', relayedBy: null }, { state: 'unattributed', reason: 'other-project', relayedBy: null }, { state: 'removed', machineId: 'a-removed-machine' }]
 const operationsOf = ({ log, index }) => [...log.entries.keys()].filter(hash => index.derivedEntry(hash).kind === 'operation')
 
 function startingBoard(pick, count) {
@@ -177,7 +172,7 @@ it('catches up on a large batch in slices, and publishes exactly what a rebuild 
       const older = index.page({ limit: 5, cursor: first.cursor })
       const floor = index.floor
 
-      // Unsigned, forked and retried changes arrive together. More arrive, and verdicts change, while they are staged.
+      // Forked and retried changes arrive together, some by signers not known yet or removed. More arrive, and verdicts change, while they are staged.
       const known = new Set(operationsOf(indexed))
       const forked = fork(state.doc, 45, pick)
       for (const { hash } of getChangesMetaSince(forked, state.heads)) if (pick() < 0.5) state.verdicts.set(hash, VERDICTS[Math.floor(pick() * VERDICTS.length)])
@@ -190,14 +185,13 @@ it('catches up on a large batch in slices, and publishes exactly what a rebuild 
       }), true)
       assert.ok(index.dirty.size, 'what changed meanwhile waits for the next pass')
       while (index.dirty.size) await indexed.update()
-      assert.ok(index.counts().review && index.counts().waiting, 'some changes have no signature')
-      await assertRebuildAgrees(indexed, `seed ${seed}: forks, retries and unsigned changes`)
+      assert.ok(index.counts().review, 'some changes need review')
+      await assertRebuildAgrees(indexed, `seed ${seed}: forks, retries and unknown signers`)
 
-      // The missing signatures arrive.
-      const unsigned = [...state.verdicts.keys()]
-      for (const hash of unsigned) { state.verdicts.delete(hash); index.changed(hash) }
+      // Their signers turn out to be members.
+      for (const hash of [...state.verdicts.keys()]) { state.verdicts.delete(hash); index.changed(hash) }
       await updateInSlices(indexed)
-      await assertRebuildAgrees(indexed, `seed ${seed}: signatures that arrive later`)
+      await assertRebuildAgrees(indexed, `seed ${seed}: signers known later`)
       const { entries } = index.page({ limit: 100_000 })
       assert.ok(entries.some(entry => entry.changes.length === 2), 'a retry on a second machine joins its operation')
       assert.ok(entries.some(entry => entry.flags.sameKey && entry.flags.actorMismatch), 'a retry by another person does not')
@@ -447,8 +441,8 @@ it('reopens a verified cut before reclaiming interrupted staging rows', async ()
     index.remember('matching evidence')
     const original = index.page()
     // A committed staging slice can outlive the process before it publishes.
-    index.db.prepare(`INSERT INTO rows (id, scope, born, sort_id, kind, category, sort_ms, review, waiting, body)
-      SELECT id, scope, born + 1, sort_id, kind, category, sort_ms, review, waiting, body FROM rows`).run()
+    index.db.prepare(`INSERT INTO rows (id, scope, born, sort_id, kind, category, sort_ms, review, body)
+      SELECT id, scope, born + 1, sort_id, kind, category, sort_ms, review, body FROM rows`).run()
     index.close()
     index = new ActivityIndex(path)
     index.restore('matching evidence')
@@ -513,7 +507,7 @@ it('keeps a cursor on its original cut while a member adds and changes the Activ
     await edit('link-issue', 'task.link-issue', { taskId, repository: 'example/work', number: 7 })
     for (let i = 0; i < 8; i++) await edit(`history-${i}`, 'comment.add', { taskId, text: `note ${i}` })
     await eventually(() => server.store.getDoc().activity.some(entry => entry.shows?.comment?.text === 'note 7'), 'history did not arrive')
-    await ready(server.store)
+    await settled(server.store)
     const read = async query => {
       const response = await fetch(`http://127.0.0.1:${server.httpPort}/automerge/activity?${new URLSearchParams(query)}`,
         { headers: { Authorization: 'Bearer signed-changes-token' } })
@@ -529,14 +523,14 @@ it('keeps a cursor on its original cut while a member adds and changes the Activ
     assert.equal(receipt.savedLocally, true)
     assert.equal((await edit('arriving', 'comment.add', { taskId, text: 'while reading older entries' })).replayed, true)
     await eventually(() => server.store.getDoc().activity.some(entry => entry.key === receipt.operationId), 'new change did not arrive')
-    await ready(server.store)
+    await settled(server.store)
     const backdated = prepareOperation(writer.docHandle.doc(), { operationId: 'backdated', actorId: 'alice', type: 'comment.add',
       payload: { taskId, text: 'An incoming entry that sorts after the cursor' } },
     { replicaId: writer.manifest.replicaId, timestamp: '2000-01-01T00:00:00Z' })
-    writer.boardChange(backdated.change)
+    writer.docHandle.change(backdated.change)
     await writer.repo.flush([writer.docHandle.documentId])
     await eventually(() => server.store.getDoc().activity.some(entry => entry.key === backdated.event.operationId), 'backdated entry did not arrive')
-    await ready(server.store)
+    await settled(server.store)
     const fresh = (await read(query)).body
     assert.equal(fresh.total, first.total + 2)
     assert.ok(fresh.entries.some(entry => entry.key === receipt.operationId))
@@ -563,7 +557,7 @@ it('keeps a cursor on its original cut while a member adds and changes the Activ
 it('keeps a subscribed stale projection off the first acknowledged edit', { timeout: 45_000 }, async () => {
   await withHub(async ({ server }) => {
     const runtime = server.store
-    await ready(runtime)
+    await settled(runtime)
     const ws = new WebSocket(`ws://127.0.0.1:${server.wsPort}/?view=board`, {
       headers: { Authorization: 'Bearer signed-changes-token' },
     })
@@ -614,7 +608,7 @@ for (const damage of ['missing table', 'missing mapping', 'legacy cache']) it(`r
     const { result: { taskId } } = await execute(writer, 'Indexed task')
     const other = await execute(writer, 'Unaffected task')
     const query = { part: 'activity', subject: taskId }
-    await ready(writer)
+    await settled(writer)
     const before = (await writer.partOfDoc(query)).activity
     assert.equal(before.length, 1)
     await writer.close()
@@ -632,7 +626,7 @@ for (const damage of ['missing table', 'missing mapping', 'legacy cache']) it(`r
     const reopened = replicaRuntime(directory, project, 0, { hub: server })
     try {
       await reopened.init()
-      await ready(reopened)
+      await settled(reopened)
       assert.ok((await reopened.partOfDoc({ part: 'activity' })).activity.some(entry => entry.id === before[0].id))
       assert.equal((await reopened.partOfDoc({ ...query, subject: other.result.taskId })).activity.length, 1)
       same((await reopened.partOfDoc(query)).activity, before)
@@ -640,35 +634,32 @@ for (const damage of ['missing table', 'missing mapping', 'legacy cache']) it(`r
   })
 })
 
-it('refreshes a verdict when its signature arrives and rebuilds on a recently enrolled machine offline', { timeout: 60_000 }, async () => {
+it('refreshes a verdict when its signer’s record arrives and rebuilds on a recently enrolled machine offline', { timeout: 60_000 }, async () => {
   await withHub(async ({ server, project, replica, bare, root }) => {
-    const sender = await bare(0)
-    const pending = writeTask(sender, 'A signature is still in transit')
-    const tracked = () => server.store.activityPage({ subject: pending.taskId }).entries[0]
-    const past = await eventually(tracked, 'the unsigned entry never arrived')
-    assert.notEqual(past.changes[0].state, 'signed')
-    await eventually(() => tracked()?.changes[0].state === 'unattributed', 'the timer did not publish a verdict without a new write')
-    sender.signatures.change(doc => { doc[shardOf(pending.hash)][pending.hash] = signChange(sender.key, project.projectId, pending.hash) })
+    const guest = generateMachineKey(), sender = await bare(0, guest)
+    const written = writeTask(sender, 'Written before its signer is known')
+    const tracked = () => server.store.activityPage({ subject: written.taskId }).entries[0]
+    await eventually(tracked, 'the entry never arrived')
+    assert.deepEqual([tracked().changes[0].state, tracked().changes[0].reason], ['unattributed', 'unknown-signer'])
+    await server.store.addRecords([project.admit(guest, 9)])
     await eventually(() => tracked()?.changes[0].state === 'signed', 'the Activity signer did not refresh')
 
     const directory = join(root, 'recipient')
     const recipient = await replica(1, { directory })
-    await ready(recipient)
+    await settled(recipient)
     const expected = compareViews(recipient)
-    assert.ok(expected.some(entry => entry.key === pending.operationId))
+    assert.ok(expected.some(entry => entry.key === written.operationId))
     await recipient.close()
     await server.stop()
-    for (const file of [ACTIVITY_INDEX_FILE, SIGNATURE_CACHE_FILE]) {
-      for (const suffix of ['', '-wal', '-shm']) await rm(join(directory, file + suffix), { force: true })
-    }
+    for (const suffix of ['', '-wal', '-shm']) await rm(join(directory, ACTIVITY_INDEX_FILE + suffix), { force: true })
     const reopened = replicaRuntime(directory, project, 1, { hub: server })
     try {
       await reopened.init()
       assert.equal(reopened.status().hubConnected, false)
-      await ready(reopened)
+      await settled(reopened)
       same(compareViews(reopened), expected)
     } finally { await reopened.close() }
-  }, { hubOptions: { attribution: unsignedTiming } })
+  })
 })
 
 it('keeps known authorship warnings and reads task evidence from the board when its index fails', { timeout: 45_000 }, async () => {
@@ -679,9 +670,9 @@ it('keeps known authorship warnings and reads task evidence from the board when 
     const { result: { commentId } } = await edit('comment', 'comment.add', { text: 'Original words' })
     await edit('commit', 'task.link-commit', { commit: { hash: 'abc1234', message: 'Evidence' } })
     await edit('issue', 'task.link-issue', { repository: 'example/work', number: 7 })
-    runtime.boardChange(doc => { doc.commentBodies[commentId].value = new ImmutableString('Changed outside its operation') })
+    runtime.docHandle.change(doc => { doc.commentBodies[commentId].value = new ImmutableString('Changed outside its operation') })
     await runtime.repo.flush([runtime.docHandle.documentId])
-    await ready(runtime)
+    await settled(runtime)
     const prior = runtime.getDoc({ paged: true }).attribution
     assert.ok(prior.comments[commentId]?.changedBy?.length)
 
@@ -702,7 +693,7 @@ it('keeps known authorship warnings and reads task evidence from the board when 
       runtime.repo.saveDocument = save
     }
     await receipt
-    await ready(runtime)
+    await settled(runtime)
     const index = runtime.activityIndex
     const lookup = index.taskKeys
     index.taskKeys = () => { throw new Error('injected task evidence lookup failure') }
@@ -769,12 +760,12 @@ it('retains the published cut and warnings when a replacement cut fails to write
     const { result: { commentId } } = await runtime.execute({
       operationId: 'original-comment', type: 'comment.add', actorId: 'alice', payload: { taskId, text: 'Initial text' },
     })
-    runtime.boardChange(doc => {
+    runtime.docHandle.change(doc => {
       doc.commentBodies[commentId].value = new ImmutableString('Edited without an event')
       delete doc.branchBases
     })
     await runtime.repo.flush([runtime.docHandle.documentId])
-    await ready(runtime)
+    await settled(runtime)
     const before = runtime.getDoc({ paged: true })
     assert.ok(before.attribution.comments[commentId]?.changedBy.length)
     const rootWriters = doc => doc.unreadable.find(item => item.kind === 'root' && item.id === 'branchBases')?.writers
@@ -803,7 +794,6 @@ it('retains the published cut and warnings when a replacement cut fails to write
       same(rootWriters(lostCut), rootWriters(before))
       assert.equal(lostCut.unreadable.find(item => item.id === 'branchBases').authorshipStatus, 'stale')
       assert.equal(lostCut.attribution.summary.review, before.attribution.summary.review)
-      assert.equal(lostCut.attribution.summary.waiting, before.attribution.summary.waiting)
       same(lostCut.attribution.comments[commentId], before.attribution.comments[commentId])
 
       index.db.exec("DELETE FROM memo WHERE key LIKE 'authorship:%'")
@@ -815,7 +805,7 @@ it('retains the published cut and warnings when a replacement cut fails to write
       assert.equal(rootWriters(cold), null)
       assert.equal(cold.unreadable.find(item => item.id === 'branchBases').authorshipStatus, 'unknown')
     } finally { index.write = write }
-    await ready(runtime)
+    await settled(runtime)
     const fresh = runtime.getDoc({ paged: true })
     assert.notEqual(fresh.activityPage.version, before.activityPage.version)
     assert.equal(fresh.attribution.authorshipStatus, undefined)
@@ -830,15 +820,15 @@ it('keeps review counts aligned with Activity when the saved authorship check is
     const { result: { commentId } } = await runtime.execute({
       operationId: 'comment-to-check', type: 'comment.add', actorId: 'alice', payload: { taskId, text: 'Initial comment' },
     })
-    await ready(runtime)
+    await settled(runtime)
     const before = runtime.getDoc({ paged: true })
 
-    runtime.boardChange(doc => {
+    runtime.docHandle.change(doc => {
       doc.commentBodies[commentId].value = new ImmutableString('Changed outside the recorded operation')
     })
     const [editHash] = getHeads(runtime.docHandle.doc())
     await runtime.repo.flush([runtime.docHandle.documentId])
-    await ready(runtime)
+    await settled(runtime)
     const reviewPage = runtime.activityPage({ show: 'review' })
     assert.equal(reviewPage.total, before.attribution.summary.review + 1)
     assert.ok(runtime.getDoc().attribution.comments[commentId].changedBy.some(writer => writer.change === editHash))
@@ -865,9 +855,9 @@ it('checks incomplete authorship memos again and drops a cut damaged during the 
     const { result: { commentId } } = await runtime.execute({
       operationId: 'comment-in-memo', type: 'comment.add', actorId: 'alice', payload: { taskId, text: 'Initial comment' },
     })
-    runtime.boardChange(doc => { doc.commentBodies[commentId].value = new ImmutableString('Changed outside Activity') })
+    runtime.docHandle.change(doc => { doc.commentBodies[commentId].value = new ImmutableString('Changed outside Activity') })
     await runtime.repo.flush([runtime.docHandle.documentId])
-    await ready(runtime)
+    await settled(runtime)
     const index = runtime.activityIndex
     const memoKey = `authorship:${runtime.manifest.workspaceId}:${runtime.machineKey.machineId}`
     const evidence = runtime.attribution.activityEvidence()
@@ -877,7 +867,7 @@ it('checks incomplete authorship memos again and drops a cut damaged during the 
     assert.ok(rechecked.attribution.comments[commentId]?.changedBy.length)
 
     index.rememberMemo(memoKey, evidence, {
-      counts: { review: 0, waiting: 0 },
+      counts: { review: 0 },
       writers: { comments: { [commentId]: { changedBy: ['invalid'] } }, deletions: {}, registers: {} },
       roots: {},
     })
@@ -900,7 +890,7 @@ it('admits an edit in the middle of an Activity rebuild and preserves the older 
   await withHub(async ({ server }) => {
     const runtime = server.store
     for (let i = 0; i < 12; i++) await execute(runtime, `Before rebuild ${i}`)
-    await ready(runtime)
+    await settled(runtime)
     const first = runtime.activityPage({ limit: 2 })
     const older = runtime.activityPage({ limit: 2, cursor: first.cursor })
     const index = runtime.activityIndex
@@ -929,7 +919,7 @@ it('admits an edit in the middle of an Activity rebuild and preserves the older 
       release.resolve()
     }
     assert.equal((await edit).savedLocally, true)
-    await ready(runtime)
+    await settled(runtime)
     assert.equal(runtime.activityPage().total, first.total + 1)
     same(runtime.activityPage({ limit: 2, cursor: first.cursor }), older)
   })
@@ -944,7 +934,7 @@ it('rebuilds from signed files offline when the index is absent or belongs to a 
   try {
     await runtime.init()
     const first = await runtime.execute({ operationId: 'first', type: 'task.create', actorId: 'fixture', payload: { title: 'First' } })
-    await ready(runtime)
+    await settled(runtime)
     compareViews(runtime)
     await runtime.close()
     await cp(join(directory, ACTIVITY_INDEX_FILE), join(root, 'stale.sqlite'))
@@ -956,13 +946,11 @@ it('rebuilds from signed files offline when the index is absent or belongs to a 
     const second = await runtime.execute(request)
     assert.equal(second.savedLocally, true)
     assert.equal((await runtime.execute(request)).replayed, true)
-    await ready(runtime)
+    await settled(runtime)
     const expected = compareViews(runtime)
     await runtime.close()
 
-    for (const file of [ACTIVITY_INDEX_FILE, SIGNATURE_CACHE_FILE]) {
-      for (const suffix of ['', '-wal', '-shm']) await rm(join(directory, file + suffix), { force: true })
-    }
+    for (const suffix of ['', '-wal', '-shm']) await rm(join(directory, ACTIVITY_INDEX_FILE + suffix), { force: true })
     await cp(join(root, 'stale.sqlite'), join(directory, ACTIVITY_INDEX_FILE))
     for (const mode of ['stale', 'missing', 'damaged metadata', 'damaged body', 'missing row', 'invalid projection', 'unreadable file']) {
       if (mode === 'missing') await rm(join(directory, ACTIVITY_INDEX_FILE))
@@ -990,9 +978,9 @@ it('rebuilds from signed files offline when the index is absent or belongs to a 
         assert.equal(firstPage.refreshing, true, 'the damaged row is contained and repaired on demand')
       } else assert.equal(runtime.activityIndex.valid, false, `${mode} cache needs validation`)
       assert.deepEqual(getHeads(runtime.docHandle.doc()), second.heads, 'acknowledged edit survived')
-      await ready(runtime)
+      await settled(runtime)
       const rebuilt = compareViews(runtime)
-      same(rebuilt, expected, 'rebuild from the two replicated documents and membership evidence')
+      same(rebuilt, expected, 'rebuild from the replicated board and membership evidence')
       assert.ok(rebuilt.some(entry => entry.key === first.operationId))
       if (mode === 'invalid projection') assert.notEqual(runtime.activityIndex.db.location(), null, 'the repaired checkpoint is stored on disk')
       if (mode === 'unreadable file') assert.ok((await readdir(directory)).some(file => file.startsWith(`${ACTIVITY_INDEX_FILE}.damaged-`)))
@@ -1015,7 +1003,7 @@ it('reads the Activity of the operations that wrote a vein’s and a goal’s fi
       const receipt = await write(`${kind}-outcome`, `${kind}.update`, { [`${kind}Id`]: id, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: revisions.outcome } })
       outcomes[kind] = receipt.operationId
     }
-    await ready(runtime)
+    await settled(runtime)
     for (const [kind, id] of [['vein', veinId], ['goal', goalId]]) {
       const legacy = runtime.recordContext(kind, id, false)
       const { revisionActivity, ...paged } = runtime.recordContext(kind, id, true)
