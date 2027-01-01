@@ -334,31 +334,29 @@ class Controller:
         try:
             saved = json.loads(path.read_text())
             if isinstance(saved, dict) and saved.get('projectId') == project_id and saved.get('apiBase') == api_base:
-                return path, api_base
+                return path
         except FileNotFoundError:
             pass
         grant = self.request(f'/projects/{urllib.parse.quote(project_id, safe="")}/agent-grant', self.operator_token(), {'harnessId': agent})
         self.credentials.mkdir(mode=0o700, exist_ok=True)
         self.credentials.chmod(0o700)
         atomic_json(path, {**grant, 'apiBase': api_base})
-        return path, api_base
+        return path
 
     def cli(self, argv, agent):
-        if not argv or argv[0].startswith('--') or argv[0] in ['serve', 'bridge', 'client', 'up']:
-            raise ControlUsageError('Supply a coordination command; lifecycle, client and bridge commands are not Actor entrypoints')
-        protected = {'--data', '--server', '--token', '--token-file', '--actor', '--agent', '--role', '--http-port', '--ws-port'}
-        if protected.intersection(argv):
-            raise ControlUsageError('The control installation selects connection settings and the entrypoint Actor')
+        if not argv or argv[0].startswith('--') or argv[0] in ['client', 'up']:
+            raise ControlUsageError('Supply a coordination command; lifecycle and client commands are not Actor entrypoints')
+        if '--token-file' in argv:
+            raise ControlUsageError('The control installation selects the credential of the entrypoint Actor')
         if agent not in self.config['agents']:
             raise ControlUsageError('Name an agent harness from config.agents; people use control open')
         self.require_service()
         try:
-            path, api_base = self.credential(agent)
+            path = self.credential(agent)
         except urllib.error.HTTPError as error:
             raise ControlError(f'The client refused an agent credential for {agent} (HTTP {error.code}); '
                                'only the client\'s enrolled agent harnesses have one')
-        self.exec_node(['--data', str(self.data), '--server', api_base, '--token-file', str(path), *argv],
-                       environment(self.config['node']))
+        self.exec_node(['--token-file', str(path), *argv], environment(self.config['node']))
 
     def open(self, argv):
         if argv and (len(argv) != 2 or argv[0] != '--output-file'):

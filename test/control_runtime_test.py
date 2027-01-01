@@ -238,9 +238,7 @@ class ControllerTests(unittest.TestCase):
             command.assert_not_called()
 
     def test_actor_entrypoints_reject_lifecycle_and_connection_overrides(self):
-        for args, agent in [(['serve'], AGENT), (['bridge', 'run'], AGENT), (['client', 'up'], AGENT), (['up'], AGENT),
-                            (['--actor', 'alice', 'serve'], AGENT), (['tasks', '--server', 'http://elsewhere'], AGENT),
-                            (['tasks', '--token-file', '/tmp/other'], AGENT), (['comment', 'T', 'x', '--actor', 'someone'], AGENT),
+        for args, agent in [(['client', 'up'], AGENT), (['up'], AGENT), (['--json', 'up'], AGENT), (['tasks', '--token-file', '/tmp/other'], AGENT),
                             (['tasks'], None), (['tasks'], 'unlisted-harness')]:
             with self.subTest(args=args, agent=agent), patch.object(self.control, 'status') as status:
                 with self.assertRaises(module.ControlError):
@@ -271,7 +269,7 @@ class ControllerTests(unittest.TestCase):
     def test_actor_guard_failures_preserve_the_json_error_envelope(self):
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch.object(module, 'Controller', return_value=self.control), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            code = module.main(['cli', '--home', str(self.home), '--agent', AGENT, '--', 'serve'])
+            code = module.main(['cli', '--home', str(self.home), '--agent', AGENT, '--', 'up'])
         self.assertEqual(code, 1)
         result = json.loads(stdout.getvalue())
         self.assertFalse(result['success'])
@@ -286,7 +284,7 @@ class ControllerTests(unittest.TestCase):
                 self.assertEqual(module.main(args), 1)
             return json.loads(stdout.getvalue())['error']['code']
         for args in [['cli', '--home', str(self.home), '--', 'tasks'],
-                     ['cli', '--home', str(self.home), '--agent', AGENT, '--', 'tasks', '--server', 'http://elsewhere']]:
+                     ['cli', '--home', str(self.home), '--agent', AGENT, '--', 'tasks', '--token-file', '/tmp/other']]:
             with self.subTest(args=args):
                 self.assertEqual(run(args), 'INVALID_ARGUMENT')
         unavailable = module.ControlError('The selected managed service cannot be verified; inspect control status')
@@ -509,7 +507,7 @@ raise SystemExit(m.main())
                 self.assertEqual(json.loads(result.stdout)['tasks'][0]['id'], task)
                 restored_credential = (restored_home / f'credentials/{AGENT}.json').read_text()
                 self.assertNotIn(json.loads(restored_credential)['token'], result.stdout + result.stderr)
-                result = subprocess.run(['/bin/sh', wrapper, 'serve'], env=env, capture_output=True, text=True, timeout=15)
+                result = subprocess.run(['/bin/sh', wrapper, 'up'], env=env, capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 1)
                 self.assertTrue(restored.status()['healthy'])
                 restored.stop()
