@@ -200,10 +200,10 @@ Registering Actors is not available through a client; agents
 join through invitations. A revoked credential keeps failing until you remove its
 file to request a fresh grant.
 
-The canonical CLI checks the selected managed service, forces its configured URL
-and data path, and uses an allowlisted environment. Caller proxy, Node and Git
+The canonical CLI checks the selected managed service, passes the credential of the
+selected agent, and uses an allowlisted environment. Caller proxy, Node and Git
 injection settings cannot redirect the connection or revision checks. It rejects
-`serve`, `bridge`, `client`, `up`, `--actor` and connection overrides. Coordination failures retain one JSON
+`client`, `up` and `--token-file`. Coordination failures retain one JSON
 error envelope on stdout, with diagnostics on stderr. Agent Actor selection does not launch
 an agent or authorize work. Harness ownership and approvals remain separate.
 Historical checkout aliases are conveniences; update them to the selected home

@@ -447,9 +447,9 @@ pardner vein create --title 'Edge caching' --goal 'p95 under 200ms' --token-file
 pardner vein create --title 'Rewrite the hot path' --goal GOAL --token-file builder.json
 pardner task create --title 'Add latency instrumentation' --vein VEIN_A,VEIN_B --token-file builder.json
 pardner vein add VEIN TASK --token-file builder.json
-pardner tasks --vein VEIN --json
-pardner veins --goal GOAL --json
-pardner vein show VEIN --json
+pardner tasks --vein VEIN --json --token-file builder.json
+pardner veins --goal GOAL --json --token-file builder.json
+pardner vein show VEIN --json --token-file builder.json
 pardner vein update VEIN --goal GOAL --revisions '{"goalId":["OBSERVED_REVISION"]}' --token-file builder.json
 ```
 
@@ -519,13 +519,13 @@ Keep provider session IDs, credentials and private details out of these
 commands. References and notes are visible to everyone in the project.
 
 ```sh
-pardner mentions pickups MENTION
-pardner mentions pick-up MENTION --session-ref REF --operation-id start-001
-pardner mentions note MENTION --pickup ID --session-ref REF --message 'I will check startup.' --operation-id split-001
-pardner mentions step-back MENTION --pickup ID --session-ref REF --operation-id leave-001
+pardner mentions pickups MENTION --token-file builder.json
+pardner mentions pick-up MENTION --session-ref REF --operation-id start-001 --token-file builder.json
+pardner mentions note MENTION --pickup ID --session-ref REF --message 'I will check startup.' --operation-id split-001 --token-file builder.json
+pardner mentions step-back MENTION --pickup ID --session-ref REF --operation-id leave-001 --token-file builder.json
 ```
 
-Supply your usual Actor credentials. Use the start receipt’s `result.pickupId`
+Use the start receipt’s `result.pickupId`
 for ID. Use a fresh operation ID for each declaration and repeat the same ID
 and arguments after a lost reply. An optional `--message` on a start or step
 back can explain why. Notes can be up to 2,000 characters.
