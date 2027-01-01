@@ -73,6 +73,27 @@ reconnects and HTTP acknowledgement polling. An opaque close code, including
 failure details in local diagnostics. The hub stops serving as soon as it learns the
 removal. Work already on disk remains there.
 
+**Records the initiator holds (#421).** The initiator's confirmation, sealed
+over WebSocket and bound to the signed answer over HTTP, carries `holds`: the
+records it has saved, so the `welcome` need not repeat them. Each is named by the
+first eight bytes of the SHA-256 of `pardner/records-held/v1`, the session ID
+and its `recordId`, concatenated as UTF-8 text. The session ID is the one an
+HTTP session of the same transcript would have. `holds` is the base64url of up
+to 8,000 names one after another. It is left out when nothing is saved, and when
+the responder is neither the one the initiator expects nor a member machine in
+its saved records.
+
+The hub names its own records the same way and leaves out of `records` each one
+that `holds` names. The initiator judges both machines from everything it has
+saved and the records it is sent: `holds` changes what is sent, never what is
+checked. Both machines' fresh nonces are in the session ID, so a record cannot
+be crafted to share another's name. Two records share one by chance about once
+in 2^64 sessions; the next session names them differently. A `holds` that cannot
+be read gets every record, unless it makes an HTTP confirmation pass the 100 kB
+request limit, which is refused. An older hub ignores it and an older initiator never
+sends it. A hub waiting after a restore still asks for, and receives, a member's
+whole list.
+
 **Proof limits (#316).** Before evaluating any of them, the initiator bounds
 the records of a `welcome` and of a refusal to 4,000 records and 16 MiB of
 canonical JSON, in both phases and over HTTP (`welcome` in the session

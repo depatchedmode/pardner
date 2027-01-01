@@ -211,7 +211,8 @@ reports `status.hub.waiting` with its reason.
 
 How it resumes:
 - **A member that saw a later state connects.** Every machine that proves its key
-  sends the records it holds, which the hub adds to its grow-only store. A member
+  sends the records it holds, which the hub adds to its grow-only store. This needs
+  a history of at most 4,000 records; past that, the operator resumes. A member
   still listed after those records are applied can vouch if its checkpoint is
   ahead of the point saved when the wait began. For `restored` or `behind`, that
   means a higher start count, a different run ID at the same start count, or
