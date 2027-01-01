@@ -306,7 +306,7 @@ describe('decoding stored files', () => {
 
   it('knows a whole stored file from a damaged one, and never hangs on a needlessly long length', () => {
     for (let seed = 1; seed <= 20; seed++) {
-      const { doc, changes } = history(2000 + seed), change = frames(changes[4])[0]
+      const { doc, changes } = history(2000 + seed), [change] = frames(changes[4])
       const deflated = frame(2, deflateRawSync(change.content), { type: 1, content: change.content })
       assert.deepEqual(A.decodeChange(deflated), A.decodeChange(change.bytes))
       for (const bytes of [saveBoard(doc), deflated, Buffer.concat(changes)]) {

@@ -14,7 +14,7 @@ replaces whole values and does not splice collaborative text.
 
 Boards use schema 15, whose history Automerge itself signs (see
 [Change signatures](#change-signatures)), and client directories use registry
-version 6. Earlier boards and directories do not open. They are left untouched:
+version 7. Earlier boards and directories do not open. They are left untouched:
 nothing in them is migrated or deleted.
 
 Tasks, veins and goals are stored as threads in one collection: one record
@@ -259,7 +259,17 @@ Automerge's own sync messages do not carry signed history, so Pardner sends its
 own (`lib/signed-sync.js`). Peers tell each other their heads. On connecting, or
 when something is missing, a peer also sends a sample of its history, and the other
 answers with every change after the newest ones both hold, in batches of about
-1 MiB. No sync state is saved, and a backlog has no size limit.
+1 MiB, or with its heads when there are none. A peer that lacks one of those heads
+missed a message and asks again. No sync state is saved, and a backlog has no size
+limit. A peer with more than 1 MiB on its way gets nothing new until it has read it,
+so one that stops reading costs one copy of the board.
+
+Changes that many actors made side by side are slow to write until Automerge packs
+them, which it does behind a change whose hash starts with a zero byte. When a peer's
+changes bring 100 new actors and 500 or more are unpacked, the machine that received
+them adds two empty changes: one merges them, and the next has a message chosen to
+give it such a hash. So no peer has to name thousands of heads either. In practice
+only a modified client sends changes like that.
 
 ## What a signer line means
 
@@ -347,7 +357,8 @@ change's time is no time a date can show (shown as unknown), or a second change
 claims to create the board. A change that wrote neither one well-formed operation
 event nor a membership record, or that is too large to read (more than 20,000
 operations or 8 MB), is listed for review as unrecognised, under its own signer,
-saying what it altered. Changes share one entry only when their content is proven
+saying what it altered. A member's signed change that wrote nothing is not listed: it
+only merges others. Changes share one entry only when their content is proven
 equal: an Actor's own operation retried on two of its replicas (equal apart from
 each change's replica and time, each listed with its own signer; or one request
 whose events differ only in what each replica's write path read from its own time

@@ -252,7 +252,7 @@ machine is removed and its copy rebuilt; every other peer keeps syncing.
 hub acknowledges that it has persisted the board's heads, which covers the
 signatures too.
 
-Current clients use registry version 6 and board schema 15. A board made by an
+Current clients use registry version 7 and board schema 15. A board made by an
 earlier version does not open, and is left untouched. Membership records
 and join requests use version 3 and carry public keys in machine DIDs. Pardner
 refuses older directories and preserves their registry, keys and project data.

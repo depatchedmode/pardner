@@ -113,6 +113,15 @@ test('what later changes do to the board never changes an entry: its time, text 
   assert.equal(view(doc).find(entry => entry.changes[0].hash === A.getHeads(doc)[0]).kind, 'unrecognised', 'the change that wrote no event is listed on its own')
 })
 
+test('a member’s change that wrote nothing is not listed, and one by anyone else is', () => {
+  const { doc: start } = board(), before = view(start).length
+  const merged = A.emptyChange(A.clone(start, { actor: bob(2) })), [hash] = A.getHeads(merged)
+  assert.equal(view(merged).length, before)
+  const stateOf = () => ({ state: 'unattributed', reason: 'unknown-signer' })
+  const listed = activityView({ entries: deriveAll(merged).values(), stateOf }).find(entry => entry.id === hash)
+  assert.deepEqual([listed?.wrote.empty, listed?.review], [true, true])
+})
+
 test('an edit inside an entry another change made, a deletion and a re-creation are each the editing change’s own entry, and the original stays', () => {
   const { doc: start } = board()
   const created = run(start, { type: 'task.create', payload: { title: 'Signed by Alice' } })

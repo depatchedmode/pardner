@@ -93,6 +93,61 @@ test('a lost message is asked for again when a later change arrives', async t =>
   assert.ok(board.doc().notes.lost0)
 })
 
+test('two machines end level whichever message between them is lost, once either writes again', async t => {
+  const { repos, connect, cut, links } = pair(t), lost = []
+  for (const from of [0, 1]) for (const nth of [0, 1, 2]) for (const writer of [0, 1]) {
+    const first = repos[0].create({ notes: {} }), board = repos[1].import(A.save(first.doc()), { docId: first.documentId }), boards = [first, board]
+    write(first, 1, () => 'a'); write(board, 1, () => 'b')
+    let count = 0
+    links[from].lose = () => count++ === nth
+    connect()
+    await new Promise(resolve => setTimeout(resolve, 150))
+    write(boards[1 - writer], 1, () => 'c')
+    await new Promise(resolve => setTimeout(resolve, 150))
+    if (count > nth) lost.push([from, nth, writer])
+    links[from].lose = () => false
+    write(boards[writer], 1, () => 'd')
+    await level(first, board)
+    cut()
+    repos.forEach(repo => repo.delete(first.documentId))
+  }
+  assert.ok(lost.length >= 10, `only ${lost.length} messages were lost`)
+})
+
+test('a machine that asks again and again without reading is sent the board once', async t => {
+  const { repos, first, second, connect, links } = pair(t), board = second(false)
+  write(first, 20, () => randomBytes(100_000).toString('base64'))
+  let unread = 0
+  links[0].unsent = () => unread
+  links[0].lose = ({ bytes }) => { unread += bytes; return true }
+  connect()
+  await eventually(() => unread > 2_000_000, 'the board was never sent')
+  const once = unread
+  for (let count = 0; count < 50; count++) links[1].send({ type: 'sync', senderId: 'peer-1', targetId: 'peer-0', documentId: first.documentId, data: encodeMessage({ heads: [], have: [] }) })
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.equal(unread, once)
+  // Once it has read all that, it gets what it asked for.
+  unread = 0
+  links[0].lose = () => false
+  await level(first, board)
+  assert.equal(repos[0].synchronizer.peers.length, 1)
+})
+
+test('thousands of changes written side by side reach every machine, which then holds few heads', async t => {
+  const { repos, first, second, connect } = pair(t), base = first.doc(), since = A.getHeads(base), parts = []
+  for (let index = 0; index < 1000; index++) parts.push(A.saveSince(changeSigned(A.clone(base, {}), repos[0].key, doc => { doc.notes[index] = index }), since))
+  const board = second(true)
+  connect()
+  await level(first, board)
+  repos[1].synchronizer.post({ handle: board }, 'peer-0', { heads: [] }, new Uint8Array(Buffer.concat(parts)))
+  await eventually(() => Object.keys(board.doc().notes).length === 1000, 'they never came back')
+  await level(first, board)
+  assert.ok(A.getHeads(first.doc()).length <= 2)
+  const changes = A.stats(first.doc()).numChanges
+  await new Promise(resolve => setTimeout(resolve, 200))
+  assert.equal(A.stats(first.doc()).numChanges, changes, 'packed once')
+})
+
 test('a large history is sent in batches of about 1 MB, each of whole changes', async t => {
   const { first, second, connect, links } = pair(t), board = second(false)
   write(first, 30, () => randomBytes(100_000).toString('base64'))

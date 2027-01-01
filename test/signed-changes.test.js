@@ -142,7 +142,7 @@ it('a change that is unsigned, signed by another key, or continues another machi
       encoder.op({ action: 'set', obj: '_root', key: 'name', value: 'Forged' })
       return encoder.encode().bytes
     }
-    const named = frames(forge('ab'.repeat(16), project.keys[0])), other = frames(forge('ab'.repeat(16), member.key))
+    const named = [...frames(forge('ab'.repeat(16), project.keys[0]))], other = [...frames(forge('ab'.repeat(16), member.key))]
     const forgeries = { unsigned: named[0].bytes, 'signed by another key': new Uint8Array(Buffer.concat([named[0].bytes, other[1].bytes])), 'another machine’s actor': forge(victim, member.key) }
     for (const [label, bytes] of Object.entries(forgeries)) {
       const { count } = server.store.status().attribution.failures
