@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { chromium, webkit } from 'playwright'
-import { bootstrapPath, createClientApi, createTurns, projectConfiguration, takeBootstrapGrant } from '../ui-prototype/src/client-api.js'
+import { bootstrapPath, createClientApi, projectConfiguration, takeBootstrapGrant } from '../ui-prototype/src/client-api.js'
 import { createConnection } from '../ui-prototype/src/connection.js'
 import { collectPageErrors, sameComputerRoute, showTaskActions, withClientWorkspace } from '../support/client-workspace.js'
 import { fakeTunnel, holdAdvertisedPort } from '../support/fake-tunnel.js'
@@ -102,45 +102,6 @@ it('calls the client API with the session cookie only and preserves backend erro
   }
   assert.equal(bootstrapPath({ clientApiBase: CLIENT_API, bootstrapPath: '/bootstrap' }), '/bootstrap')
   assert.equal(bootstrapPath({ clientApiBase: CLIENT_API, bootstrapPath: '//elsewhere.example/x' }), `${CLIENT_API}/bootstrap`)
-})
-
-it('asks at once, and one thing after another only while nothing is answered', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const inTurn = createTurns(), started = [], ends = {}, settled = () => new Promise(resolve => setImmediate(resolve))
-  const ask = (name, kind = name) => inTurn(kind, () => { started.push(name); return new Promise((resolve, reject) => { ends[name] = { resolve, reject } }) })
-  const unreachable = () => Object.assign(new Error('no answer'), { code: 'CLIENT_UNREACHABLE' })
-
-  // A slow answer, which a host on another computer may take three seconds for, holds up nothing.
-  const all = [ask('one'), ask('two')]
-  t.mock.timers.tick(3999)
-  all.push(ask('three'))
-  assert.deepEqual(started, ['one', 'two', 'three'])
-  // Once nothing has come for longer, the next ones wait for all of these, and then for each other.
-  t.mock.timers.tick(1)
-  all.push(ask('four', 'known anyway'), ask('five', 'one'), ask('six'), ask('seven'))
-  const lost = ['one', 'two', 'three'].map((name, index) => assert.rejects(all[index], /no answer/))
-  ends.one.reject(unreachable())
-  ends.two.reject(unreachable())
-  await settled()
-  assert.deepEqual(started, ['one', 'two', 'three'])
-  ends.three.reject(unreachable())
-  await Promise.all(lost)
-  await settled()
-  assert.deepEqual(started, ['one', 'two', 'three', 'four'])
-  // What is known without the one that is silent says nothing about it.
-  ends.four.resolve('four')
-  assert.equal(await all[3], 'four')
-  await settled()
-  assert.deepEqual(started, ['one', 'two', 'three', 'four', 'five'])
-  // An answer to what had none ends that, a refusal too and however late it is.
-  t.mock.timers.tick(9000)
-  ends.five.reject(Object.assign(new Error('refused'), { code: 'FORBIDDEN' }))
-  await assert.rejects(all[4], /refused/)
-  await settled()
-  assert.deepEqual(started, ['one', 'two', 'three', 'four', 'five', 'six', 'seven'])
-  ends.six.resolve('six')
-  ends.seven.resolve('seven')
-  assert.deepEqual(await Promise.all(all.slice(5)), ['six', 'seven'])
 })
 
 it('gives up a request after its time or when its reader leaves, in a browser without AbortSignal.any', async t => {
@@ -1407,7 +1368,6 @@ for (const engine of [chromium, webkit]) it(`lets a person leave a project that 
       await tab.getByRole('button', { name: 'New task', exact: true }).waitFor()
       const { child } = await client.runtime(client.project(other.id))
       process.kill(child.pid, 'SIGSTOP')
-      const stuckSince = Date.now()
       try {
         for (let visit = 0; visit < 4; visit++) {
           await go('Open board', 'Other board')
@@ -1417,18 +1377,16 @@ for (const engine of [chromium, webkit]) it(`lets a person leave a project that 
           await go('Other board', 'Open board')
           await card.waitFor({ timeout: 5000 })
         }
-        // A browser allows six connections for all tabs. Leaving gave up what this page asked. The other tab may ask a few
-        // things before it notices that nothing answers, and each waits ten seconds. Then they do not add up, which is
-        // watched for longer than its slowest poll, so each of them comes round.
+        // A browser allows six connections for all tabs. Leaving gave up what this page asked, and the other tab never asks
+        // for the same thing twice at once, so a board can still open. Watched for longer than its slowest poll.
         await delay(500)
-        for (const end = stuckSince + 36000; Date.now() < end; await delay(100)) {
+        for (const end = Date.now() + 20000; Date.now() < end; await delay(100)) {
           const waiting = [...held.values()].filter(({ since }) => Date.now() - since > 1000).map(({ what }) => what)
           assert.ok(waiting.length <= 4, `requests to the stuck project held at once: ${waiting.join(', ')}`)
-          if (Date.now() < stuckSince + 20000) continue
-          // The board itself also asks for its status, which does not wait for the polls.
-          const polls = waiting.filter(what => what !== 'GET /api/automerge/status')
-          assert.ok(polls.length <= 1, `polls of the stuck project held at once: ${waiting.join(', ')}`)
+          assert.equal(new Set(waiting).size, waiting.length, `asked again before an answer: ${waiting.join(', ')}`)
         }
+        await page.reload()
+        await card.waitFor({ timeout: 5000 })
       } finally { process.kill(child.pid, 'SIGCONT') }
     })
   })

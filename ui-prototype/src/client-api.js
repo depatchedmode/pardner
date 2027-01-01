@@ -139,38 +139,6 @@ export function createClientApi(config, { fetcher = (...args) => fetch(...args) 
   }
 }
 
-/**
- * Starts each task it is given at once, until one has had no answer for `silentMs`: then tasks start one at a time, in
- * order, until one of a `kind` that had none is answered. Another kind says nothing: who is here can be known without
- * the process that is silent. An error is an answer too, unless it says that nothing answered. Returns what the task does.
- */
-export function createTurns({ silentMs = 4000 } = {}) {
-  const waiting = [], unanswered = new Set()
-  let running = 0
-  const startNext = () => { while (waiting.length && !(unanswered.size && running)) waiting.shift()() }
-  const answered = kind => { if (unanswered.has(kind)) unanswered.clear() }
-  const start = async (kind, task) => {
-    running++
-    const timer = setTimeout(() => unanswered.add(kind), silentMs)
-    try {
-      const result = await task()
-      answered(kind)
-      return result
-    } catch (error) {
-      if (error.code !== 'CLIENT_UNREACHABLE') answered(kind)
-      throw error
-    } finally {
-      clearTimeout(timer)
-      running--
-      startNext()
-    }
-  }
-  return (kind, task) => new Promise(resolve => {
-    waiting.push(() => resolve(start(kind, task)))
-    startNext()
-  })
-}
-
 /** Board configuration for one project, authenticated by the session cookie. */
 export function projectConfiguration(project) {
   return {
