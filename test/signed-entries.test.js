@@ -154,11 +154,10 @@ it('an edit inside another person’s signed entry changes nothing shown under t
 })
 
 it('every ordinary operation type and every record flow is shown on every peer as one signed entry of its own change, with nothing flagged', { timeout: 120000 }, async () => {
-  // Each machine acts as its own person's Actor, which it is certified for: the hub's owner registers itself first.
+  // Each machine acts as its own person's Actor, which it is certified for.
   await withHub(async ({ project, server, replica }) => {
     const owner = actorFor(project.owner.machineId), member = actorFor(project.keys[0].machineId)
     const register = payload => server.store.execute({ operationId: randomUUID(), actorId: owner, type: 'actor.register', payload })
-    await register({ id: owner, handle: 'owner', kind: 'human', displayName: 'Owner' })
     await register({ id: member, handle: 'member-zero', kind: 'human', displayName: 'Member Zero' })
     const writer = await replica(0)
     const receipts = await everyOperationVia({ execute: request => writer.execute(request), doc: () => writer.workspace.handle.doc(), register, actorId: member, recipient: owner })
@@ -185,14 +184,13 @@ it('every ordinary operation type and every record flow is shown on every peer a
       assert.deepEqual(Object.keys(current.comments), [], `${runtime.role} says an honest comment was changed by someone else`)
       assert.deepEqual(Object.keys(current.registers), [], `${runtime.role} says an honest field value was changed by someone else`)
     }
-  }, { hubOptions: { actors: [] } })
+  }, { ownActors: true })
 })
 
 it('a field alternative another member’s change wrote in someone else’s name is said to be changed by someone else; the real author’s is not', { timeout: 90000 }, async () => {
   await withHub(async ({ project, server, replica, bare }) => {
     const owner = actorFor(project.owner.machineId), member = actorFor(project.keys[0].machineId)
     const register = payload => server.store.execute({ operationId: randomUUID(), actorId: owner, type: 'actor.register', payload })
-    await register({ id: owner, handle: 'owner', kind: 'human' })
     await register({ id: member, handle: 'member-zero', kind: 'human' })
     const alice = await replica(0)
     const created = await alice.execute({ operationId: randomUUID(), actorId: member, type: 'task.create', payload: { title: 'Original title' } })
@@ -217,14 +215,13 @@ it('a field alternative another member’s change wrote in someone else’s name
       assert.equal(listed['op-forged'].changedBy[0].change, forged)
       assert.ok(doc.tasks[taskId].conflicts.title.some(choice => choice.operationId === edited.operationId))
     }
-  }, { hubOptions: { actors: [] } })
+  }, { ownActors: true })
 })
 
 it('a comment entry whose change writes other words into the comment than the entry says is listed as not matching what it did, with both, under its own signer', { timeout: 90000 }, async () => {
   await withHub(async ({ project, server, replica, bare }) => {
     const owner = actorFor(project.owner.machineId), member = actorFor(project.keys[0].machineId), bobActor = actorFor(project.keys[1].machineId)
     const register = payload => server.store.execute({ operationId: randomUUID(), actorId: owner, type: 'actor.register', payload })
-    await register({ id: owner, handle: 'owner', kind: 'human' })
     await register({ id: member, handle: 'member-zero', kind: 'human' })
     await register({ id: bobActor, handle: 'bob', kind: 'human' })
     const alice = await replica(0)
@@ -257,7 +254,7 @@ it('a comment entry whose change writes other words into the comment than the en
       assert.equal(comments[commentId].content, 'Approved for deployment', 'the board shows what was written')
       assert.ok(attribution.comments[commentId]?.changedBy?.some(writer => writer.change === hash), 'and says it was changed by someone other than its author')
     }
-  }, { hubOptions: { actors: [] } })
+  }, { ownActors: true })
 })
 
 it('a change whose time no date can show reaches every peer without stopping Activity or review: its time is unknown and it is flagged', { timeout: 90000 }, async () => {
@@ -288,7 +285,6 @@ it('a deletion of a comment that claims its author’s name is listed with its o
   await withHub(async ({ project, server, replica, bare }) => {
     const owner = actorFor(project.owner.machineId), member = actorFor(project.keys[0].machineId)
     const register = payload => server.store.execute({ operationId: randomUUID(), actorId: owner, type: 'actor.register', payload })
-    await register({ id: owner, handle: 'owner', kind: 'human' })
     await register({ id: member, handle: 'member-zero', kind: 'human' })
     const alice = await replica(0)
     const { result } = await alice.execute({ operationId: randomUUID(), actorId: member, type: 'task.create', payload: { title: 'Discussed' } })
@@ -309,14 +305,13 @@ it('a deletion of a comment that claims its author’s name is listed with its o
       assert.equal(deletion.review, true, 'its entry needs review')
       assert.equal(deletion.actorMismatch, true, 'its signer may not act as the Actor it names')
     }
-  }, { hubOptions: { actors: [] } })
+  }, { ownActors: true })
 })
 
 it('an edit inside a list of another Actor’s field value is counted against that value, so it says it was changed by someone else', { timeout: 90000 }, async () => {
   await withHub(async ({ project, server, replica, bare }) => {
     const owner = actorFor(project.owner.machineId), member = actorFor(project.keys[0].machineId)
     const register = payload => server.store.execute({ operationId: randomUUID(), actorId: owner, type: 'actor.register', payload })
-    await register({ id: owner, handle: 'owner', kind: 'human' })
     await register({ id: member, handle: 'member-zero', kind: 'human' })
     const alice = await replica(0)
     const created = await alice.execute({ operationId: randomUUID(), actorId: member, type: 'task.create', payload: { title: 'Tagged', tags: ['one'] } })
@@ -351,14 +346,13 @@ it('an edit inside a list of another Actor’s field value is counted against th
       assert.ok(listed.changedBy.some(writer => writer.change === inside), 'the change that edited inside it is named')
       assert.ok(runtime.getDoc().attribution.registers[`threadFields:${key}`]['op-forged'], 'and the value Alice did not write is listed too')
     }
-  }, { hubOptions: { actors: [] } })
+  }, { ownActors: true })
 })
 
 it('a field value without alternatives that another change wrote or wrote into is listed, so the edit form does not credit its recorded Actor', { timeout: 90000 }, async () => {
   await withHub(async ({ project, server, replica, bare }) => {
     const owner = actorFor(project.owner.machineId), member = actorFor(project.keys[0].machineId)
     const register = payload => server.store.execute({ operationId: randomUUID(), actorId: owner, type: 'actor.register', payload })
-    await register({ id: owner, handle: 'owner', kind: 'human' })
     await register({ id: member, handle: 'member-zero', kind: 'human' })
     const alice = await replica(0)
     const created = await alice.execute({ operationId: randomUUID(), actorId: member, type: 'task.create', payload: { title: 'Untouched', tags: ['one'] } })
@@ -374,5 +368,5 @@ it('a field value without alternatives that another change wrote or wrote into i
       assert.ok(listed.changedBy.some(writer => writer.change === inside))
       assert.equal(runtime.getDoc().attribution.registers[`threadFields:${taskId}:title`], undefined, 'a value only its own operation wrote is not listed')
     }
-  }, { hubOptions: { actors: [] } })
+  }, { ownActors: true })
 })
