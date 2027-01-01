@@ -44,20 +44,15 @@ project does not reproduce operation identity or history. Use a cold backup belo
    ```
 
    Keep `client.sqlite` and its sidecars, `machine-key.pem`, all `projects/`
-   directories, each `workspace.json`, Automerge `repo/` (which holds both the
-   board and its signature document), each project's `records.sqlite` with its
-   membership records, highest verified hub notes and local route override, the `signatures.sqlite`
-   signature cache and all database sidecars, hub
+   directories, each `workspace.json`, Automerge `repo/` (the board, with
+   the signature of every change), each project's `records.sqlite` with its
+   membership records, highest verified hub notes, local route override and equivocation
+   reports, all database sidecars, hub
    `deliveries.sqlite` and other private files. Copying only `repo/` loses
    identity, admission, retry and delivery state. Without `machine-key.pem` the
    restored directory is refused. Without a project's `records.sqlite`, records
-   since deleted from that project's document are lost. Without its
-   `signatures.sqlite`, signatures since deleted from the signature document are
-   lost here, and so are this machine's own signatures that the signature document
-   had not saved yet: those changes stay on the board but show as unattributed.
-   The signature cache also holds equivocation reports with the signatures that
-   prove them. A lost report comes back when a peer carrying the conflicting
-   change sends it again. The disposable `activity-v4.sqlite` index can be
+   since deleted from that project's document are lost. A lost equivocation report comes back
+   when a peer carrying the conflicting change sends it again. The disposable `activity-v4.sqlite` index can be
    omitted along with its SQLite sidecar files. The local service can derive
    Activity again from the restored replica and its trust evidence.
    **A backup is a credential.** It holds the machine key, so anyone with a copy
@@ -101,7 +96,7 @@ Keep an independent backup. Synchronization can propagate deletion or corruption
    with `--http-port`; issue a fresh `pardner up` link there. Do not initialize a
    new identity or create replacement projects in restored data. Incompatible
    formats fail instead of migrating old installations automatically. Clients
-   require registry version 6 and board schema 14. Pardner
+   require registry version 6 and board schema 15. Pardner
    preserves the earlier registry and project data and may create an empty
    lock file when checking a directory. Use the older release's `client export`
    to recover readable content from an older installation. Start this release
@@ -109,11 +104,10 @@ Keep an independent backup. Synchronization can propagate deletion or corruption
    missing or unusable, restore the directory's own key at mode 0600.
 4. Compare identity, device and machine IDs, project IDs and content with the
    backup record. A restored client is the same machine and signs as it. Each
-   time it opens a project it draws a new actor suffix, so its changes and those
+   time it opens a project it draws a new Automerge actor ID, so its changes and those
    of the original, if the original also runs, never reuse an actor and sequence
    number and merge without corrupting history; running both is still a
-   duplicated credential (step 1). On start it writes back into the signature
-   document any signature from its cache that the document lacks.
+   duplicated credential (step 1).
    Enrolled replicas reopen without their authority; new local edits remain
    pending sync. Enrollment and delivery claims require the authority. Remote
    presence cannot be inferred while it is unavailable.

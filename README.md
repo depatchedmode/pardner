@@ -482,7 +482,7 @@ Member machines sync only through the hub, never directly with each other.
   hub. "Synced" appears only once the hub confirms it has saved what you see.
 - **Only invited machines get in.** Each machine has its own Ed25519 key. People
   join by invitation, approved with a confirmation code; further machines join a
-  person by pairing. Sync v2 authenticates both machine keys and seals the
+  person by pairing. Sync authenticates both machine keys and seals the
   connection. Each replica remembers the machine that signed its enrollment.
   Every reconnect and signed HTTP reply, including a save acknowledgement,
   must come from that machine while it is still a member.
@@ -496,17 +496,16 @@ Member machines sync only through the hub, never directly with each other.
   HTTPS and verified Tailscale peers qualify automatically. For a LAN or a
   missed move, use `pardner client repoint --project ID --hub MACHINE_DID --url ORIGIN`.
 - **Joining downloads saved files first.** A new member's machine downloads the
-  hub's saved board and signature files in resumable, verified parts, installs
-  both together, and only then starts syncing. Sync never builds a whole-board
-  copy to send; a backlog too large to send is reported and waits.
+  hub's saved board files in resumable, verified parts, checks every signature,
+  installs the board, and only then starts syncing.
   [First download](docs/PARDNER-IMPLEMENTATION.md#first-download)
 - **You can see who did what.** Each change is signed by the machine that made
   it. Activity names the signer and its person, and flags what needs review.
   The board opens with the latest page, and older pages and task History read
   from a local index that can rebuild offline. Each continuation keeps one
   snapshot. When edits arrive, the browser refreshes the loaded pages from a
-  new snapshot. A received change without a verified signature can be shown as
-  unattributed. The People panel and `pardner client people` show who is in, on
+  new snapshot. A change signed by no machine of this project is
+  shown as unattributed; one with a bad signature is refused. The People panel and `pardner client people` show who is in, on
   which machines, and who let them in.
 - **Concurrent edits don't clobber each other.** Edits to different fields merge.
   Competing edits to one field keep their authors and wait for someone to choose.
@@ -529,10 +528,10 @@ of those gaps lets a member fake who signed a change.
 ## Your data
 
 Everything lives in the data directory: `~/.pardner/client` for the client, or
-the `--data` path you chose. A schema 14 directory holds workspace metadata,
-Automerge storage (the board and its signature document), the membership record
-store, the signature cache (`signatures.sqlite`), a service lock and local
-connection settings. The hub also holds the SQLite delivery ledger and
+the `--data` path you chose. A schema 15 directory holds workspace metadata,
+Automerge storage (the board, with the signature of every change), the membership
+record store, a service lock and local connection settings. Boards made by earlier
+versions do not open, and are left untouched. The hub also holds the SQLite delivery ledger and
 `hub-state.json`. A client directory also holds its machine key.
 The local `activity-v4.sqlite` Activity index can be omitted from backups. The
 service can rebuild it from the local replica and its trust evidence.
@@ -607,7 +606,7 @@ Keep runtime data outside `ui-prototype`, including its `public` directory.
 
 ### Dependencies
 
-Automerge **3.5.0** and Repo/network **2.5.6** are pinned.
+Automerge **3.6.0** and Repo/network **2.5.6** are pinned.
 
 ## Documentation
 

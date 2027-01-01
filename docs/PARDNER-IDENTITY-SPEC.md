@@ -82,12 +82,12 @@ c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a
 - **Signing labels are unchanged.** The version is inside the signed bytes.
 - **The project ID** stays the SHA-256 of the genesis record.
 - **Actor IDs** for people and agents keep their derivation from the person's ID. Their values change with it.
-- **Automerge actor IDs** keep their prefix: the first 16 bytes of the SHA-256 of the raw public key.
+- **Automerge** names the author of each change by the raw public key, as 64 hex characters. Its actor IDs are random.
 - **Short form.** Where a short machine ID is shown, it is the last six characters of the DID. Every Ed25519 `did:key` starts with the same `z6Mk`, so the start tells machines apart poorly.
 
 ## 6. Compatibility
 
-- **Storage-breaking.** Membership records and join requests use version 3, client registries use version 5, and boards use schema 12.
+- **Storage-breaking.** Membership records and join requests use version 3, client registries use version 5, and boards use schema 12. Later versions raised the last two ([current versions](PARDNER-CLIENT.md#signed-changes)).
 - **Prior installs are refused and preserved.** A client directory made before the change is refused with the existing message. Its registry and data are left unchanged; the refusal can add an empty lock file. Nothing is migrated or deleted.
 - People start a fresh client directory and new projects.
 
@@ -101,7 +101,6 @@ c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a
 | Raw key, hex | `d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a` | `3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29` |
 | Machine DID | `did:key:z6MktwupdmLXVVqTzCw4i46r4uGyosGXRnR3XjN4Zq7oMMsw` | `did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp` |
 | Short form | `7oMMsw` | `mDooWp` |
-| Automerge actor prefix, hex | `21fe31dfa154a261626bf854046fd227` | `139e3940e64b5491722088d9a0d74162` |
 
 The [freeq device-key vector](https://github.com/freeq-irc/freeq/blob/36fca961d38fd07a7c43eb8bcf505cd43d596a20/spec/identity-record-vectors.json) with a seed of 32 bytes of `0x01` yields `did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX`.
 

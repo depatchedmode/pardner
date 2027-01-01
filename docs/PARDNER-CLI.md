@@ -110,7 +110,7 @@ Joining and membership use signed records ([client guide](PARDNER-CLIENT.md#invi
 | `client hub --project ID --publish --url HTTPS_ORIGIN [--tailnet ID]` | Announce the next public gateway or a device in a specific tailnet before moving. See [address changes](PARDNER-HUB-SERVICE.md#change-the-hub-address). |
 | `client repoint --project ID --hub MACHINE_DID --url ORIGIN [--operation-id ID]` | On an enrolled member, try a new route to the pinned hub. Use the ID from `client hubs`. Only the local operator can do this. Retry a lost reply with the same operation ID. |
 | `client people --project ID [--json]` | Lists, as text, each person with their role, who let them in, their machines (short ID, this machine, hosting the project, agents only, online or last seen), agents and person ID, then removed people and machines with who removed them. `--json` prints the same view as data |
-| `client review --project ID [--json]` | Lists, as text, the changes that need review: unattributed changes (no valid signature by a member machine, with the reason and the machine that relayed it), changes made by a removed machine, changes claiming an Actor their machine may not act as, changes whose writes do not match the entry they present (each difference in words: what the entry says and what the change wrote), changes that altered, replaced or deleted an Activity entry another change wrote (each entry described as it was signed), and changes that left no Activity entry, each with the Activity entries it wrote and its signer, then any equivocation with the machine it names. An unattributed change that carries this computer's own actor says so. Change hashes appear only as details. Only each signer line is verified; what an entry says is its author's description, checked on a best-effort basis ([#228](https://github.com/depatchedmode/pardner/issues/228)), and a flagged one says it does not match what the change wrote. `--json` prints `changes` (each with its flags, `review` and `signers` as data) and `equivocations` |
+| `client review --project ID [--json]` | Lists, as text, the changes that need review: unattributed changes (signed by no machine of this project, or made for another one, with the reason and the machine that relayed it), changes made by a removed machine, changes claiming an Actor their machine may not act as, changes whose writes do not match the entry they present (each difference in words: what the entry says and what the change wrote), changes that altered, replaced or deleted an Activity entry another change wrote (each entry described as it was signed), and changes that left no Activity entry, each with the Activity entries it wrote and its signer, then any equivocation with the machine it names. Change hashes appear only as details. Only each signer line is verified; what an entry says is its author's description, checked on a best-effort basis ([#228](https://github.com/depatchedmode/pardner/issues/228)), and a flagged one says it does not match what the change wrote. `--json` prints `changes` (each with its flags, `review` and `signers` as data) and `equivocations` |
 | `client leave --project ID --operation-id ID` | Signs `member.remove` for this machine's own person: every machine of theirs loses access. The owner can't leave |
 | `client profile --project ID --name NAME --email EMAIL --operation-id ID` | Signs a `profile` record so every member sees the new name and email; this computer also keeps them for later projects. Agent names don't change |
 | `client invites --project ID [--limit N] [--offset N]` | Lists invitations newest first (10 by default, at most 50 at a time), with who issued each and when, its state, and who used or revoked it |
@@ -217,7 +217,7 @@ in one client and join it from another with an invitation
 rotate: to cut a machine off, remove it (`pardner client revoke --kind machine`).
 
 How machines authenticate:
-- The sync v2 handshake binds the project, endpoint roles, machine IDs and
+- The sync handshake binds the project, endpoint roles, machine IDs and
   dialled route to fresh keys. Both ends verify membership before sync. Each
   following frame is sealed. A bad frame cuts the connection and the replica
   retries with fresh keys. Update both machines when status reports
@@ -267,7 +267,8 @@ ordinary strings; field-level authored alternatives, explicit resolution and ret
 identity are unchanged. Schema 8 moves membership records to version 2: each
 admission or pairing carries the joining machine's signed consent, and person IDs
 are derived from machine keys. Schema 12 uses canonical Ed25519 machine and person DIDs
-and version 3 membership records and join requests. Earlier directories must be preserved and replaced with a fresh workspace; all
+and version 3 membership records and join requests. Schema 15 keeps each change's
+signature on the board itself. Earlier directories must be preserved and replaced with a fresh workspace; all
 services participating in a workspace must use the same schema version.
 
 ## Read, edit, and hand off
@@ -343,11 +344,12 @@ board does. A service still running an older version sends the full board, and t
 command prints the same from it.
 
 `client review` reads its part (`part=review`) the same way. It uses the index only
-when the index agrees with the number of entries and of unconfirmed changes the
+when the index agrees with the number of entries, and of unattributed changes and
+changes by removed machines, the
 service knows without it, and when each entry is marked for review as the entry
 itself says. While the service still works out what each change did, the list can
-miss changes it has not reached. The command says how many changes are not checked
-yet, but that number leaves out unattributed changes and changes by removed machines.
+miss changes it has not reached. The command says how many changes
+aren't read yet.
 
 `comment-delete COMMENT --revisions '["REVISION"]'` removes a comment from the
 conversation. Only its author can delete it, and an assigned to-do cannot be

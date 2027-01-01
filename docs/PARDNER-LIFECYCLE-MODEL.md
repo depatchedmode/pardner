@@ -82,7 +82,7 @@ and one WebSocket upgrade. Each request records its connection (`none`, `active`
 | `Handle(op)` | yes | `WorkspaceRuntime.execute` (refuses after `stopController.abort()`), `Workspace.apply`: `handle.change`, then `repo.flush` enqueued. The hub's membership record gate (`WorkspaceRuntime.addRecords`, `POST /automerge/membership/records`) is the same kind of request: it joins the operation queue, saves the records to the record store, makes one `handle.change` and answers after `repo.flush` | the change and the flush enqueue are one step; `STORAGE_FAILED` is the failure outcome of the flush |
 | `Handle(ack)` | yes | `WorkspaceRuntime.acknowledge` (no readiness guard), `Workspace.acknowledge`: `hasHeads` check, then `repo.flush` | same |
 | `PersistRun` | yes | `DurableRepo.enqueue` runs one job at a time. `persistDocument` updates `persistedHeads` after publication. A publication failure is returned to the caller. A soft-due save arms the idle-compaction timer after its publication | The model advances acknowledged storage heads in one step on success. Cleanup is best effort after publication and does not change the model's heads. `storageFailures` bounds publication failures. Arming a timer changes no modeled state; the job it queues later is `BackgroundEnqueue` |
-| `BackgroundEnqueue` | no | A background job that brings no new change: the idle compaction, queued by its timer (`this.enqueue(() => this.compactDocument(...))`) 2 s after a soft-due save or the open-time arming (`compactOpenedDocuments` → `compactWhenIdle` once the first background pass settles); a sync-state save (`background()`). The timer and `compactWhenIdle` queue nothing once `closing` is set, and `background()` drops work then | Appends a `bg` job, or coalesces with one already last in the queue. Optional (storage layout decides whether a timer is armed and when it fires), allowed while the store is open and not closing. `compactDocument` snapshots only heads a save already wrote and returns otherwise, so the job never advances disk past saved heads; running it as a `bg` job, which persists the hub's heads, over-approximates that. The `background-after-close` mutation lets the job arrive after closing began, including after the lease was released |
+| `BackgroundEnqueue` | no | A background job that brings no new change: the idle compaction, queued by its timer (`this.enqueue(() => this.compactDocument(...))`) 2 s after a soft-due save or the open-time arming (`compactWhenIdle`, once the first background pass settles). The timer and `compactWhenIdle` queue nothing once `closing` is set | Appends a `bg` job, or coalesces with one already last in the queue. Optional (storage layout decides whether a timer is armed and when it fires), allowed while the store is open and not closing. `compactDocument` snapshots only heads a save already wrote and returns otherwise, so the job never advances disk past saved heads; running it as a `bg` job, which persists the hub's heads, over-approximates that. The `background-after-close` mutation lets the job arrive after closing began, including after the lease was released |
 | `Respond` | yes | `res.json(...)` of the receipt or acknowledgement; `res.once('finish')` | writing the response and the socket becoming idle (keep-alive) or closed are one step |
 | `ReclaimIdle` | yes | `listen()` finish hook: `if (this.stopping) setImmediate(() => server.closeIdleConnections())` | the `setImmediate` callback eventually runs (fair); modeled for any idle connection while stopping, which also covers the idle connections `server.close()` closed itself |
 | `ListenerClosed` | yes | `server.close` callbacks settle (`listenersClosed`) | fires once no connection is active, idle or upgraded; one listener stands for the HTTP and WebSocket listeners, which `stop()` closes together with `Promise.allSettled` |
@@ -1516,3 +1516,22 @@ machine key. The branches for a board without one are gone. Four mapped files ch
 The model already described a signed board; its steps and their order in the code are
 the same. Seven anchors and one mutation changed text because a guard around them went
 away. No guard, effect, atomicity note, invariant or witness changed.
+
+## Signed Automerge changes mapping review (2027-01-01)
+
+Automerge 3.6 stores each change with its author's signature and refuses one whose
+signature does not check out. The separate signature document, its cache, its outbox and
+the questions to the hub about missing signatures are gone. Five mapped files changed:
+
+- `lib/ack-step.js`, `lib/workspace.js`, `lib/workspace-runtime.js` and
+  `automerge-sync-server.js`: an acknowledgement covers the board's heads alone
+  (`ReplicaSendAck`, `Handle`, `ReplicaReceive`, `ReplicaAckCommit`). A change is signed
+  in the synchronous step that makes it, so no barrier waits for a signature, and a
+  request never stops because one is unwritten.
+- `lib/durable-repo.js`: a board opens one way, from its snapshots and then its later
+  changes. Sync state is no longer saved, so `BackgroundEnqueue` loses that job.
+- `StoreCloseBegin`: closing attribution writes only the Activity index.
+
+The modeled heads already stood for both documents together, so they now stand for one.
+Twenty-one anchors and two mutations changed text or went away. No guard, effect,
+atomicity note, invariant or witness changed.
