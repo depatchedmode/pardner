@@ -1517,6 +1517,26 @@ The model already described a signed board; its steps and their order in the cod
 the same. Seven anchors and one mutation changed text because a guard around them went
 away. No guard, effect, atomicity note, invariant or witness changed.
 
+## Sync-state save mapping review (2027-01-01)
+
+`lib/durable-repo.js` no longer writes each peer's sync state through the persistence
+queue. It keeps the latest per document and peer, and every five seconds writes those
+beside that queue, each after the jobs queued by then, so an edit waits for at most one.
+
+- `BackgroundEnqueue` no longer maps a sync-state save: it is not a job on the queue.
+  The idle compaction still is, so the action, its guard and its effect are unchanged.
+- `StoreCloseComplete` maps the two steps that keep it from writing without the lease:
+  a run stops at its next sync state once `closing` is set, and `shutdown` waits for the
+  one being written, also when a save fails during shutdown.
+- A sync state holds no change of the document, no request waits for it, and its failure
+  is `sync-state-error`, never a storage error. So it cannot affect an acknowledgement.
+- It can reach the disk before the changes it names, as it already could. It is now
+  ignored on load unless the opened document has every change it names.
+
+The `background-after-close` mutation still stands for a throttled Repo save of a late
+local change. The sync-state timer it also named can no longer queue work. No guard,
+effect, atomicity note, invariant or witness changed.
+
 ## Signed Automerge changes mapping review (2027-01-01)
 
 Automerge 3.6 stores each change with its author's signature and refuses one whose
@@ -1529,7 +1549,8 @@ the questions to the hub about missing signatures are gone. Five mapped files ch
   in the synchronous step that makes it, so no barrier waits for a signature, and a
   request never stops because one is unwritten.
 - `lib/durable-repo.js`: a board opens one way, from its snapshots and then its later
-  changes. Sync state is no longer saved, so `BackgroundEnqueue` loses that job.
+  changes. Sync state is no longer saved, so the steps the review above mapped for it
+  are gone, and `StoreCloseComplete` waits only for the persistence queue.
 - `StoreCloseBegin`: closing attribution writes only the Activity index.
 
 The modeled heads already stood for both documents together, so they now stand for one.
