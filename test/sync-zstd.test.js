@@ -13,7 +13,8 @@ import { WebSocket, WebSocketServer } from 'ws'
 import AutomergeSyncServer from '../automerge-sync-server.js'
 import { DurableRepo } from '../lib/durable-repo.js'
 import {
-  channel, compressSyncPayload, decompressSyncPayload, FRAME, MAX_PAYLOAD, PHASE_FRAMES, SYNC_BASE_FRAMES, SYNC_ZSTD_THRESHOLD,
+  channel, compressSyncPayload, decompressSyncPayload, FRAME, MAX_PAYLOAD, PHASE_FRAMES, SYNC_BASE_FRAMES, SYNC_ZSTD_MAX_RATIO,
+  SYNC_ZSTD_THRESHOLD,
 } from '../lib/machine-channel.js'
 import { initiateHandshake, respondHandshake } from '../lib/machine-handshake.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
@@ -26,6 +27,9 @@ const ACTORS = [
   { id: 'alice', handle: 'alice', kind: 'human' },
   { id: 'builder', handle: 'builder', kind: 'agent' },
 ]
+
+/** Text that compresses well but stays inside `SYNC_ZSTD_MAX_RATIO`. */
+const lines = count => Buffer.from(Array.from({ length: count }, (_, i) => `task ${i}: pardner sync change payload\n`).join(''))
 
 async function socketPair() {
   const server = createServer()
@@ -155,11 +159,32 @@ test('compressSyncPayload skips small and incompressible payloads and compresses
   assert.equal(randomResult.type, FRAME.sync)
   assert.equal(randomResult.payload, incompressible)
 
-  const compressible = Buffer.from('pardner sync change payload '.repeat(400))
+  const compressible = lines(400)
   const compressedResult = compressSyncPayload(compressible)
   assert.equal(compressedResult.type, FRAME.syncZstd)
   assert.ok(compressedResult.payload.byteLength < compressible.byteLength / 10)
   assert.deepEqual(decompressSyncPayload(compressedResult.payload), compressible)
+})
+
+test('a payload that compresses past the accepted ratio is sent plain, and one at the ratio is accepted', () => {
+  const repetitive = Buffer.from('the same short line\n'.repeat(5000))
+  assert.ok(repetitive.byteLength > zstdCompressSync(repetitive).byteLength * SYNC_ZSTD_MAX_RATIO)
+  const plain = compressSyncPayload(repetitive)
+  assert.equal(plain.type, FRAME.sync)
+  assert.equal(plain.payload, repetitive)
+
+  // Zeros after random bytes: the compressed size barely moves with the zeros, so the ratio can be set exactly.
+  const noise = randomBytes(2048)
+  const padded = length => Buffer.concat([noise, Buffer.alloc(length - noise.byteLength)])
+  const limit = length => zstdCompressSync(padded(length)).byteLength * SYNC_ZSTD_MAX_RATIO
+  let length = limit(128 * 1024)
+  while (length > limit(length)) length--
+  while (length + 1 <= limit(length + 1)) length++
+  const atLimit = compressSyncPayload(padded(length))
+  assert.equal(atLimit.type, FRAME.syncZstd)
+  assert.deepEqual(decompressSyncPayload(atLimit.payload), padded(length))
+  assert.equal(compressSyncPayload(padded(length + 1)).type, FRAME.sync)
+  assert.throws(() => decompressSyncPayload(zstdCompressSync(padded(length + 1))), { code: 'ERR_BUFFER_TOO_LARGE' })
 })
 
 test('channel rejects zip-bombs, corrupted zstd streams, truncated streams, empty frames and wrong phases', () => {
@@ -168,7 +193,7 @@ test('channel rejects zip-bombs, corrupted zstd streams, truncated streams, empt
   // Phase isolation: download channel refuses FRAME.syncZstd on both seal and open and cannot enable it.
   const download = channel(sendKey, receiveKey, PHASE_FRAMES.download)
   assert.throws(() => download.enableSyncZstd(), /not allowed in this phase/)
-  const validZstd = zstdCompressSync(Buffer.from('sync payload '.repeat(200)))
+  const validZstd = zstdCompressSync(lines(200))
   assert.throws(() => download.seal(FRAME.syncZstd, validZstd))
   const downloadReceiver = channel(receiveKey, sendKey, PHASE_FRAMES.download)
   const validSyncSender = channel(sendKey, receiveKey, PHASE_FRAMES.sync)
@@ -177,11 +202,15 @@ test('channel rejects zip-bombs, corrupted zstd streams, truncated streams, empt
   // Empty syncZstd frame is rejected on both seal and open.
   assert.throws(() => channel(sendKey, receiveKey).seal(FRAME.syncZstd, Buffer.alloc(0)))
 
-  // Zip-bomb exceeding MAX_PAYLOAD (~100 MiB) compressed into ~3.4 KiB is rejected without unbounded allocation.
+  // A few KiB that unpack to 105 MiB, or to 95 MiB (inside MAX_PAYLOAD), are rejected by the ratio.
   const bomb = zstdCompressSync(Buffer.alloc(105 * 1024 * 1024))
   assert.ok(bomb.byteLength < 10_000, `expected small zip-bomb payload, got ${bomb.byteLength}`)
   assert.throws(() => decompressSyncPayload(bomb), { code: 'ERR_BUFFER_TOO_LARGE' })
-  assert.throws(() => decompressSyncPayload(zstdCompressSync(Buffer.alloc(64 * 1024)), { maxOutputLength: 4096 }), { code: 'ERR_BUFFER_TOO_LARGE' })
+  assert.throws(() => decompressSyncPayload(zstdCompressSync(Buffer.alloc(95 * 1024 * 1024))), { code: 'ERR_BUFFER_TOO_LARGE' })
+  // Output past MAX_PAYLOAD is rejected even when the ratio allows it.
+  const oversized = zstdCompressSync(Buffer.concat([randomBytes(2 * 1024 * 1024), Buffer.alloc(MAX_PAYLOAD)]))
+  assert.ok(oversized.byteLength * SYNC_ZSTD_MAX_RATIO > MAX_PAYLOAD + 2 * 1024 * 1024)
+  assert.throws(() => decompressSyncPayload(oversized), { code: 'ERR_BUFFER_TOO_LARGE' })
 
   const senderBomb = channel(sendKey, receiveKey), receiverBomb = channel(receiveKey, sendKey)
   const sealedBomb = senderBomb.seal(FRAME.syncZstd, bomb)
@@ -212,7 +241,7 @@ test('channel rejects zip-bombs, corrupted zstd streams, truncated streams, empt
 
 test('handshake negotiates syncZstd cleanly and stays backward-compatible with uncompressed peers', async () => {
   const project = testProject()
-  const large = Buffer.from('repeatable sync data '.repeat(400))
+  const large = lines(400)
   const small = Buffer.from('tiny sync')
 
   for (const [clientZstd, hubZstd, expected] of [
@@ -318,7 +347,7 @@ test('a member sending a zip-bomb or corrupted zstd frame to the live hub closes
 
     const healthy = await connectMember(project.keys[0])
     try {
-      const bomb = zstdCompressSync(Buffer.alloc(105 * 1024 * 1024))
+      const bomb = zstdCompressSync(Buffer.alloc(95 * 1024 * 1024))
       const corrupt = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0xff, 0xff, 0xff])
       for (const hostilePayload of [bomb, corrupt]) {
         const hostile = await connectMember(project.keys[0])
