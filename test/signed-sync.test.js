@@ -182,6 +182,57 @@ test('a machine that writes while much is on its way to it is answered once it h
   assert.equal(Object.keys(board.doc().notes).length, 16)
 })
 
+test('a change that waited for the one a machine just sent reaches that machine too', async t => {
+  const { repos, first, second, connect } = pair(t), board = second(true), third = generateMachineKey(), since = A.getHeads(first.doc())
+  connect()
+  await level(first, board)
+  await new Promise(resolve => setTimeout(resolve, 100))
+  const sent = changeSigned(A.clone(board.doc()), repos[1].key, doc => { doc.notes.sent = 1 })
+  const waiting = changeSigned(A.load(A.saveSince(sent, []), { attested: true, author: authorOf(third.publicKey) }), third, doc => { doc.notes.waiting = 1 })
+  first.update(doc => A.loadIncremental(doc, A.saveSince(waiting, A.getHeads(sent))))
+  assert.deepEqual(A.getHeads(first.doc()), since, 'it waits')
+  board.update(doc => A.merge(doc, sent))
+  // `sent` arrives just before this machine sends a change of its own, so its answer carries that one and names both.
+  await new Promise(resolve => setTimeout(resolve, 15))
+  first.change(doc => { doc.notes.other = 1 })
+  await level(first, board)
+  assert.deepEqual(Object.keys(board.doc().notes).sort(), ['other', 'sent', 'waiting'])
+})
+
+test('a lost batch is asked for, even when nothing in the next one builds on it', async t => {
+  const { repos, first, second, connect, links } = pair(t), board = second(true), base = A.clone(first.doc())
+  connect()
+  await level(first, board)
+  await new Promise(resolve => setTimeout(resolve, 100))
+  let lost = 0
+  links[0].lose = ({ bytes }) => bytes > 0 && !lost++
+  for (const name of ['one', 'two']) {
+    const side = changeLoose(A.clone(base), repos[0].key, doc => { doc.notes[name] = randomBytes(1_100_000) })
+    first.update(doc => A.merge(doc, side))
+  }
+  await level(first, board)
+  assert.ok(lost >= 2, `${lost} batches`)
+  assert.deepEqual(Object.keys(board.doc().notes).sort(), ['one', 'two'])
+})
+
+test('a message costs the time its size calls for, whatever its sender said before', async t => {
+  const { repos, first, second, connect, links } = pair(t), board = second(true)
+  let unread = 2_000_000
+  links[0].unsent = () => unread
+  write(first, 1000)
+  connect()
+  await new Promise(resolve => setTimeout(resolve, 100))
+  const all = A.getChangesMetaSince(first.doc(), []).map(({ hash }) => hash), from = header => repos[0].synchronizer.receiveMessage({ type: 'sync', senderId: 'peer-1', documentId: first.documentId, data: encodeMessage(header) })
+  await from({ heads: all })
+  const start = performance.now()
+  for (let count = 0; count < 500; count++) await from({ heads: [] })
+  await from({ heads: Array(10_000).fill(all[0]), have: Array(10_000).fill(all[0]) })
+  assert.ok(performance.now() - start < 1000, `took ${Math.round(performance.now() - start)} ms`)
+  unread = 0
+  await from({ heads: [], have: [] })
+  await level(first, board)
+})
+
 test('a machine merges a board with very many heads, even when Automerge has packed every change', async t => {
   const { repos, first, second, connect } = pair(t), board = second(true), { key } = repos[1], parts = []
   add(first, repos[0], changeClosing, draft => { draft.notes.start = randomBytes(8) })
