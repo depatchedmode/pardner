@@ -505,14 +505,16 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     return lateLoad.current
   }, [load])
   const mounted = useRef(false)
-  /** Asks every `ms`, unless the last time has not ended yet. Returns what stops it. */
-  const poll = useCallback((ms, ask, failed) => {
+  /** Asks every `ms`, and with `now` at once too, unless the last time has not ended yet. Returns what stops it. */
+  const poll = useCallback((ms, ask, failed, { now = false } = {}) => {
     let asking = false
-    const timer = setInterval(() => {
+    const look = () => {
       if (asking) return
       asking = true
       void ask().catch(failed).finally(() => { asking = false })
-    }, ms)
+    }
+    if (now) look()
+    const timer = setInterval(look, ms)
     return () => clearInterval(timer)
   }, [])
   // A revoked or expired session ends here too, without waiting for the board's socket; so does a removal.
@@ -567,9 +569,8 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     const { signal } = leaving.current
     const stopPresence = poll(PRESENCE_POLL_MS, () => api.presence(project.id, { signal }).then(next => { if (!stopped) setPresence(next) }), lost)
     // Requests this machine may approve; an outage or an agent-only client simply shows none.
-    const requests = () => api.joinRequests(project.id, { signal }).then(result => { if (!stopped) setWaitingRequests(result.requests.length) }), none = () => {}
-    requests().catch(none)
-    const stopRequests = poll(REQUESTS_POLL_MS, requests, none)
+    const stopRequests = poll(REQUESTS_POLL_MS, () => api.joinRequests(project.id, { signal })
+      .then(result => { if (!stopped) setWaitingRequests(result.requests.length) }), () => {}, { now: true })
     return () => { stopped = true; stopPresence(); stopRequests() }
   }, [api, project.id, opened, lost, poll])
   useEffect(() => {

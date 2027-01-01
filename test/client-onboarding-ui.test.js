@@ -1363,6 +1363,16 @@ for (const engine of [chromium, webkit]) it(`lets a person leave a project that 
       // Another tab has the other project's board open when that project gets stuck.
       const tab = await newPage()
       await open(tab)
+      // What it asked as it opened is still on its way then.
+      const requests = new RegExp(`/projects/${other.id}/join-requests$`), onTheWay = new Set(), repeated = []
+      await tab.route(requests, async route => { await delay(6000); await route.continue().catch(() => {}) }, { times: 1 })
+      tab.on('request', sent => {
+        if (!requests.test(sent.url())) return
+        // A browser can report the next request just before it reports that the last one was given up.
+        for (const earlier of onTheWay) void delay(500).then(() => { if (onTheWay.has(earlier)) repeated.push(new Date().toISOString()) })
+        onTheWay.add(sent)
+      })
+      for (const event of ['requestfinished', 'requestfailed']) tab.on(event, sent => onTheWay.delete(sent))
       await tab.getByRole('button', { name: 'Project: Open board. Switch project' }).click()
       await tab.getByRole('menuitemradio', { name: /^Other board/ }).click()
       await tab.getByRole('button', { name: 'New task', exact: true }).waitFor()
@@ -1382,9 +1392,12 @@ for (const engine of [chromium, webkit]) it(`lets a person leave a project that 
         await delay(500)
         for (const end = Date.now() + 20000; Date.now() < end; await delay(100)) {
           const waiting = [...held.values()].filter(({ since }) => Date.now() - since > 1000).map(({ what }) => what)
-          assert.ok(waiting.length <= 4, `requests to the stuck project held at once: ${waiting.join(', ')}`)
-          assert.equal(new Set(waiting).size, waiting.length, `asked again before an answer: ${waiting.join(', ')}`)
+          assert.ok(waiting.length <= 5, `requests to the stuck project held at once: ${waiting.join(', ')}`)
+          // The board also looks at the project and its status by itself when its connection is in doubt.
+          const polls = waiting.filter(what => what !== 'GET ' && what !== 'GET /api/automerge/status')
+          assert.equal(new Set(polls).size, polls.length, `asked again before an answer: ${waiting.join(', ')}`)
         }
+        assert.deepEqual(repeated, [], 'asked again before the first answer')
         await page.reload()
         await card.waitFor({ timeout: 5000 })
       } finally { process.kill(child.pid, 'SIGCONT') }
