@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { WebSocket, WebSocketServer } from 'ws'
@@ -292,6 +292,21 @@ it('the acceptance gate compares, by change hash, what each change wrote and who
   assert.equal(expected.attributed(attributedSnapshot({ expected, here: 'a', review: [{ change: 'other' }] })), false)
   assert.equal(expected.attributed(attributedSnapshot({ expected, here: 'a', summary: { notDerived: 1 } })), false)
   assert.equal(expected.attributed(attributedSnapshot({ expected, here: 'a', summary: { changes: 4 } })), false)
+})
+
+it('fingerprints every local module the product imports', async () => {
+  const { candidateFingerprint } = await import('../support/acceptance/candidate.js')
+  const { files } = await candidateFingerprint()
+  const product = Object.keys(files).filter(path => path === 'automerge-sync-server.js' || /^(bin|lib|shared)\/.*\.js$|^ui-prototype\/src\/.*\.jsx?$/.test(path))
+  const missing = new Set()
+  for (const path of product) {
+    const source = await readFile(new URL(`../${path}`, import.meta.url), 'utf8')
+    for (const [, imported] of source.matchAll(/(?:from|import\(?)\s*'(\.[^']+\.jsx?)'/g)) {
+      const resolved = posix.join(posix.dirname(path), imported)
+      if (!files[resolved]) missing.add(resolved)
+    }
+  }
+  assert.deepEqual([...missing], [])
 })
 
 const canonicalView = (expected, snapshot) => JSON.stringify(expected.stableAttribution(snapshot))
