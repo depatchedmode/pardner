@@ -3,8 +3,11 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import fs from 'node:fs/promises'
 import { join } from 'node:path'
+import * as A from '@automerge/automerge'
 import { cbor } from '@automerge/automerge-repo'
 import { WebSocket } from 'ws'
+import { SYNC_STATE_SAVE_MS } from '../lib/durable-repo.js'
+import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { withWorkspaceServer } from '../support/workspace-test.js'
 import { memberSocket, waitFor } from '../support/resources.js'
 import { admitMembers, replicaRuntime } from '../support/machines.js'
@@ -81,9 +84,37 @@ it('valid peers still synchronize and persist decodable sync state in the existi
       const storageId = await peer.repo.storageId()
       const documentId = peer.workspace.handle.documentId
       const statePath = join(directory, 'repo', documentId.slice(0, 2), documentId.slice(2), 'sync-state', storageId)
-      await waitFor(async () => (await fs.stat(statePath)).size > 0)
+      await waitFor(async () => (await fs.stat(statePath)).size > 0, { timeoutMs: SYNC_STATE_SAVE_MS + 3000 })
       assert.ok(await server.store.repo.storageSubsystem.loadSyncState(documentId, storageId))
       assert.equal(server.store.repo.storageError, null)
+    } finally {
+      await peer.close()
+    }
+  })
+})
+
+it('a member whose saved sync state names a change nobody has still catches up, and then goes quiet', { timeout: 20000 }, async () => {
+  await withWorkspaceServer(async ({ server, create, directory }) => {
+    const project = await admitMembers(server.store), replicaDirectory = join(directory, 'replica')
+    const open = () => replicaRuntime(replicaDirectory, project, 0, { hub: server, retryMs: 100 })
+    let peer = open()
+    try {
+      await peer.init()
+      await waitFor(() => peer.status().hubConnected && !peer.status().syncPending)
+      const { documentId } = peer.workspace.handle, hubStorageId = await server.store.repo.storageId()
+      await peer.close()
+      const taskId = await create({ title: 'Made while the member was away' })
+      // As a crash leaves it when the sync state reached the disk, and the change it names reached neither side's.
+      await new NodeFSStorageAdapter(join(replicaDirectory, 'repo')).save([documentId, 'sync-state', hubStorageId],
+        A.encodeSyncState({ ...A.initSyncState(), sharedHeads: ['ab'.repeat(32)] }))
+      peer = open()
+      await peer.init()
+      await waitFor(() => peer.workspace.handle.doc().threads[taskId])
+      await waitFor(() => !peer.status().syncPending)
+      let messages = 0
+      peer.repo.networkSubsystem.on('message', () => { messages++ })
+      await new Promise(resolve => setTimeout(resolve, 500))
+      assert.ok(messages < 20, `${messages} messages in half a second with nothing to sync`)
     } finally {
       await peer.close()
     }

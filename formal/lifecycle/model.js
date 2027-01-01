@@ -286,7 +286,6 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
       { file: REPO, anchor: 'idleCompaction.delete(documentId)\n        if (this.closing) return', note: 'a fired timer queues nothing once the store is closing' },
       { file: REPO, anchor: 'this.enqueue(() => this.compactDocument(documentId))', note: 'the compaction joins the persistence queue, so it never overlaps a save; a failure is storage-compaction-error, not a storage error' },
       { file: REPO, anchor: 'if (!sameHeads(entry.heads, heads) || !worthCompacting(entry, doc, heads)) return\n      await publishSnapshot(documentId, entry, doc, heads, performance.now())', note: 'a snapshot of the saved heads only: disk heads are unchanged' },
-      { file: REPO, anchor: 'void storage.saveSyncState(documentId, storageId, entry.syncState)', note: 'a sync-state save is another background job with no new change; its timer is not cleared on shutdown, so only background() drops it once closing' },
     ],
     apply: state => {
       // The mutation's background() also accepts work once the store is closing, and after it closed.
@@ -358,7 +357,9 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
   action('StoreCloseComplete', {
     fair: true,
     maps: [
-      { file: REPO, anchor: 'await this.persistenceQueue', note: 'drains jobs enqueued before closing' },
+      { file: REPO, anchor: 'await super.shutdown()\n      await this.persistenceQueue', note: 'drains jobs enqueued before closing' },
+      { file: REPO, anchor: 'await this.syncStateSaves', note: 'a sync-state save runs outside the persistence queue and holds no change of the document; the one being written ends before the lease is released, also when a save fails during shutdown' },
+      { file: REPO, anchor: 'if (this.closing) return\n        if (!unsaved.has(key)) continue', note: 'no further sync state is written once the store is closing, also when its timer fires later' },
       { file: REPO, anchor: '// A compaction queued before shutdown began writes nothing once the store is closing.\n      if (this.closing) return', note: 'a compaction still queued drains as a no-op' },
       { file: RUNTIME, anchor: 'this.lease?.close()', note: 'storage ownership released in finally' },
       { file: RUNTIME, anchor: 'this.closed = true' },
