@@ -48,7 +48,7 @@ const commitArgs = ['commit', '--task', 'task-one', '--', '-m', 'Agent work']
 it('asks a board command with no credential for one, and refuses a file that is not one', async () => {
   let requests = 0
   await fixture(async (directory, url) => {
-    for (const args of [['status'], ['comment', 'task-one', 'unsent'], ['wait', '--timeout', '1'], ['presence', 'start']]) {
+    for (const args of [['status'], ['status', '--token-file', ''], ['comment', 'task-one', 'unsent'], ['wait', '--timeout', '1'], ['presence', 'start']]) {
       const { code, result } = await cli(directory, args)
       assert.equal(code, 1)
       assert.equal(result.error.code, 'NO_CONNECTION', JSON.stringify(result.error))
@@ -56,7 +56,11 @@ it('asks a board command with no credential for one, and refuses a file that is 
     }
     const file = join(directory, 'not-a-grant')
     for (const contents of ['agent-token\n', JSON.stringify({ token: 'agent-token', actorId: 'agent-one', apiBase: url }),
-      JSON.stringify({ token: 'agent-token', apiBase: `${url}/pardner/client/v1/projects/project-one/api` })]) {
+      JSON.stringify({ token: 'agent-token', apiBase: `${url}/pardner/client/v1/projects/project-one/api` }),
+      JSON.stringify({ token: 'agent-token\r\nX-Other: 1', actorId: 'agent-one', apiBase: `${url}/pardner/client/v1/projects/project-one/api` }),
+      ...['agent-token', 'file:///agent-token', url.replace('//', '//user:agent-token@')].map(start =>
+        JSON.stringify({ token: 'agent-token', actorId: 'agent-one', apiBase: `${start}/pardner/client/v1/projects/project-one/api` })),
+      JSON.stringify({ token: 'agent-token', actorId: 'agent-one', apiBase: `${url}/pardner/client/v1/projects/%zz/api` })]) {
       await writeFile(file, contents)
       const { result } = await cli(directory, ['status', '--token-file', file])
       assert.equal(result.error.code, 'INVALID_ARGUMENT', JSON.stringify(result.error))
