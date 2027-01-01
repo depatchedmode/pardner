@@ -63,10 +63,23 @@ const unreachable = cause => Object.assign(
   new Error('The local Pardner client did not respond. Check that it is still running, then retry.'),
   { code: 'CLIENT_UNREACHABLE', cause })
 
+/**
+ * A signal that aborts after `ms`, or when `signal` does. AbortSignal.any over AbortSignal.timeout would say the same, but
+ * WebKit can lose that timeout, so the request never ends, and Safari before 17.4 has no AbortSignal.any.
+ */
+function timeLimit(ms, signal) {
+  const controller = new AbortController()
+  const abort = () => controller.abort(signal.reason)
+  const timer = setTimeout(() => controller.abort(new DOMException('The request timed out', 'TimeoutError')), ms)
+  if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true })
+  return { signal: controller.signal, clear() { clearTimeout(timer); signal?.removeEventListener('abort', abort) } }
+}
+
 export function createClientApi(config, { fetcher = (...args) => fetch(...args) } = {}) {
   const base = config.clientApiBase
-  const call = async (path, body, { keepalive = false, absolute = false, timeoutMs = 10000 } = {}) => {
-    let response
+  const call = async (path, body, { keepalive = false, absolute = false, timeoutMs = 10000, signal } = {}) => {
+    let response, result = null
+    const limit = keepalive ? null : timeLimit(timeoutMs, signal)
     try {
       response = await fetcher(absolute ? path : `${base}${path}`, {
         method: body === undefined ? 'GET' : 'POST',
@@ -74,11 +87,10 @@ export function createClientApi(config, { fetcher = (...args) => fetch(...args) 
         cache: 'no-store',
         headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        ...(keepalive ? { keepalive: true } : { signal: AbortSignal.timeout(timeoutMs) }),
+        ...(keepalive ? { keepalive: true } : { signal: limit.signal }),
       })
-    } catch (failure) { throw unreachable(failure) }
-    let result = null
-    try { result = await response.json() } catch { /* handled below */ }
+      try { result = await response.json() } catch { /* handled below */ }
+    } catch (failure) { throw unreachable(failure) } finally { limit?.clear() }
     if (!response.ok) {
       throw Object.assign(new Error(result?.error || `The local client refused the request (${response.status}).`),
         { code: result?.code ?? (response.status === 401 ? 'AUTH_REQUIRED' : undefined), status: response.status, details: result?.details ?? null })
@@ -91,13 +103,16 @@ export function createClientApi(config, { fetcher = (...args) => fetch(...args) 
   const id = value => encodeURIComponent(value)
   return {
     bootstrap: grant => call(bootstrapPath(config), { grant }, { absolute: true }),
-    session: () => call('/session'),
+    // Without waiting for any project; one marked `settled: false` has not answered yet, so ask again. `waitedMs` is how
+    // long the caller has been asking: an answer to a question from that time settles the project, an older one does not.
+    session: ({ waitedMs } = {}) => call(`/session?wait=no${waitedMs === undefined ? '' : `&waited=${Math.round(waitedMs)}`}`),
     setIdentity: ({ name, email, operationId }) => call('/identity', { name, email, operationId }),
     createProject: ({ name, operationId }) => call('/projects', { name, operationId }),
     join: ({ invitation, operationId }) => call('/join', { invitation, operationId }),
     // `waitForHost` gives a host on another computer a few seconds, instead of answering from the copy saved here.
-    project: (projectId, { waitForHost = false } = {}) => call(`/projects/${id(projectId)}${waitForHost ? '?wait=hub' : ''}`),
-    presence: projectId => call(`/projects/${id(projectId)}/presence`),
+    // `signal` gives up a request whose answer nobody needs any more, and with it the browser connection it holds.
+    project: (projectId, { waitForHost = false, signal } = {}) => call(`/projects/${id(projectId)}${waitForHost ? '?wait=hub' : ''}`, undefined, { signal }),
+    presence: (projectId, { signal } = {}) => call(`/projects/${id(projectId)}/presence`, undefined, { signal }),
     invites: (projectId, { limit, offset } = {}) => {
       const query = new URLSearchParams(Object.entries({ limit, offset }).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]))
       return call(`/projects/${id(projectId)}/invites${query.size ? `?${query}` : ''}`)
@@ -112,7 +127,7 @@ export function createClientApi(config, { fetcher = (...args) => fetch(...args) 
     changeRole: (projectId, { personId, role, operationId }) => call(`/projects/${id(projectId)}/role`, { personId, role, operationId }),
     leave: (projectId, { operationId }) => call(`/projects/${id(projectId)}/leave`, { operationId }),
     editProfile: (projectId, { name, email, operationId }) => call(`/projects/${id(projectId)}/profile`, { name, email, operationId }),
-    joinRequests: projectId => call(`/projects/${id(projectId)}/join-requests`),
+    joinRequests: (projectId, { signal } = {}) => call(`/projects/${id(projectId)}/join-requests`, undefined, { signal }),
     revealCode: (projectId, requestId) => call(`/projects/${id(projectId)}/join-requests/${id(requestId)}/code`, {}),
     approveRequest: (projectId, requestId, code) => call(`/projects/${id(projectId)}/join-requests/${id(requestId)}/approve`, { code }),
     rejectRequest: (projectId, requestId) => call(`/projects/${id(projectId)}/join-requests/${id(requestId)}/reject`, {}),

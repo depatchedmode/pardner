@@ -5,6 +5,7 @@ import { BoardDialog } from './BoardDialog.jsx'
 import Chevron from './Chevron.jsx'
 import { Failure, INVITE_HINTS, failureText, withCode } from './Failure.jsx'
 import { createOperationId } from './operation-id.js'
+import { startPoll } from './poll.js'
 
 const INVITES = {
   human: { menu: 'Human', detail: 'A person and their agent', title: 'Invite a person',
@@ -81,10 +82,11 @@ export function InvitationHistory({ api, projectId, excludeId = null, refresh = 
   const listFailed = useCallback(error => { if (error.code === 'REVOKED') onFailure?.(error); else setLoadFailure(error) }, [onFailure])
   useEffect(() => {
     let stopped = false
-    const tick = () => { setNow(Date.now()); load().catch(error => { if (!stopped) listFailed(error) }) }
-    tick()
-    const timer = setInterval(tick, INVITE_POLL_MS)
-    return () => { stopped = true; clearInterval(timer) }
+    const stop = startPoll(INVITE_POLL_MS, () => {
+      setNow(Date.now())
+      return load()
+    }, error => { if (!stopped) listFailed(error) }, { now: true })
+    return () => { stopped = true; stop() }
   }, [load, refresh, listFailed])
   const revoke = async invite => {
     setBusy(invite.id)

@@ -7,6 +7,7 @@ import { harnessLabel } from './client-api.js'
 import { Failure } from './Failure.jsx'
 import { InvitationHistory, InviteDialog, InviteMenu, formatTime } from './Invitations.jsx'
 import { createOperationId } from './operation-id.js'
+import { startPoll } from './poll.js'
 import { presenceOf } from './presence.js'
 
 // The People panel (#198): who is in the project, their machines and agents, who let them in, who was removed,
@@ -114,27 +115,20 @@ function JoinRequests({ api, project, hubReachable, onChanged }) {
   const outcomeRef = useRef(null)
   const decidedButton = useRef(null)
   const load = useCallback(async () => {
-    try {
-      const { requests: listed } = await api.joinRequests(project.id)
-      const opened = await Promise.all(listed.map(async request => {
-        if (request.code) return { request }
-        try { return await api.revealCode(project.id, request.id) }
-        catch (error) { return { request, error } }
-      }))
-      setRequestList({
-        requests: opened.map(result => result.request),
-        error: opened.find(result => result.error)?.error ?? null,
-        stale: false,
-      })
-    } catch (error) {
-      setRequestList(current => ({ ...current, error, stale: true }))
-    }
+    const { requests: listed } = await api.joinRequests(project.id)
+    const opened = await Promise.all(listed.map(async request => {
+      if (request.code) return { request }
+      try { return await api.revealCode(project.id, request.id) }
+      catch (error) { return { request, error } }
+    }))
+    setRequestList({
+      requests: opened.map(result => result.request),
+      error: opened.find(result => result.error)?.error ?? null,
+      stale: false,
+    })
   }, [api, project.id])
-  useEffect(() => {
-    void load()
-    const timer = setInterval(load, REQUESTS_POLL_MS)
-    return () => clearInterval(timer)
-  }, [load])
+  const listFailed = useCallback(error => setRequestList(current => ({ ...current, error, stale: true })), [])
+  useEffect(() => startPoll(REQUESTS_POLL_MS, load, listFailed, { now: true }), [load, listFailed])
   useEffect(() => {
     const button = decidedButton.current
     if (!outcome || !button || button.isConnected) return
@@ -150,7 +144,7 @@ function JoinRequests({ api, project, hubReachable, onChanged }) {
       const name = request.person.name
       const subject = request.purpose === 'human' ? `the request from ${name}` : `the machine request for ${name}`
       setOutcome(`${approved ? 'Approved' : 'Rejected'} ${subject}.`)
-      await load()
+      await load().catch(listFailed)
       onChanged?.()
     } catch (error) { setFailure(error) } finally { setBusy(null) }
   }
@@ -377,12 +371,12 @@ export function PeoplePanel({ api, project, index, actorsById, returnFocus, onCl
   const removed = useCallback(error => { if (error.code === 'REVOKED') onRemoved?.(); else setFailure(error) }, [onRemoved])
   const load = useCallback(() => api.people(project.id).then(next => { setView(next); setNow(Date.now()) }), [api, project.id])
   useEffect(() => {
-    let stopped = false
-    load().catch(error => { if (!stopped) removed(error) })
-    // Online state and other people's changes show while the panel is open.
-    const timer = setInterval(() => load().catch(error => { if (!stopped && error.code === 'REVOKED') onRemoved?.() }), VIEW_POLL_MS)
-    return () => { stopped = true; clearInterval(timer) }
-  }, [load, removed, onRemoved])
+    let stopped = false, asked = 0
+    // Online state and other people's changes show while the panel is open. Only the first failure is worth an alert.
+    const stop = startPoll(VIEW_POLL_MS, () => { asked++; return load() },
+      error => { if (!stopped && (asked === 1 || error.code === 'REVOKED')) removed(error) }, { now: true })
+    return () => { stopped = true; stop() }
+  }, [load, removed])
   const changed = async () => { setRefresh(value => value + 1); await load().catch(removed); onChanged?.() }
   const act = (next, element) => {
     if (next.type === 'pair') setInvite({ purpose: 'device', person: next.person.you ? null : { id: next.person.id, name: next.person.name }, returnFocus: element })
