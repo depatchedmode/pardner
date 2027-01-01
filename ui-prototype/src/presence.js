@@ -8,10 +8,10 @@ export const PRESENCE_LABELS = { active: 'Active', idle: 'Idle', offline: 'Offli
 
 export function createPresenceReporter({
   api, projectId, now = () => performance.now(), setTimer = setTimeout, clearTimer = clearTimeout,
-  visible = () => document.visibilityState !== 'hidden', onError = () => {}, ...options
+  visible = () => document.visibilityState !== 'hidden', onError = () => {}, interactedAt = -Infinity, ...options
 }) {
   const { heartbeatMs, idleMs, minIntervalMs } = { ...PRESENCE_DEFAULTS, ...options }
-  let sessionId = null, seq = 0, lastInteraction = -Infinity, focus = []
+  let sessionId = null, seq = 0, lastInteraction = interactedAt, focus = []
   let stopped = false, timer = null, queue = Promise.resolve(), lastSentAt = -Infinity, sent = null
   const isActive = () => visible() && now() - lastInteraction < idleMs
   // The activity lease ends when this browser's idle window would, so a heartbeat
