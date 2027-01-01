@@ -646,7 +646,8 @@ and removal stays. When a legitimate history passes 4,000 records, no new
 computer can join that project, and nothing on any computer or the hub can
 shrink the history. A computer that already belongs keeps syncing, unless the
 records it must be sent pass the limit themselves, or its version or the hub's
-predates #421. A hub restored from a backup cannot catch up from such a
+predates #421. It names at most 8,000 records it holds and is sent the rest
+again, so past 12,000 records it stops syncing too. A hub restored from a backup cannot catch up from such a
 computer by itself, because it asks for the whole list; its operator resumes it
 by hand. Keep each copy's work with export. A later version could raise
 the limit by checking records without blocking local work.

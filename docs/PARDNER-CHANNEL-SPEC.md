@@ -89,7 +89,8 @@ saved and the records it is sent: `holds` changes what is sent, never what is
 checked. Both machines' fresh nonces are in the session ID, so a record cannot
 be crafted to share another's name. Two records share one by chance about once
 in 2^64 sessions; the next session names them differently. A `holds` that cannot
-be read gets every record. An older hub ignores it and an older initiator never
+be read gets every record, unless it makes an HTTP confirmation pass the 100 kB
+request limit, which is refused. An older hub ignores it and an older initiator never
 sends it. A hub waiting after a restore still asks for, and receives, a member's
 whole list.
 

@@ -192,6 +192,19 @@ test('a responder this machine does not know is not told which records it holds'
   }
 })
 
+test('a responder that saved records show was removed gets no confirmation over HTTP, even when it is the one expected', async () => {
+  const project = testProject({ members: 2 })
+  const { client, route } = sessions(project, { responder: project.keys[1] })
+  const { send } = client, sent = []
+  client.send = (url, request) => { sent.push(url); return send(url, request) }
+  client.knownRecords = async () => [...project.all, project.remove(project.keys[1])]
+  for (const expected of [project.keys[1].machineId, null]) {
+    client.expectedResponder = expected
+    await assert.rejects(client.request('/people'), { code: 'HUB_UNAVAILABLE', message: /was removed/ })
+  }
+  assert.deepEqual(sent, [`${route}/session`, `${route}/session`])
+})
+
 test('a removal saved while the responder answers a confirmation still stops the HTTP session', async () => {
   for (const removed of [0, 1]) {
     const project = testProject({ members: 2 })
