@@ -1496,3 +1496,21 @@ update as the records that differ from the update before it on that socket. When
 an update is sent, to whom, and the admission of the socket are unchanged. It
 writes and acknowledges nothing, and no model action maps it. No guard, effect,
 atomicity note, anchor, invariant, witness or mutation text changed.
+
+## Standalone service removal mapping review (2026-12-31)
+
+`pardner serve` is removed, so a board opens only through a client, always with a
+machine key. The branches for a board without one are gone. Three mapped files changed:
+
+- `automerge-sync-server.js`: no environment settings, no mode without a password,
+  no page of its own, no Actor credentials or registration routes, and no Git trace
+  routes. Its middleware order, stopping guard, listeners and shutdown are unchanged.
+- `lib/workspace-runtime.js`: a new hub needs a signed genesis and every board has a
+  signature document, so the "no signatures" alternatives are gone from the local
+  change, the acknowledgement, the membership gate and the open-time compaction. The
+  in-memory Activity of an unsigned board is gone too.
+- `lib/workspace.js`: a comment only.
+
+The model already described a signed board; its steps and their order in the code are
+the same. Six anchors changed text because a guard around them went away. No guard,
+effect, atomicity note, invariant, witness or mutation changed.
