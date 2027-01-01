@@ -97,26 +97,43 @@ describe('getDiffStats', () => {
   
   after(() => cleanupTempDir(tempDir));
   
-  it('returns empty stats when nothing staged', () => {
-    const stats = agentTrace.getDiffStats(testRepoPath);
-    assert.strictEqual(stats.stat, '');
-    assert.strictEqual(stats.shortstat, '');
+  const git = command => execSync(`git ${command}`, { cwd: testRepoPath, stdio: 'pipe', encoding: 'utf-8' }).trim();
+  const stats = () => agentTrace.getDiffStats(testRepoPath, git('rev-parse HEAD'));
+
+  it('returns empty stats for a commit that changes nothing', () => {
+    git('commit --allow-empty -m "Nothing"');
+    assert.deepStrictEqual(stats(), { stat: '', shortstat: '' });
   });
-  
-  it('returns stats for staged changes', () => {
-    // Make and stage a change
+
+  it('returns stats for a repository’s first commit', () => {
+    const first = agentTrace.getDiffStats(testRepoPath, git('rev-list --max-parents=0 HEAD'));
+    assert.match(first.stat, /README\.md/);
+    assert.match(first.shortstat, /1 file changed, 1 insertion/);
+  });
+
+  it('returns stats for what the commit changed, not for what is staged now', () => {
     writeFileSync(join(testRepoPath, 'newfile.txt'), 'hello world\n');
-    execSync('git add newfile.txt', { cwd: testRepoPath, stdio: 'pipe' });
-    
-    const stats = agentTrace.getDiffStats(testRepoPath);
-    
-    assert.ok(stats.stat.includes('newfile.txt'), 'Should show filename');
-    assert.ok(stats.shortstat.includes('1 file changed'), 'Should show file count');
-    assert.ok(stats.shortstat.includes('insertion'), 'Should show insertions');
-    
-    // Clean up staged change
-    execSync('git reset HEAD newfile.txt', { cwd: testRepoPath, stdio: 'pipe' });
-    rmSync(join(testRepoPath, 'newfile.txt'));
+    git('add newfile.txt');
+    git('commit -m "Add a file"');
+    writeFileSync(join(testRepoPath, 'later.txt'), 'staged for the next commit\n');
+    git('add later.txt');
+
+    assert.match(stats().stat, /newfile\.txt/);
+    assert.doesNotMatch(stats().stat, /later\.txt/);
+    assert.match(stats().shortstat, /1 file changed, 1 insertion/);
+    git('reset HEAD later.txt');
+    rmSync(join(testRepoPath, 'later.txt'));
+  });
+
+  it('returns what a merge commit brought to its first parent', () => {
+    git('checkout -b side');
+    writeFileSync(join(testRepoPath, 'side.txt'), 'from the side\n');
+    git('add side.txt');
+    git('commit -m "On the side"');
+    git('checkout -');
+    git('merge --no-ff side -m "Merge side"');
+    assert.match(stats().stat, /side\.txt/);
+    assert.match(stats().shortstat, /1 file changed, 1 insertion/);
   });
 });
 
@@ -453,7 +470,7 @@ describe('Test Summary', () => {
     console.log(`
 📋 Agent Trace Test Coverage:
    ✅ findGitRoot - repo detection
-   ✅ getDiffStats - staged changes capture
+   ✅ getDiffStats - what a commit changed
    ✅ getLatestCommit - commit info retrieval
    ✅ ensureTraceDir - directory/gitignore management
    ✅ createTrace - trace file creation

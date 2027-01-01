@@ -233,6 +233,34 @@ it('records a trace and links the actual Git commit through shared operations', 
     assert.equal(record.result.trace.commit.hash, hash)
   } finally { await service.stop(); await rm(directory, { recursive: true, force: true }) }
 })
+it('records what the commit changed when Git stages it during the commit', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-commit-'))
+  const service = await startCliService(directory, { actors: [['builder', 'agent']] })
+  const builder = { actor: 'builder', cwd: directory }
+  try {
+    const git = await repository(directory)
+    await git('commit', '-qm', 'Start')
+    const created = await cli(directory, ['task', 'create', '--title', 'Commit work'], builder)
+    const taskId = created.result.result.taskId
+    const commit = async (...args) => {
+      const output = await cli(directory, ['commit', '--task', taskId, '--', ...args], builder)
+      assert.equal(output.code, 0, output.stdout + output.stderr)
+      return output.result.trace.commit.hash
+    }
+    await writeFile(join(directory, 'work.txt'), 'after\nlater\n')
+    const all = await commit('-am', 'Stage tracked changes and commit')
+    const amended = await commit('--amend', '-m', 'Reword it')
+    const { evidence } = (await cli(directory, ['show', taskId], builder)).result
+    for (const hash of [all, amended]) {
+      const { trace } = (await cli(directory, ['trace', 'show', hash], builder)).result
+      const linked = evidence.find(item => item.hash === hash)
+      for (const diff of [trace.diff, linked.diff]) {
+        assert.match(diff.stat, /work\.txt/)
+        assert.match(diff.shortstat, /1 file changed, 1 insertion/)
+      }
+    }
+  } finally { await service.stop(); await rm(directory, { recursive: true, force: true }) }
+})
 it('reports partial commit success with recovery details when task linking fails', async () => {
   await fixture(async (directory, server) => {
     const git = await repository(directory)
