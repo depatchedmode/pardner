@@ -8,7 +8,7 @@ import { OPERATION_TYPES, prepareOperation } from '../lib/workspace-commands.js'
 import { OperationError, canonical, commentView, issueLinkIndex, linkAlternatives, plain, recordState, taskState } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
 import { ChangeEncoder } from '../support/change-encoder.js'
-import { ALICE, BOB, MACHINES, actorsOf, board, everyOperation, run, signedByActor, writeRecords } from '../support/activity-fixture.js'
+import { ALICE, BOB, MACHINES, OWNER, actorsOf, board, everyOperation, run, signedByActor, writeRecords } from '../support/activity-fixture.js'
 
 // The per-change derivation (lib/change-log.js) and its view (lib/activity.js), as pure functions of the board's
 // changes and each change's verdict.
@@ -19,7 +19,7 @@ const view = (doc, recordValid = () => true) => activityView({ entries: deriveAl
 const operations = shown => shown.filter(entry => entry.kind === 'operation')
 
 test('every ordinary operation type and every record flow is one entry per change, exactly as the change wrote it, with nothing flagged', () => {
-  const { project, doc: start } = board({ actors: false })
+  const { project, doc: start } = board({ actors: OWNER })
   const { doc: operated, written } = everyOperation(start)
   assert.deepEqual([...new Set(written.map(item => item.event.type))].sort(), [...OPERATION_TYPES].sort(), 'the fixture runs every operation type')
   // Records as the gate writes them, then a write-back after a member replaced the membership map.
@@ -286,7 +286,7 @@ function assertEquivalentToReference(doc, label) {
 }
 
 test('fast derivation matches uncached WASM reference with zero canonical diffs across every operation type and uses zero historical WASM reads on linear history', () => {
-  const { project, doc: start } = board({ actors: false })
+  const { project, doc: start } = board({ actors: OWNER })
   const { doc: operated } = everyOperation(start)
   const linearDoc = writeRecords(operated, project.records)
   // Verify 0 historical WASM calls on clean linear history.
@@ -620,7 +620,7 @@ test('Activity preserves historical key order in capped differences and displaye
 })
 
 test('a caught-up Activity log releases the linear history cache after a sliced rebuild', () => {
-  const { doc } = everyOperation(board({ actors: false }).doc)
+  const { doc } = everyOperation(board({ actors: OWNER }).doc)
   const log = new ChangeLog({ board: { doc: () => doc }, opsPerSlice: 1, store: { addDerived() {}, derivedEntry() {} } })
   log.note(A.getChangesMetaSince(doc, []))
   log.slice()
