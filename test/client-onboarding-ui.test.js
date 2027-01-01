@@ -17,6 +17,7 @@ import { NetworkGate } from '../support/acceptance/network-gate.js'
 import { buildOffer, encodeInvitation } from '../lib/enrollment.js'
 import { generateMachineKey } from '../lib/machine-key.js'
 import { invitationPrompt } from '../lib/onboarding-invitation.js'
+import { startPoll } from '../ui-prototype/src/poll.js'
 import { createPresenceReporter, focusByTask, presenceIndex, sortParticipants } from '../ui-prototype/src/presence.js'
 
 const run = promisify(execFile)
@@ -1340,6 +1341,74 @@ for (const engine of [chromium, webkit]) it(`tells others what a person has open
     await page.reload()
     await page.getByText('Remote presence unavailable', { exact: true }).waitFor({ timeout: 8000 })
     await page.getByText('Remote presence unavailable', { exact: true }).waitFor({ state: 'detached', timeout: 10000 })
+  })
+
+it('asks a slow project again as soon as it answers, and never twice at once', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const answers = [], failures = []
+  const stop = startPoll(5000, () => new Promise((resolve, reject) => answers.push({ resolve, reject })),
+    error => failures.push(error.message), { now: true })
+  const answer = async () => { answers.at(-1).resolve(); await delay(0) }
+  assert.equal(answers.length, 1, 'asks at once')
+  t.mock.timers.tick(4000)
+  await answer()
+  assert.equal(answers.length, 1, 'an answer in time waits for the next turn')
+  t.mock.timers.tick(1000)
+  assert.equal(answers.length, 2)
+  t.mock.timers.tick(12000)
+  assert.equal(answers.length, 2, 'never twice at once')
+  await answer()
+  assert.equal(answers.length, 3, 'the turn that came meanwhile is taken now')
+  await answer()
+  assert.equal(answers.length, 3, 'and only once')
+  t.mock.timers.tick(10000)
+  answers.at(-1).reject(new Error('no answer'))
+  await delay(0)
+  assert.deepEqual(failures, ['no answer'])
+  assert.equal(answers.length, 4, 'a project that stays silent is not asked again before the next turn')
+  t.mock.timers.tick(10000)
+  assert.equal(answers.length, 5)
+  stop()
+  await answer()
+  t.mock.timers.tick(10000)
+  assert.equal(answers.length, 5, 'nothing is asked once stopped')
+})
+
+for (const engine of [chromium, webkit]) it(`opens a board while another tab has the People panel of a stuck project open in ${engine.name()}`,
+  { timeout: 120000 }, async () => {
+    await withClientWorkspace(engine, { projectName: 'Open board' }, async ({ page, open, call, client, operate, newPage }) => {
+      await operate('task.create', { title: 'On the open board' })
+      const { project: other } = await call('/projects', { name: 'Other board', operationId: 'other' })
+      const held = new Map()
+      client.server.prependListener('request', (request, response) => {
+        if (!request.url.includes(`/projects/${other.id}`)) return
+        held.set(response, { since: Date.now(), what: `${request.method} ${request.url.split(other.id)[1]}` })
+        response.once('close', () => held.delete(response))
+      })
+      const card = page.locator('.task-card', { hasText: 'On the open board' })
+      await open()
+      await card.waitFor()
+      const tab = await newPage()
+      await open(tab)
+      await tab.getByRole('button', { name: 'Project: Open board. Switch project' }).click()
+      await tab.getByRole('menuitemradio', { name: /^Other board/ }).click()
+      await tab.getByRole('button', { name: /^People/ }).click()
+      await tab.getByText('No invitations yet.').waitFor({ state: 'attached' })
+      const { child } = await client.runtime(client.project(other.id))
+      process.kill(child.pid, 'SIGSTOP')
+      try {
+        for (const end = Date.now() + 15000; Date.now() < end; await delay(100)) {
+          const waiting = [...held.values()].filter(({ since }) => Date.now() - since > 1000).map(({ what }) => what)
+          const times = what => waiting.filter(other => other.startsWith(`GET ${what}`)).length
+          // The board counts join requests and the panel lists them, so each may ask once.
+          assert.ok(times('/join-requests') <= 2 && times('/people') <= 1 && times('/invites') <= 1,
+            `asked again before an answer: ${waiting.join(', ')}`)
+        }
+        // At worst this waits until what the other tab asked is given up after ten seconds.
+        await page.reload()
+        await card.waitFor({ timeout: 12000 })
+      } finally { process.kill(child.pid, 'SIGCONT') }
+    })
   })
 
 for (const engine of [chromium, webkit]) it(`lets a person leave a project that is stuck, and keeps its requests from holding up the others, in ${engine.name()}`,

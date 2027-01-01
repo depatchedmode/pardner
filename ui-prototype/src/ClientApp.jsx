@@ -9,6 +9,7 @@ import {
 import { Failure } from './Failure.jsx'
 import { createOperationId } from './operation-id.js'
 import { PeoplePanel } from './PeoplePanel.jsx'
+import { startPoll } from './poll.js'
 import { createPresenceReporter, focusByTask, presenceIndex, sortParticipants } from './presence.js'
 
 const LAST_PROJECT = 'pardner:client:last-project'
@@ -505,18 +506,6 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     return lateLoad.current
   }, [load])
   const mounted = useRef(false)
-  /** Asks every `ms`, and with `now` at once too, unless the last time has not ended yet. Returns what stops it. */
-  const poll = useCallback((ms, ask, failed, { now = false } = {}) => {
-    let asking = false
-    const look = () => {
-      if (asking) return
-      asking = true
-      void ask().catch(failed).finally(() => { asking = false })
-    }
-    if (now) look()
-    const timer = setInterval(look, ms)
-    return () => clearInterval(timer)
-  }, [])
   // A revoked or expired session ends here too, without waiting for the board's socket; so does a removal.
   const lost = useCallback(error => {
     if (!mounted.current) return
@@ -557,22 +546,23 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     mounted.current = true
     const left = leaving.current = new AbortController()
     void open(() => stopped)
-    const stopPolling = poll(PROJECT_POLL_MS, () => hostAnswered.current ? load()
+    const stopPolling = startPoll(PROJECT_POLL_MS, () => hostAnswered.current ? load()
       : loadLate().then(next => askAgain(next)), lost)
     return () => { stopped = true; mounted.current = false; left.abort(); clearTimeout(retryTimer.current); stopPolling() }
-  }, [load, loadLate, open, askAgain, lost, poll])
+  }, [load, loadLate, open, askAgain, lost])
   // The rest is asked only once the project has opened: until then its first request already waits for the same answer.
   const opened = Boolean(details)
   useEffect(() => {
     if (!opened) return
     let stopped = false
     const { signal } = leaving.current
-    const stopPresence = poll(PRESENCE_POLL_MS, () => api.presence(project.id, { signal }).then(next => { if (!stopped) setPresence(next) }), lost)
+    const stopPresence = startPoll(PRESENCE_POLL_MS, () => api.presence(project.id, { signal })
+      .then(next => { if (!stopped) setPresence(next) }), lost)
     // Requests this machine may approve; an outage or an agent-only client simply shows none.
-    const stopRequests = poll(REQUESTS_POLL_MS, () => api.joinRequests(project.id, { signal })
+    const stopRequests = startPoll(REQUESTS_POLL_MS, () => api.joinRequests(project.id, { signal })
       .then(result => { if (!stopped) setWaitingRequests(result.requests.length) }), () => {}, { now: true })
     return () => { stopped = true; stopPresence(); stopRequests() }
-  }, [api, project.id, opened, lost, poll])
+  }, [api, project.id, opened, lost])
   useEffect(() => {
     if (!opened) return
     const instance = createPresenceReporter({ api, projectId: project.id, onError: () => {}, interactedAt: interactedAt.current })

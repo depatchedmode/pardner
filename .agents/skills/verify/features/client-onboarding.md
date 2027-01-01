@@ -113,7 +113,7 @@ silent one keeps its last known state or says that it is starting, also after a 
 agent through. An answer that comes just too late settles the next list of a reader who was already asking and nobody
 else's, and one cut short by the end of the process settles nothing. `client-onboarding-ui` checks in both engines that the switcher shows the silent project as ready by
 itself, that a person can leave a stuck project while it opens and return to a board that opens at once, that a tab
-left on a stuck project repeats no request before it is answered, that an open board stops reading the list, and that a join still shows its code while other projects change.
+left on a stuck project, also with its People panel open, repeats no request before it is answered, that an open board stops reading the list, and that a join still shows its code while other projects change.
 It also checks that a project that stays stuck is given up after ten seconds with a Retry, whose click counts as
 activity, that a slow host delays no report of what a person has open, and that the page looks again within seconds
 when a host that just woke answers before sync is back.
