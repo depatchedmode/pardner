@@ -369,8 +369,7 @@ hosts:
 - for each project, under `projects/`: `workspace.json`, the board in `repo/`,
   membership records and saved hub notes in `records.sqlite`, `signatures.sqlite`, the delivery
   ledger and its leases in `deliveries.sqlite`, the restore state in
-  `hub-state.json`, first-download `pins/`, `control.sqlite`,
-  `cursor-cloud.sqlite` and the rebuildable `activity-v4.sqlite`.
+  `hub-state.json`, first-download `pins/` and the rebuildable `activity-v4.sqlite`.
 
 A backup holds the machine key, so it is a credential: keep it as private as the
 hub. Pardner stores no attachments. Files that tasks refer to need their own

@@ -58,7 +58,7 @@ hosted tracker. It is not a CRDT multi-Actor workspace.
 
 Pardner already treats GitHub as reference-only: link an existing issue, store
 the reference, never move status either way
-([control pane](PARDNER-CONTROL-PANE.md),
+(control pane,
 [README](../README.md#current-implementation)).
 
 **Coordinator/agent judgment:** a thin bridge is OK (wake signals, triage
@@ -130,8 +130,8 @@ server for reading and mutating Linear objects
 Pardner’s edge is different: durable receipt before delivery acknowledgement,
 Actor ≠ replica, opt-in bridge wakes with allowlists, and Control’s separation
 of execution / independent check / human acceptance
-([bridge](PARDNER-BRIDGE.md),
-[control pane](PARDNER-CONTROL-PANE.md)).
+(bridge,
+control pane).
 
 **Coordinator/agent judgment — what “beat Linear” means here (always keep the
 local-first / agent-lease edge):**

@@ -71,7 +71,7 @@ cannot certify that nobody elsewhere has more feedback.
 
 ## The recovery detail that determines the integration
 
-The [current bridge](PARDNER-BRIDGE.md) saves a delivery locally before
+The current bridge saves a delivery locally before
 acknowledging the hub. It persists the exact prompt and reconciles a lost
 Codex response against thread history. Missing or ambiguous history leaves
 the Actor blocked. The useful improvement is to look up a particular submission
@@ -121,11 +121,11 @@ another binary.
   Record the backend and model on the run. Switching a Nanocode backend must
   never silently act as the person's existing Codex or Claude Actor. Require
   explicit authorization for changes to provider, tools or data destination.
-- **Routing.** Extract the Codex-specific [mapping checks](../lib/agent-bridge.js)
+- **Routing.** Extract the Codex-specific mapping checks
   into adapter-specific validation. Retain one dispatcher, sender and task
   allowlists, exact comment revision checks, a pinned worktree and effective
   permission checks. Refuse dispatch when policy cannot be inspected.
-- **Receipt.** Keep the [bridge inbox](../lib/bridge-inbox.js) authoritative for
+- **Receipt.** Keep the bridge inbox authoritative for
   accepted deliveries. Persist a stable request ID scoped to project, Actor,
   delivery and session, plus the exact prompt digest and policy. Keep the ID
   across retries. Reject changed input under that ID. Never derive identity

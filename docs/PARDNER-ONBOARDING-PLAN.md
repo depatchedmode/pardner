@@ -104,11 +104,8 @@ Relevant implementation: [local service](../lib/local-service.js),
 [runtime](../lib/workspace-runtime.js), and
 [server](../automerge-sync-server.js).
 
-The existing [Control pane](PARDNER-CONTROL-PANE.md) also calls its local
-repository/thread mappings “projects.” Those are not separate shared boards.
-Give those mappings an explicit relationship to the new project ID; do not reuse
-that registry as a board switcher or silently change its meaning. Existing
-optional execution integrations remain outside this onboarding work.
+Pardner starts no agents itself, so agent execution stays outside this
+onboarding work.
 
 ## Proposed domain and authority model
 

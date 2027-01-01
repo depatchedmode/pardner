@@ -164,7 +164,7 @@ it('does not acknowledge heads the hub does not hold', async () => {
 
 it('wakes live waits after the local save and cancels them on disconnect or service stop', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-wait-'))
-  const hub = new AutomergeSyncServer({ store: hubRuntime(root), env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {}, control: false })
+  const hub = new AutomergeSyncServer({ store: hubRuntime(root), env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
   let release
   try {
     await hub.start()
@@ -366,7 +366,7 @@ it('drops background storage work requested after the store closed, so nothing i
 
 it('wakes open work only at the local save barrier and releases a disconnected watcher', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-open-work-'))
-  const hub = new AutomergeSyncServer({ store: hubRuntime(root), env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {}, control: false })
+  const hub = new AutomergeSyncServer({ store: hubRuntime(root), env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
   const controller = new AbortController()
   let release
   try {

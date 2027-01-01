@@ -76,7 +76,7 @@ warning as well as an interface precedent.
 
 Pardner already has [explicit read receipts](PARDNER-CLI.md),
 [per-session presence](PARDNER-CLIENT.md), and a
-[Control pane](PARDNER-CONTROL-PANE.md) that separates execution completion,
+Control pane that separates execution completion,
 independent checking and human acceptance. The opportunity is to connect these
 signals without erasing their meanings.
 
@@ -167,7 +167,7 @@ command authorization.
 
 Core's draft protection is a bounded delay, not an indefinite guarantee that
 human input cannot be interrupted. Before proposing an equivalent, compare it
-with the [bridge](PARDNER-BRIDGE.md) and Control pane's existing queues and holds.
+with the bridge and Control pane's existing queues and holds.
 Parent/child lifetime rules are also worth studying, but terminating a runtime
 helper must never imply deleting its task, evidence or durable delivery history.
 

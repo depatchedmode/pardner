@@ -11,7 +11,6 @@
 ## For agents
 
 - [Harness skill](.agents/skills/pardner-harness/SKILL.md): how an agent finds work on a board, takes it, records what it learned, ends it and waits for more
-- [Agent bridge](docs/PARDNER-BRIDGE.md): opt-in durable delivery that wakes Codex App Server sessions
 - [AGENTS.md](AGENTS.md): rules for agents changing this repository
 
 ## Reference
@@ -24,4 +23,3 @@
 
 - [Product vision](PRODUCT.md): where Pardner is headed; aspirations, not current behavior
 - [Trust plan](docs/PARDNER-TRUST-PLAN.md): remaining identity and security work
-- [Control pane](docs/PARDNER-CONTROL-PANE.md): driving T3 Code threads from the board

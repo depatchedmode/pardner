@@ -19,6 +19,3 @@ export const STATE_LABELS = {
   'dead-end': 'Dead end',
   abandoned: 'Abandoned',
 }
-
-/** Execution states that still accept cancel from the control UI. */
-export const CANCELLABLE_EXECUTION_STATES = ['queued', 'running', 'blocked', 'cancel_requested']

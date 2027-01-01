@@ -14,8 +14,8 @@ already covered. Match the exact assertions to the task's expected result.
   restart, convergence, and competing authored edits.
 - [Handoffs and agent delivery](delivery.md): human/agent handoffs, durable
   receipt, acknowledgement loss, and effect replay.
-- [Control pane and issue links](control.md): T3 credential, registry, routes,
-  queued intent, stale reads, approvals, cancellation, verdicts, and GitHub links.
+- [GitHub issue links](issue-links.md): linking tasks to issues through the
+  browser, the API and the CLI.
 - [Machine keys and membership library](trust-library.md): signing,
   fixed-point authority, removals and deterministic conflict choices.
 - [Signed genesis and record store](trust-records.md): per-directory machine key,

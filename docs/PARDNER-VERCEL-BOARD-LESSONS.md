@@ -32,8 +32,8 @@ Sources are the announcement post and Board's public documentation, read on
 [SDK reference](https://vercel.com/docs/board/sdk) for `@vercel/board` 0.50.0,
 plus the front page of the [`vercel/board`](https://github.com/vercel/board)
 repository (Apache-2.0). Pardner sources are the README, the
-[CLI reference](PARDNER-CLI.md), [bridge](PARDNER-BRIDGE.md) and
-[control pane](PARDNER-CONTROL-PANE.md) documents.
+[CLI reference](PARDNER-CLI.md), bridge and
+control pane documents.
 
 Nothing was installed or run. Every statement about Board is what its documents
 say, not something observed. Whether the hosted store is open source is not
@@ -108,7 +108,7 @@ What to keep in mind:
   Pardner's endings carry more meaning (`dead-end` is a result), so an exit
   code could at most move a task to `review`.
 - The second reading takes this as a challenge to the
-  [bridge](PARDNER-BRIDGE.md), not only a convenience. The bridge wakes
+  bridge, not only a convenience. The bridge wakes
   long-lived sessions it owns, and much of its care (session ownership, busy
   queues, reconciling uncertain dispatch) follows from that choice. A wrapper
   that starts a fresh process per task knows whether the process started,

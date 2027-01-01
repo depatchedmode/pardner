@@ -288,8 +288,7 @@ nav label {
 .workspace-filters > label {
   flex: 1 1 var(--filter-min);
 }
-.workspace-filter-toggle,
-.task-agent-runs > button {
+.workspace-filter-toggle {
   --chevron-stroke: 2px;
   align-items: center;
   gap: 6px;
@@ -1286,8 +1285,7 @@ code, pre {
 .task-action-disclosure > summary:active {
   background: var(--surface);
 }
-.task-action-disclosure > summary > .chevron,
-.task-agent-runs > button > .chevron {
+.task-action-disclosure > summary > .chevron {
   inline-size: 1em;
   block-size: 1em;
 }
@@ -1495,82 +1493,6 @@ code, pre {
       background-color 0.12s ease,
       border-color 0.12s ease;
   }
-}
-.task-agent-runs {
-  margin-block-start: 24px;
-}
-.task-agent-runs > button {
-  display: inline-flex;
-}
-
-.task-agent-runs .control-session { padding: 10px 0; }
-.agent-setup .profile-heading { flex-direction: row; padding: 0; border: 0; }
-.control form {
-  display: grid;
-  gap: 10px;
-  margin: 16px 0;
-}
-.control-session {
-  padding: 18px 0;
-  border-bottom: 1px solid var(--line);
-}
-.control .notice,
-.control .error {
-  padding: 10px 15px;
-}
-.identity,
-.verdicts {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 4px 14px;
-}
-.identity dt,
-.verdicts dt {
-  color: var(--muted);
-}
-.identity dd,
-.verdicts dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.execution {
-  padding: 14px;
-  margin: 12px 0;
-  border: 1px solid var(--line);
-  background: var(--surface);
-}
-.state-label {
-  color: var(--accent);
-}
-.state-unknown,
-.state-blocked,
-.state-cancel_requested,
-.stale-label {
-  color: var(--warning);
-}
-.fresh-label {
-  color: var(--accent);
-}
-.output {
-  white-space: pre-wrap;
-  max-height: 320px;
-  overflow: auto;
-  padding: 10px;
-  background: #0a0a0a;
-}
-.control fieldset {
-  border: 1px solid var(--line);
-}
-.control .check {
-  display: flex;
-  flex-direction: row;
-  gap: 8px;
-  align-items: center;
-  justify-content: flex-start;
-}
-.control .check input {
-  width: auto;
-  margin: 0;
 }
 .issue-links {
   list-style: none;

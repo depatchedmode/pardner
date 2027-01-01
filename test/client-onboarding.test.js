@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { WebSocketServer } from 'ws'
 import { startClient } from '../lib/client-service.js'
-import { CLIENT_API, UNSUPPORTED_HARNESS, actorId, agentName, setupAgent } from '../lib/client-identity.js'
+import { CLIENT_API, UNSUPPORTED_HARNESS, actorId, agentName, hash, setupAgent } from '../lib/client-identity.js'
 import { invitationData, unreachableInvitation } from '../lib/client-invites.js'
 import { sameComputerRoute } from '../support/client-workspace.js'
 import { joinApproved, unwrap } from '../support/enrollment.js'
@@ -66,6 +66,20 @@ async function eventually(read, predicate, timeout = 10000) {
   while (Date.now() < end) { const value = await read(); if (predicate(value)) return value; await new Promise(r => setTimeout(r, 50)) }
   assert.fail('Expected persisted replicas to converge')
 }
+
+test('a stored session of any kind but person or agent authenticates nothing', { timeout: 30000 }, async t => {
+  const { client, call } = await fixture(t, 'Alice')
+  const { project } = await call('/projects', { name: 'Kept', operationId: 'create' })
+  const read = async (path, token) => {
+    const response = await fetch(`${client.url}${CLIENT_API}${path}`, { headers: { Authorization: `Bearer ${token}` } })
+    return { status: response.status, code: (await response.json()).code }
+  }
+  // An earlier version may have left such a session; the same session of a person is let in, so only its kind refuses it.
+  for (const [kind, expected] of [['human', { status: 200, code: undefined }], ['companion', { status: 401, code: 'AUTH_REQUIRED' }]]) {
+    client.registry.update(state => { state.sessions[hash(kind)] = { id: randomUUID(), kind, deviceId: state.device.id, projectIds: [project.id] } })
+    for (const path of ['/session', `/projects/${project.id}`]) assert.deepEqual(await read(path, kind), expected, `${kind} ${path}`)
+  }
+})
 
 test('enrollment verifies the HTTP signer before saving a request and pins the first native responder', { timeout: 30000 }, async t => {
   const bob = await fixture(t, 'Bob')
