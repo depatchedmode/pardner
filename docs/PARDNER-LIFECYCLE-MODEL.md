@@ -8,7 +8,7 @@ an additional merge gate.
 
 | Command | Purpose | Cost |
 | --- | --- | --- |
-| `npm run verify:model` | Drift check of the mapped sources, then the bounded model check with coverage witnesses | about 10 s, under 1 GB |
+| `npm run verify:model` | Drift check of the mapped sources, then the bounded model check with coverage witnesses | about 5 s, under 1 GB |
 | `npm run verify:model -- --mutate NAME` | Mirror one source mutation in the model and print its counterexample | under 5 s |
 | `npm run verify:model:mutations` | Mutate disposable copies of the real sources and show that the implementation checks, the drift check and the model each catch them | about 30 s |
 | `npm run test:runtime` | Includes the implementation checks and the checker self-test | about 10 s |
@@ -20,14 +20,14 @@ The recorded outcomes are in [evidence/lifecycle-model.json](evidence/lifecycle-
 
 The issue names TLA+ with TLC as the expected starting point. This repository
 instead uses a small explicit-state checker written in Node
-(`formal/lifecycle/checker.js`, about 170 lines) with the model written as
+(`formal/lifecycle/checker.js`, about 220 lines) with the model written as
 guarded actions in `formal/lifecycle/model.js`. Reasons:
 
 - The project pins exactly one runtime, Node 24.11.1, and its verification
   policy requires every check to be repeatable from that toolchain. No Java
   runtime is installed on the development host, and TLC would add a JVM plus a
   pinned `tla2tools.jar` to provision for every contributor and agent shell.
-- The model is tiny. Its default bound explores 344,898 states in about ten
+- The model is tiny. Its default bound explores 344,898 states in about five
   seconds; breadth-first enumeration with weak-fairness analysis over strongly
   connected components is sufficient and needs no symmetry or symbolic machinery.
 - Keeping the model in the same language and directory as the code lets each

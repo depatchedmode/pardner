@@ -9,64 +9,98 @@
  * explained by a fair action that was never enabled again. This is the same
  * fairness notion as TLA+ WF_vars(A) for each fair action A.
  *
- * States are plain JSON-serializable objects; the serialization is the identity.
+ * States are plain JSON-serializable objects, compared by content. An action
+ * must return new objects and never change the state it was given.
  */
 
 export class StateLimitExceeded extends Error {}
 
 /**
- * Nodes hold only the serialized state (the Map key), the parent link and the
- * outgoing edges; states are re-parsed on demand. Every edge refers to its
- * target by the node's own key string, never by the copy serialized for the
- * lookup, so each state's serialization is held once however many edges reach
- * it. Invariants are checked as each state is discovered so a violation stops
- * exploration early.
+ * Numbers values by content: two values get the same number exactly when they
+ * serialize to the same JSON. Each distinct object is kept once, frozen, so a
+ * part an action left alone is recognized by identity instead of being
+ * serialized again.
+ */
+function contentNumbers() {
+  const numbers = new Map(), byContent = new Map(), kept = [], shapes = []
+  const add = value => { numbers.set(value, kept.length); return kept.push(value) - 1 }
+  const number = value => {
+    const known = numbers.get(value)
+    if (known !== undefined) return known
+    if (value === null || typeof value !== 'object') return add(value)
+    const text = content(value)
+    let index = byContent.get(text)
+    if (index === undefined) byContent.set(text, index = add(withKeptParts(value)))
+    return index
+  }
+  /** The number of a key list: a model's objects have few, so the first match is found at once. */
+  const shapeOf = keys => {
+    const index = shapes.findIndex(shape => shape.length === keys.length && shape.every((key, i) => key === keys[i]))
+    return index < 0 ? shapes.push(keys) - 1 : index
+  }
+  /** An object's content as text: its shape (0 for an array), then the number of each value in two characters. */
+  const content = value => {
+    const keys = Array.isArray(value) ? null : Object.keys(value), codes = [keys ? shapeOf(keys) + 1 : 0]
+    for (let i = 0, length = (keys ?? value).length; i < length; i++) {
+      const part = number(value[keys ? keys[i] : i])
+      codes.push(part >>> 16, part & 0xffff)
+    }
+    return String.fromCharCode.apply(null, codes)
+  }
+  /** `value` itself or a copy of it, frozen, holding the kept copy of each object in it. */
+  const withKeptParts = value => {
+    let result = value
+    for (const key of Object.keys(value)) {
+      const part = kept[number(value[key])]
+      if (part === value[key]) continue
+      if (result === value) result = Array.isArray(value) ? [...value] : { ...value }
+      result[key] = part
+    }
+    return Object.freeze(result)
+  }
+  return { content, withKeptParts }
+}
+
+/**
+ * A node is one state with its parent, the label that reached it and its
+ * outgoing edges; nodes are listed in breadth-first order and refer to each
+ * other by index. Invariants are checked as each state is visited so a
+ * violation stops exploration early.
  */
 export function explore(model, { maxStates = Infinity } = {}) {
-  const key = state => JSON.stringify(state)
-  const nodes = new Map()
-  const order = []
-  const labels = new Map()
-  const intern = label => { if (!labels.has(label)) labels.set(label, label); return labels.get(label) }
+  const { content, withKeptParts } = contentNumbers()
+  const nodes = [], indexes = new Map()
   const witnesses = Object.fromEntries((model.witnesses ?? []).map(witness => [witness.name, 0]))
-  const root = key(model.initial())
-  nodes.set(root, { key: root, parent: null, via: null, edges: [] })
-  order.push(root)
-  let violation = null
-  /** The interned key of `target`, admitting it as a new state first if it is one. */
-  const admit = (target, parent, via) => {
-    const known = nodes.get(target)
-    if (known) return known.key
-    if (nodes.size >= maxStates) throw new StateLimitExceeded(`More than ${maxStates} states; tighten the bounds or raise --max-states`)
-    nodes.set(target, { key: target, parent, via, edges: [] })
-    order.push(target)
-    return target
+  /** The index of `state`, admitting it as a new node first if it is one. */
+  const admit = (state, parent, via) => {
+    const text = content(state), known = indexes.get(text)
+    if (known !== undefined) return known
+    if (nodes.length >= maxStates) throw new StateLimitExceeded(`More than ${maxStates} states; tighten the bounds or raise --max-states`)
+    indexes.set(text, nodes.length)
+    return nodes.push({ state: withKeptParts(state), parent, via, edges: [] }) - 1
   }
-  for (let cursor = 0; cursor < order.length && !violation; cursor++) {
-    const current = order[cursor]
-    const node = nodes.get(current)
-    const state = JSON.parse(current)
+  admit(model.initial(), null, null)
+  for (let current = 0; current < nodes.length; current++) {
+    const { state, edges } = nodes[current]
     for (const invariant of model.invariants) {
-      if (!invariant.holds(state)) { violation = { invariant: invariant.name, at: current }; break }
+      if (!invariant.holds(state)) return { nodes, witnesses, violation: { invariant: invariant.name, at: current } }
     }
-    if (violation) break
     for (const witness of model.witnesses ?? []) if (witness.holds(state)) witnesses[witness.name]++
     for (const action of model.actions) {
       for (const { label, next } of action.apply(state)) {
-        const via = intern(label ?? action.name)
-        const to = admit(key(next), current, via)
-        node.edges.push({ action: action.name, label: via, to })
+        const via = label ?? action.name
+        edges.push({ action: action.name, label: via, to: admit(next, current, via) })
       }
     }
   }
-  return { nodes, order, root, violation, witnesses }
+  return { nodes, witnesses, violation: null }
 }
 
 export function trace(graph, target) {
   const steps = []
-  for (let cursor = target; cursor !== null; cursor = graph.nodes.get(cursor).parent) {
-    const node = graph.nodes.get(cursor)
-    steps.unshift({ via: node.via, state: JSON.parse(cursor) })
+  for (let cursor = target; cursor !== null; cursor = graph.nodes[cursor].parent) {
+    const { via, state } = graph.nodes[cursor]
+    steps.unshift({ via, state })
   }
   return steps
 }
@@ -81,7 +115,7 @@ function stronglyConnectedComponents(graph, candidates) {
     stack.push(start); onStack.add(start)
     while (work.length) {
       const frame = work[work.length - 1]
-      const edges = graph.nodes.get(frame.node).edges
+      const edges = graph.nodes[frame.node].edges
       if (frame.edge < edges.length) {
         const next = edges[frame.edge++].to
         if (!candidates.has(next)) continue
@@ -116,12 +150,12 @@ function cycleWithin(graph, component, start) {
   const queue = [start]
   while (queue.length) {
     const current = queue.shift()
-    for (const edge of graph.nodes.get(current).edges) {
+    for (const edge of graph.nodes[current].edges) {
       if (!component.has(edge.to)) continue
       if (edge.to === start) {
-        const steps = [{ via: edge.label, state: JSON.parse(start) }]
+        const steps = [{ via: edge.label, state: graph.nodes[start].state }]
         for (let cursor = current; cursor !== start; cursor = previous.get(cursor).from) {
-          steps.unshift({ via: previous.get(cursor).label, state: JSON.parse(cursor) })
+          steps.unshift({ via: previous.get(cursor).label, state: graph.nodes[cursor].state })
         }
         return steps
       }
@@ -135,12 +169,9 @@ export function checkProgress(model, graph) {
   const { trigger, goal, name } = model.progress
   const fairActions = model.actions.filter(action => action.fair).map(action => action.name)
   const candidates = new Set()
-  for (const current of graph.order) {
-    const state = JSON.parse(current)
-    if (trigger(state) && !goal(state)) candidates.add(current)
-  }
+  for (const [current, { state }] of graph.nodes.entries()) if (trigger(state) && !goal(state)) candidates.add(current)
   for (const current of candidates) {
-    const node = graph.nodes.get(current)
+    const node = graph.nodes[current]
     const enabled = new Set(node.edges.map(edge => edge.action))
     if (!fairActions.some(action => enabled.has(action))) {
       const unfair = [...enabled]
@@ -149,13 +180,13 @@ export function checkProgress(model, graph) {
   }
   for (const component of stronglyConnectedComponents(graph, candidates)) {
     const nontrivial = component.size > 1
-      || [...component].some(member => graph.nodes.get(member).edges.some(edge => edge.to === member))
+      || [...component].some(member => graph.nodes[member].edges.some(edge => edge.to === member))
     if (!nontrivial) continue
     const takenInside = new Set()
     const disabledSomewhere = new Set()
     for (const member of component) {
       const enabled = new Set()
-      for (const edge of graph.nodes.get(member).edges) {
+      for (const edge of graph.nodes[member].edges) {
         enabled.add(edge.action)
         if (component.has(edge.to)) takenInside.add(edge.action)
       }
@@ -163,7 +194,7 @@ export function checkProgress(model, graph) {
     }
     const fair = fairActions.every(action => takenInside.has(action) || disabledSomewhere.has(action))
     if (!fair) continue
-    const entry = graph.order.find(current => component.has(current))
+    const entry = component.values().reduce((first, member) => Math.min(first, member))
     return {
       property: name, kind: 'cycle', trace: trace(graph, entry), cycle: cycleWithin(graph, component, entry),
       componentSize: component.size, fairActionsTaken: [...takenInside].filter(action => fairActions.includes(action)),
@@ -177,6 +208,6 @@ export function check(model, options = {}) {
   const graph = explore(model, options)
   const invariant = graph.violation ? { invariant: graph.violation.invariant, trace: trace(graph, graph.violation.at) } : null
   const progress = invariant ? null : checkProgress(model, graph)
-  const edges = [...graph.nodes.values()].reduce((count, node) => count + node.edges.length, 0)
-  return { states: graph.nodes.size, edges, durationMs: Math.round(performance.now() - started), invariant, progress, witnesses: graph.witnesses }
+  const edges = graph.nodes.reduce((count, node) => count + node.edges.length, 0)
+  return { states: graph.nodes.length, edges, durationMs: Math.round(performance.now() - started), invariant, progress, witnesses: graph.witnesses }
 }
