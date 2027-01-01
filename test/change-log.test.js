@@ -187,7 +187,10 @@ test('a change whose keys or names hold too much is listed without them, whateve
   const { doc: start } = board(), long = 'k'.repeat(MAX_CHANGE_BYTES + 1)
   const keyed = A.change(A.clone(start), draft => { draft.threadFields[long] = 1 })
   const described = A.change(A.clone(start), { message: long }, draft => { draft.threadFields.k = 1 })
-  for (const doc of [keyed, described]) {
+  // A change names each value it replaces by that value's actor.
+  const named = A.change(A.clone(start, { actor: 'ab'.repeat(100_000) }), draft => { for (let index = 0; index < 100; index++) draft.threadFields[`k${index}`] = 0 })
+  const replaces = A.change(A.clone(named, { actor: bob(7) }), draft => { for (let index = 0; index < 100; index++) draft.threadFields[`k${index}`] = 1 })
+  for (const doc of [keyed, described, replaces]) {
     const entry = deriveAll(doc).get(A.getHeads(doc)[0])
     assert.deepEqual([entry.kind, entry.oversized], ['unrecognised', true])
     assert.ok(JSON.stringify(entry).length < 1000)

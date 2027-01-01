@@ -365,8 +365,8 @@ claims to create the board. A change that wrote neither one well-formed operatio
 event nor a membership record, or that is too large to read (more than 20,000
 operations, or 8 MB of values, keys and names), is listed for review as unrecognised, under its own signer,
 saying what it altered. A member's signed change that wrote nothing is not listed: it
-only merges others. Neither is one that wrote only authentic hub notes, each in its
-own machine's slot. Changes share one entry only when their content is proven
+only merges others. Neither is one that wrote only authentic hub notes, in
+their own machine's slot. Changes share one entry only when their content is proven
 equal: an Actor's own operation retried on two of its replicas (equal apart from
 each change's replica and time, each listed with its own signer; or one request
 whose events differ only in what each replica's write path read from its own time

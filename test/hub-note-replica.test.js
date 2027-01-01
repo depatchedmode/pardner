@@ -126,6 +126,7 @@ it('only an authentic note in its own slot is left out of Activity', { timeout: 
       altered: doc => { doc[slot(signer)] = encode({ ...note, number: 7 }) },
       'another machine’s': doc => { doc[slot(other)] = encode(note) },
       'another project’s': doc => { doc[slot(signer)] = encode(offer({ ...project, projectId: 'ab'.repeat(32) }, 1, {}, signer)) },
+      'with hidden text': doc => { doc[slot(signer)] = new Uint8Array(Buffer.from(canonical([note]).replace('{', '{"kind":"Any text at all",'))) },
       'with something else': doc => { doc[slot(signer)] = encode(note); doc.junk = 1 },
     }
     for (const [label, write] of Object.entries(written)) {
@@ -135,6 +136,18 @@ it('only an authentic note in its own slot is left out of Activity', { timeout: 
       const shown = [hub.getDoc().activity.some(item => item.changes.some(change => change.hash === hash)), hub.getDoc().attribution.review.some(item => item.change === hash)]
       assert.deepEqual(shown, label === 'note' ? [false, false] : [true, true], label)
     }
+  })
+})
+
+it('a hub that writes several deleted notes back at once lists none of that for review', { timeout: 60000 }, async () => {
+  await withHub(async ({ project, server, bare }) => {
+    const hub = server.store, member = await bare(0), notes = project.keys.map(key => offer(project, 1, {}, key))
+    for (const [index, key] of project.keys.entries()) member.change(doc => { doc[slot(key)] = encode(notes[index]) })
+    await eventually(() => hub.hubNotes.view().hubs.length === project.keys.length, 'the notes never arrived')
+    const deleted = member.change(doc => { for (const key of project.keys) delete doc[slot(key)] })
+    await eventually(() => hub.attribution.metas.has(deleted) && project.keys.every(key => hub.docHandle.doc()[slot(key)]), 'never written back')
+    await settled(hub)
+    assert.deepEqual(hub.getDoc().attribution.review.map(item => item.change), [deleted])
   })
 })
 
