@@ -96,8 +96,10 @@ test('a change made in another machine’s name is refused, loose or in a bundle
 })
 
 test('reading a hostile message takes time and memory in proportion to its size', () => {
-  const key = generateMachineKey(), other = generateMachineKey(), doc = bundled(key, other)
-  const [bundle] = frames(A.saveSince(doc, [])), junk = Buffer.alloc(100_000)
+  const key = generateMachineKey(), other = generateMachineKey(), junk = Buffer.alloc(100_000)
+  // By chance, the first bundle can hold only a few changes.
+  let bundle
+  do [bundle] = frames(A.saveSince(bundled(key, other), [])); while (readChanges(bundle.bytes, Infinity).length <= 5)
   const proof = Buffer.concat([bundle.bytes.subarray(0, 8), Buffer.from([PROOF, 0xa0, 0x8d, 0x06]), junk])
   // One proof follows what it covers. Any more are skipped, and every change shares the one.
   const changes = readChanges(Buffer.concat([bundle.bytes, proof, proof]), Infinity)
