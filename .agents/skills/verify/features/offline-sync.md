@@ -53,9 +53,11 @@ so it still waits for its next dial.
 
 Sync messages over 1 KiB are compressed once both ends offer it. `test/sync-zstd.test.js`
 checks the negotiation in every combination with an older peer, catch-up over a
-slow link, and hostile frames: expected, a corrupt frame, or one that would unpack
-to more than 64 times its size, closes only that member's socket, and data that
-compresses further than that is sent plain.
+slow link, and hostile frames: expected, a corrupt frame, one with anything added
+after it, or one that would unpack to more than 64 times its size closes only that
+member's socket, and data that compresses further than that is sent plain.
+`test/native-message-security.test.js` checks that the hub cuts a member that asks
+it to relay an ephemeral message, and that nobody receives it.
 
 `npm run verify` also runs one complete acceptance scenario on client mode: a hub
 client, Alice's laptop (device invitation) and Bob's laptop (human invitation)

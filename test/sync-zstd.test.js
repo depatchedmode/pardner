@@ -226,6 +226,10 @@ test('channel rejects zip-bombs, corrupted zstd streams, truncated streams, empt
     validZstd.subarray(0, 4),
     validZstd.subarray(0, validZstd.length - 1),
   ]
+  // Node stops after the first zstd frame, so anything around it would otherwise pass unnoticed.
+  const skippable = Buffer.from([0x50, 0x2a, 0x4d, 0x18, 1, 0, 0, 0, 0])
+  for (const extra of [Buffer.from([0]), Buffer.alloc(100_000), skippable, validZstd]) badPayloads.push(Buffer.concat([validZstd, extra]))
+  badPayloads.push(Buffer.concat([skippable, validZstd]))
   for (const bad of badPayloads) {
     const sender = channel(sendKey, receiveKey), receiver = channel(receiveKey, sendKey)
     const sealed = sender.seal(FRAME.syncZstd, bad)
@@ -292,30 +296,33 @@ test('handshake negotiates syncZstd cleanly and stays backward-compatible with u
 
 test('a non-member sending FRAME.syncZstd before welcome is cut without decompression', async () => {
   const project = testProject()
-  const pair = await socketPair()
-  try {
-    const responding = respondHandshake(pair.socket, {
-      key: project.owner, projectId: project.projectId, role: 'hub', acceptRoute: () => true,
-      admit: async () => { assert.fail('must not reach admit') },
-    }).catch(error => error)
+  // A bomb is refused either way. Only a valid frame shows whether the decompressor was reached: unpacked, it would
+  // fail as HANDSHAKE_INVALID, for not being a control message.
+  for (const payload of [zstdCompressSync(lines(200)), zstdCompressSync(Buffer.alloc(105 * 1024 * 1024))]) {
+    const pair = await socketPair()
+    try {
+      const responding = respondHandshake(pair.socket, {
+        key: project.owner, projectId: project.projectId, role: 'hub', acceptRoute: () => true,
+        admit: async () => { assert.fail('must not reach admit') },
+      }).catch(error => error)
 
-    // Perform only hello/reply manually, then send a FRAME.syncZstd zip-bomb instead of hello-confirm.
-    const { createHello, readReply } = await import('../lib/machine-handshake.js')
-    const { deriveChannel, ephemeralKey } = await import('../lib/machine-channel.js')
-    const eph = ephemeralKey()
-    const hello = createHello(project.stranger, { projectId: project.projectId, route: ROUTE, role: 'replica', ephemeral: eph.wireKey })
-    pair.client.send(JSON.stringify(hello))
-    const [rawReply] = await once(pair.client, 'message')
-    const { transcript, responder } = readReply(project.stranger, hello, JSON.parse(rawReply.toString('utf8')), { expectRole: 'hub' })
-    const rawChannel = deriveChannel(eph.privateKey, responder.ephemeral, transcript, true, PHASE_FRAMES.sync)
-    const bomb = zstdCompressSync(Buffer.alloc(105 * 1024 * 1024))
-    const closed = once(pair.client, 'close', { signal: AbortSignal.timeout(3000) })
-    pair.client.send(rawChannel.seal(FRAME.syncZstd, bomb))
-    await closed
-    const err = await responding
-    assert.equal(err.code, 'CHANNEL_INVALID')
-  } finally {
-    await pair.close()
+      // Perform only hello/reply manually, then send a FRAME.syncZstd frame instead of hello-confirm.
+      const { createHello, readReply } = await import('../lib/machine-handshake.js')
+      const { deriveChannel, ephemeralKey } = await import('../lib/machine-channel.js')
+      const eph = ephemeralKey()
+      const hello = createHello(project.stranger, { projectId: project.projectId, route: ROUTE, role: 'replica', ephemeral: eph.wireKey })
+      pair.client.send(JSON.stringify(hello))
+      const [rawReply] = await once(pair.client, 'message')
+      const { transcript, responder } = readReply(project.stranger, hello, JSON.parse(rawReply.toString('utf8')), { expectRole: 'hub' })
+      const rawChannel = deriveChannel(eph.privateKey, responder.ephemeral, transcript, true, PHASE_FRAMES.sync)
+      const closed = once(pair.client, 'close', { signal: AbortSignal.timeout(3000) })
+      pair.client.send(rawChannel.seal(FRAME.syncZstd, payload))
+      await closed
+      const err = await responding
+      assert.equal(err.code, 'CHANNEL_INVALID')
+    } finally {
+      await pair.close()
+    }
   }
 })
 
