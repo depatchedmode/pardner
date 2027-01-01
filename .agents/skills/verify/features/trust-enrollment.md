@@ -103,10 +103,10 @@ enrolls the acceptance topology through approvals.
   checks fresh authentication after tampering, session reuse after signed
   service errors, and resets during membership and removal checks.
 - **Only the records a machine lacks (#421).** `test/machine-handshake.test.js`: on
-  a socket and over HTTP a member that holds every record gets none, one that is
-  a record behind gets its group, and a first join gets them all; what a member
-  holds and is sent is always all the hub has; a claim that cannot be read gets
-  every record, and a false one does not admit anyone.
+  a socket and over HTTP a member is sent exactly the records it does not hold; a
+  claim that cannot be read gets every record, and a false one does not admit
+  anyone; a responder the machine does not know is not told what it holds; a
+  removal saved while the hub answers still stops the session.
   `test/membership-proof-limits.test.js` reopens a real replica that was away
   while another machine joined, and connects a member of a project whose history
   has passed the limit.

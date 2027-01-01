@@ -95,13 +95,13 @@ test('the exchange over a socket admits a member and offers records only after b
 
 const ids = records => [...new Set(records.map(record => record.recordId))].sort()
 
-test('a member gets only the groups of records it does not hold alike, and still judges both machines itself', async () => {
+test('a member gets only the records it does not hold, and still judges both machines itself', async () => {
   const project = testProject({ members: 40 })
   const all = project.all, extra = project.remove(project.stranger)
   for (const [name, known, least, most] of [
     ['every record, in any order', [...all].reverse(), 0, 0],
-    ['one record behind', all.slice(0, -1), 1, 20],
-    ['one record ahead', [...all, extra], 0, 20],
+    ['one record behind', all.slice(0, -1), 1, 1],
+    ['one record ahead', [...all, extra], 0, 0],
     ['a first join', [], all.length, all.length],
   ]) {
     const pair = await socketPair()
@@ -124,52 +124,90 @@ test('a member gets only the groups of records it does not hold alike, and still
   } finally { await pair.close() }
 })
 
-test('whatever either side lacks, the records a member holds and those it is sent are all the responder has', () => {
-  const record = index => ({ recordId: createHash('sha256').update(String(index)).digest('hex') })
-  const log = Array.from({ length: 6000 }, (_, index) => record(index))
+const logRecord = index => ({ recordId: createHash('sha256').update(String(index)).digest('hex') })
+
+test('whatever either side lacks, a member is sent exactly the records it does not hold', () => {
+  const log = Array.from({ length: 6000 }, (_, index) => logRecord(index))
   let seed = 1
   const random = () => (seed = seed * 48271 % 2147483647) / 2147483647
-  for (const size of [1, 2, 7, 8, 9, 64, 500, 4000, 6000]) {
+  for (const size of [1, 2, 9, 500, 4000, 6000]) {
     for (const [hubLacks, memberLacks] of [[0, 0], [0, 0.01], [0.01, 0], [0.01, 0.01], [0.5, 0.5], [0, 0.99]]) {
       const hub = log.slice(0, size).filter(() => random() >= hubLacks), member = log.slice(0, size).filter(() => random() >= memberLacks)
-      const { holds } = confirmHolding({}, member)
-      const sent = welcomeBeyond({ records: hub }, holds).records
-      const held = new Set([...member, ...sent])
-      assert.ok(hub.every(entry => held.has(entry)), `${size} records, hub lacks ${hubLacks}, member lacks ${memberLacks}`)
-      if (!hubLacks && !memberLacks) assert.equal(sent.length, 0)
+      const held = new Set(member)
+      assert.deepEqual(welcomeBeyond({ records: hub }, confirmHolding({}, member, 'a').holds, 'a').records, hub.filter(record => !held.has(record)),
+        `${size} records, hub lacks ${hubLacks}, member lacks ${memberLacks}`)
     }
   }
-  // One new record in a long history costs about one group, and naming the history stays under 24 KB however long it is.
-  const { holds } = confirmHolding({}, log.slice(0, 3999))
-  const sent = welcomeBeyond({ records: log.slice(0, 4000) }, holds).records
-  assert.ok(sent.length >= 1 && sent.length <= 30, `${sent.length} records for one new one`)
-  assert.ok(confirmHolding({}, log).holds.length < 24 * 1024)
 })
 
 /** `holds` as docs/PARDNER-CHANNEL-SPEC.md describes it, written apart from the implementation. */
-function specHolds(records, groups) {
-  const digests = Array.from({ length: groups }, (_, group) => {
-    const members = records.map(record => record.recordId).filter(id => Math.floor(Number(`0x${id.slice(0, 8)}`) * groups / 2 ** 32) === group).sort()
-    return createHash('sha256').update(`pardner/records-held/v1${JSON.stringify(members)}`).digest()
-  })
-  return Buffer.concat(digests).toString('base64url')
-}
+const specHolds = (records, session) => Buffer.from(records.map(record =>
+  createHash('sha256').update(`pardner/records-held/v1${session}${record.recordId}`).digest('hex').slice(0, 16)).join(''), 'hex').toString('base64url')
 
-test('held records are named as the channel spec says, in at most 512 groups', () => {
+test('held records are named as the channel spec says, differently in each session, and at most 8,000 of them', () => {
   const { all } = testProject({ members: 20 })
-  assert.equal(confirmHolding({}, all).holds, specHolds(all, 3))
-  assert.deepEqual(welcomeBeyond({ records: all }, specHolds(all, 512)).records, [])
-  assert.deepEqual(welcomeBeyond({ records: all }, specHolds(all, 513)).records, all, 'a longer claim is not read')
+  const { holds } = confirmHolding({}, all, 'one')
+  assert.equal(holds, specHolds(all, 'one'))
+  assert.deepEqual(welcomeBeyond({ records: all }, holds, 'one').records, [])
+  assert.deepEqual(welcomeBeyond({ records: all }, holds, 'two').records, all, 'names from another session name nothing')
+  const long = Array.from({ length: 8001 }, (_, index) => logRecord(index))
+  const most = confirmHolding({}, long, 'one').holds
+  assert.ok(most.length < 90000, 'the confirmation fits an HTTP request')
+  assert.deepEqual(welcomeBeyond({ records: long }, most, 'one').records, [long[8000]])
+  assert.deepEqual(welcomeBeyond({ records: long }, specHolds(long, 'one'), 'one').records, long, 'a longer claim is not read')
 })
 
 test('a confirmation whose held records cannot be read gets every record', () => {
   const { all } = testProject({ members: 3 })
-  const welcome = { records: all }, { holds } = confirmHolding({}, all)
-  assert.deepEqual(welcomeBeyond(welcome, holds).records, [])
-  for (const unread of [undefined, null, 5, {}, [], '', 'AAAA', holds.slice(0, -4), holds.repeat(600), '!'.repeat(holds.length)]) {
-    assert.deepEqual(welcomeBeyond(welcome, unread).records, all, String(unread).slice(0, 20))
+  const welcome = { records: all }, { holds } = confirmHolding({}, all, 'one')
+  assert.deepEqual(welcomeBeyond(welcome, holds, 'one').records, [])
+  for (const unread of [undefined, null, 5, {}, [], '', 'AAAA', holds.slice(0, -4), `${holds}!`, `!${holds}`, `${holds} `, `${holds}=`, '!'.repeat(holds.length)]) {
+    assert.deepEqual(welcomeBeyond(welcome, unread, 'one').records, all, String(unread).slice(0, 20))
   }
-  assert.equal(Object.hasOwn(confirmHolding({}, []), 'holds'), false)
+  assert.equal(Object.hasOwn(confirmHolding({}, [], 'one'), 'holds'), false)
+})
+
+test('a responder this machine does not know is not told which records it holds', async () => {
+  const project = testProject({ members: 2 })
+  for (const [responder, told] of [[project.stranger, false], [project.owner, true]]) {
+    const pair = await socketPair(), offers = []
+    try {
+      const responding = respondHandshake(pair.socket, { key: responder, projectId: project.projectId, role: 'hub', acceptRoute: () => true,
+        admit: async () => ({ records: project.all }) }).catch(() => {})
+      const opening = initiateHandshake(pair.client, { key: project.keys[0], projectId: project.projectId, route: ROUTE, role: 'replica', knownRecords: () => project.all,
+        membershipWith: offered => { offers.push(offered.length); return computeMembership([...project.all, ...offered], { projectId: project.projectId }) } })
+      if (told) await opening
+      else await assert.rejects(opening, { code: 'RESPONDER_NOT_MEMBER' })
+      await responding
+      // A responder that was told sends no records back; one that was not sends them all.
+      assert.equal(offers.at(-1), told ? 0 : project.all.length)
+    } finally { await pair.close() }
+    const { client, route } = sessions(project, { responder })
+    const { send } = client, sent = []
+    client.knownRecords = async () => project.all
+    client.send = (url, request) => { if (url === `${route}/session/confirm`) sent.push(request.body.confirm); return send(url, request) }
+    await client.request('/people').catch(() => {})
+    assert.equal(sent.length, 1)
+    assert.equal(Object.hasOwn(sent[0], 'holds'), told)
+  }
+})
+
+test('a removal saved while the responder answers a confirmation still stops the HTTP session', async () => {
+  for (const removed of [0, 1]) {
+    const project = testProject({ members: 2 })
+    const { client, requests, route } = sessions(project, { responder: project.keys[1] })
+    const { send } = client
+    let known = project.all
+    client.knownRecords = async () => known
+    client.send = async (url, request) => {
+      const answer = await send(url, request)
+      if (url === `${route}/session/confirm`) known = [...project.all, project.remove(project.keys[removed])]
+      return answer
+    }
+    await assert.rejects(client.request('/people'), { code: 'HUB_UNAVAILABLE' })
+    assert.equal(requests.length, 0)
+    assert.equal(client.current, null)
+  }
 })
 
 test('a restore cannot obtain records with a different member key or a removed pinned key', async () => {
@@ -516,10 +554,10 @@ test('both signed HTTP handshake steps require status 200 and recover on the nex
   }
 })
 
-test('an HTTP session, like a socket, is opened with only the groups of records the member lacks', async () => {
+test('an HTTP session, like a socket, is opened with only the records the member lacks', async () => {
   const project = testProject({ members: 40 })
   const all = project.all
-  for (const [known, least, most] of [[all, 0, 0], [all.slice(0, -1), 1, 20], [[], all.length, all.length]]) {
+  for (const [known, least, most] of [[all, 0, 0], [all.slice(0, -1), 1, 1], [[], all.length, all.length]]) {
     const { client } = sessions(project)
     client.knownRecords = async () => known
     let welcomed = null
