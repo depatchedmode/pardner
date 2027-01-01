@@ -238,7 +238,7 @@ class ControllerTests(unittest.TestCase):
             command.assert_not_called()
 
     def test_actor_entrypoints_reject_lifecycle_and_connection_overrides(self):
-        for args, agent in [(['client', 'up'], AGENT), (['up'], AGENT), (['--json', 'up'], AGENT), (['tasks', '--token-file', '/tmp/other'], AGENT),
+        for args, agent in [(['client', 'up'], AGENT), (['up'], AGENT), ([''], AGENT), (['--json', 'up'], AGENT), (['tasks', '--token-file', '/tmp/other'], AGENT),
                             (['tasks'], None), (['tasks'], 'unlisted-harness')]:
             with self.subTest(args=args, agent=agent), patch.object(self.control, 'status') as status:
                 with self.assertRaises(module.ControlError):

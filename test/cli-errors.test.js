@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createServer } from 'node:net'
 import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -67,6 +68,30 @@ test('pardner up and client serve refuse a directory with other files and add no
       assert.equal(result.error.message, 'Choose a fresh client directory; existing data is preserved')
       assert.deepEqual(await readdir(directory), ['notes.md'])
     }
+  })
+})
+
+test('a port another process holds is reported with the port, and nothing is left running', async () => {
+  const held = createServer()
+  await new Promise(resolve => held.listen(0, '127.0.0.1', resolve))
+  const { port } = held.address()
+  try {
+    for (const args of [['up', '--output-file', 'launch.txt'], ['client', 'serve']]) {
+      await scratch(async directory => {
+        const { result } = await cli(directory, [...args, '--http-port', String(port)], { env: { HOME: directory }, cwd: directory })
+        assert.equal(result.error.code, 'PORT_IN_USE', JSON.stringify(result.error))
+        assert.equal(result.error.message, `Port ${port} is in use by another process; choose another --http-port`)
+        assert.ok(!(await readdir(directory)).includes('client-connection.json'))
+      })
+    }
+  } finally { held.close() }
+})
+
+test('an empty command is unknown, and does not open Pardner', async () => {
+  await scratch(async directory => {
+    const { result } = await cli(directory, ['', '--output-file', 'launch.txt', '--http-port', '0'], { env: { HOME: directory }, cwd: directory })
+    assert.match(result.error.message, /^Unknown command/)
+    assert.deepEqual(await readdir(directory), [])
   })
 })
 

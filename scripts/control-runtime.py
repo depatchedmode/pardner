@@ -344,7 +344,7 @@ class Controller:
         return path
 
     def cli(self, argv, agent):
-        if not argv or argv[0].startswith('--') or argv[0] in ['client', 'up']:
+        if not argv or argv[0].startswith('--') or argv[0] in ['', 'client', 'up']:
             raise ControlUsageError('Supply a coordination command; lifecycle and client commands are not Actor entrypoints')
         if '--token-file' in argv:
             raise ControlUsageError('The control installation selects the credential of the entrypoint Actor')
