@@ -255,7 +255,7 @@ it('rejects disallowed websocket origins before the socket opens', async () => {
 })
 
 it('consumes websocket tickets after a single successful use and rejects expired tickets', async () => {
-  await withStartedServer({ wsTicketTtlMs: 25 }, async server => {
+  await withStartedServer({ wsTicketTtlMs: 1000 }, async server => {
     const ticketResponse = await fetch(httpUrl(server, '/automerge/ws-ticket'), {
       method: 'POST',
       headers: {
@@ -287,7 +287,7 @@ it('consumes websocket tickets after a single successful use and rejects expired
     })
     const secondTicket = (await secondTicketResponse.json()).ticket
 
-    await delay(40)
+    await delay(1100)
 
     const expiredConnection = await requestWebSocketUpgrade(wsUrl(server, `/?ticket=${secondTicket}`), {
       origin: 'http://allowed.example',
