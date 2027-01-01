@@ -24,12 +24,8 @@ before acknowledging a delivery.
 
 Run `node --test test/pardner-cli-workflow.test.js test/acceptance-components.test.js`
 and `npm run test:runtime`. The CLI test checks review assignment, completion, mention counts and stale task edits.
-It also checks that standalone registration creates distinct 0600 Actor credentials
-and that each Actor's ordinary operations and delivery calls continue through its
-own credential. `test/automerge-sync-server.test.js` directly asserts that an Actor
-credential cannot name another Actor for operations, pending delivery reads, claims,
-acknowledgements, releases, service administration, or registering Actors, while its own operation and
-empty-queue claim succeed.
+`test/client-cli.test.js` checks through the client that an agent's credential acts
+only as its own Actor.
 The component worker test kills deterministic workers before acknowledgement and
 after a saved effect, then inspects their durable SQLite inbox/effect counts and
 the public task context. Expected: one completed delivery/effect and no duplicate
@@ -85,9 +81,8 @@ with memory ahead of the disk. `PARDNER_WAIT_SEEDS`, `PARDNER_WAIT_FIRST_SEED` a
 `PARDNER_WAIT_STEPS` widen it. Measure a save with writes overlapping it and 0, 1, 4
 and 32 agents waiting, and a comment edit and a vein rename with agents waiting on veins
 and goals: the cost must not grow with the number waiting. Writes overlap a save when
-they arrive from a linked machine or at a standalone `pardner serve`. A local client
-sends its own one at a time. Any member can also send thousands of changes made side by
-side: measure a save of 1,000 and 5,000 of them, which must not take longer than on `main`.
+they arrive from a linked machine. A local client sends its own one at a time. Any
+member can also send thousands of changes made side by side: measure a save of 1,000 and 5,000 of them, which must not take longer than on `main`.
 
 A real-agent rehearsal is a separate requested exercise.
 

@@ -76,10 +76,7 @@ it('reports malformed responses and configuration instead of silently spinning',
   await assert.rejects(loadConfiguration(async () => Response.json({ mode: 'client', clientApiBase: 'https://other.example' })), /incomplete/)
   assert.deepEqual(await loadConfiguration(async () => Response.json({ mode: 'client', clientApiBase: '/pardner/client' })),
     { mode: 'client', clientApiBase: '/pardner/client' })
-  // A standalone service has no human board; its configuration only selects the notice. An empty one is broken (#187).
-  assert.equal((await loadConfiguration(async () => Response.json({ mode: 'standalone', workspaceId: 'workspace-a' }))).workspaceId, 'workspace-a')
-  await assert.rejects(loadConfiguration(async () => Response.json({})), /service configuration is incomplete/)
-  await assert.rejects(loadConfiguration(async () => Response.json({ workspaceId: 'workspace-a' })), /service configuration is incomplete/)
+  await assert.rejects(loadConfiguration(async () => Response.json({})), /configuration is incomplete/)
   const client = createConnection(config, { storage: { ...storage(), setItem() { throw new Error('blocked') } }, drafts: storage() })
   assert.throws(() => client.savePreferences({ view: 'board' }), /storage is unavailable/)
 })

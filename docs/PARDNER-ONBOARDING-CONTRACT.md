@@ -13,9 +13,8 @@ of completed features remains separate.
   well-formed ID; see [the client guide](PARDNER-CLIENT.md)). T3 is management
   metadata. Multiple sessions and devices share the corresponding Actor.
 - Project ID equals workspace ID. One local client owns a private registry and
-  isolated per-project runtime/storage. Existing standalone service mode remains
-  available as an agent and integration service, and existing installations are
-  preserved. People open the board only through the local client.
+  isolated per-project runtime/storage. People and agents use a project only
+  through the local client. Data of the removed standalone service is preserved.
 - New client sessions are Actor-bound. The supervisor derives authors before
   forwarding operations; ordinary API grants never allow impersonation. Keep
   replica admission separate and disclose the existing trusted full-document
@@ -53,7 +52,7 @@ of completed features remains separate.
   existing service changes must be announced to the coordinator.
 - Gamma: browser flow and components, browser connection helper, CSS, UI
   integration tests, accessibility. Own `ui-prototype/src/` and new
-  `test/client-onboarding-ui.test.js`. Preserve existing standalone UI behavior.
+  `test/client-onboarding-ui.test.js`.
 - Coordinator: `lib/client-presence.js`, its tests, integration/qualification,
   documentation and screenshots. Coordinate any backend edits after Beta's handoff.
 - Alpha's enrollment report is the accepted input for the grant lifecycle. The
@@ -67,8 +66,6 @@ worker's checkout. Report source changes and limits, not invented evidence.
 
 New local client mode serves the same UI at `/pardner/`. Its public
 `GET /pardner/config` returns `{ mode: "client", clientApiBase: "/pardner/client/v1" }`.
-Standalone services keep their existing config contract, but their `/pardner/`
-page serves no board and points people to `pardner up`.
 
 Browser calls use a remembered HttpOnly SameSite session cookie. An agent-led
 `client up` creates a short-lived single-use browser grant, opens the URL with

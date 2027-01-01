@@ -113,7 +113,7 @@ function changeLine(attribution, change, device = id => machineLabel(attribution
  * The signer line under an Activity entry: `{ text, tone }`. One part per change the entry lists (several only for
  * one operation retried on two replicas, or one record written back), then the entry's flags. For a membership
  * record the line is the record's own signature, which covers exactly the record shown, followed by any change that
- * wrote it into the board without a valid signature. Null when the service checks no signatures.
+ * wrote it into the board without a valid signature. Null without an entry or the board's attribution.
  */
 export const signerLine = safely(signerLineOf, { text: 'Its signer can’t be shown', parts: ['Its signer can’t be shown'], tone: 'flag' })
 
@@ -164,18 +164,17 @@ export const waitingLong = row => !needsReview(row) && (Array.isArray(row?.entry
 
 /** What an empty review list says: that every change is signed only when none is still waiting for a signature or being checked. */
 export function emptyReview(attribution, { filtered = false } = {}) {
-  if (!attribution) return 'This service checks no signatures.'
-  const summary = attribution.summary
-  if (summary?.activityRefreshing || summary?.review === null || summary?.notDerived > 0) return 'Changes are still being checked for review.'
+  const summary = attribution?.summary
+  if (!summary || summary.activityRefreshing || summary.review === null || summary.notDerived > 0) return 'Changes are still being checked for review.'
   // The review list holds flagged and long-waiting changes, and its counts come from a separate read.
-  const listed = (summary?.review ?? 0) + (summary?.waiting ?? 0)
+  const listed = (summary.review ?? 0) + (summary.waiting ?? 0)
   if (filtered) {
     const none = 'No changes to review match the “Performed by” filter.'
     return listed > 0 ? `${none} Choose “Any Actor” to see every change listed for review.` : none
   }
   if (listed > 0) return 'This list doesn’t show every change to review yet.'
   // `pending` counts the changes still being checked as well.
-  const outstanding = attribution.summary?.pending ?? 0
+  const outstanding = summary.pending ?? 0
   if (!outstanding) return 'Every change here is signed by a member machine.'
   return `Nothing needs review so far, but ${outstanding === 1 ? 'one change is' : `${outstanding.toLocaleString()} changes are`} still waiting for a signature or being checked.`
 }
@@ -476,8 +475,7 @@ export function newerAuthors({ fields, id: recordId, revisions = {}, activity = 
       }
       const written = (Array.isArray(activity) ? activity : []).filter(entry => entry?.kind === 'operation' && entry.key === id)
       const [entry] = written
-      // The standalone service checks no signatures: its entries are confirmed by what they record.
-      const signed = !attribution || entry?.changes?.every(change => change.state === 'signed')
+      const signed = entry?.changes?.every(change => change.state === 'signed')
       credit(written.length === 1 ? entry.shows?.actorId ?? null : null, !(written.length === 1 && !entry.review && signed && !reading), field)
     }
   }

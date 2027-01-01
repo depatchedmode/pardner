@@ -48,7 +48,7 @@ async function withHub(run, { members = 3 } = {}) {
   const hub = async (directory = join(root, 'hub')) => {
     // A long idle delay keeps each saved edit in its own chunk file, so a download has several parts.
     const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors, project, retryMs: 100, attribution: timing, compactionIdleMs: 600000 }),
-      env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
+      apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
     await server.start()
     await admitMembers(server.store, project)
     servers.push(server)

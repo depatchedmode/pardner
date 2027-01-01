@@ -426,15 +426,15 @@ describe('shared workspace operations', () => {
     })
   })
 
-  it('rejects old schemas and supports explicit first-Actor registration', async () => {
+  it('rejects old schemas, and only a registered Actor registers another', async () => {
     await withWorkspaces(async workspace => {
       const old = workspace.repo.create({ ...plain(createWorkspaceData({ genesis: testGenesis() })), schemaVersion: 11 })
       const oldBytes = save(old.doc())
       assert.throws(() => new Workspace({ repo: workspace.repo, handle: old, replicaId: 'old' }), { code: 'INCOMPATIBLE_SCHEMA' })
       assert.deepEqual(save(old.doc()), oldBytes, 'refusing schema 11 preserves its bytes')
-      const handle = workspace.repo.create(createWorkspaceData({ genesis: testGenesis() }))
+      const handle = workspace.repo.create(createWorkspaceData({ genesis: testGenesis(), actors: [{ id: 'alice', handle: 'Alice', kind: 'human' }] }))
       const fresh = new Workspace({ repo: workspace.repo, handle, replicaId: 'fresh' })
-      await command(fresh, 'actor.register', { id: 'alice', handle: 'Alice', kind: 'human' })
+      await assert.rejects(command(fresh, 'actor.register', { id: 'bob', handle: 'bob', kind: 'human' }, 'bob'), { code: 'UNKNOWN_ACTOR' })
       await command(fresh, 'actor.register', { id: 'builder', handle: 'builder', kind: 'agent' })
       assert.equal(fresh.snapshot().actors.alice.handle, 'alice')
       await assert.rejects(command(fresh, 'actor.register', { id: 'another', handle: 'alice', kind: 'agent' }), { code: 'ALREADY_EXISTS' })

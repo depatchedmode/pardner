@@ -64,8 +64,7 @@ export const MUTATIONS = [
     description: 'ackStep records the current heads without the requested-heads guards',
     find: `    case 'held': {
       expect('checking')
-      const signaturesHeld = state.signatureHeads === null || event.signatures
-      if (sameHeads(event.heads, state.heads) && event.board && signaturesHeld) {
+      if (sameHeads(event.heads, state.heads) && event.board && event.signatures) {
         return { state: { ...state, phase: 'confirming' }, actions: [{ type: 'persist' }] }
       }
       return done(true)

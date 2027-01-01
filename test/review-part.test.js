@@ -12,7 +12,6 @@ import { actorId as humanActor } from '../lib/client-identity.js'
 import { reviewView } from '../lib/client-review.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { plain } from '../lib/workspace-schema.js'
-import { WorkspaceRuntime } from '../lib/workspace-runtime.js'
 import { storageValue } from '../lib/workspace-values.js'
 import { admitMembers, hubRuntime, testProject } from '../support/machines.js'
 import { actors, eventually } from '../support/signed-hub.js'
@@ -327,18 +326,16 @@ it('the review is read from every entry whenever the Activity index may lack one
   })
 })
 
-it('asks a service of any earlier version for the whole board, and only for a part it refuses', async () => {
+it('asks a client of any earlier version for the whole board, and only for a part it refuses', async () => {
   const answers = {
-    // Knows no parts: the client refuses the parameter, the standalone service ignores it.
-    'no parts, client': () => Promise.reject(Object.assign(new Error('Unsupported query parameter'), { code: 'FORBIDDEN' })),
-    'no parts, standalone': whole => whole,
+    'no parts': () => Promise.reject(Object.assign(new Error('Unsupported query parameter'), { code: 'FORBIDDEN' })),
     'other parts': () => Promise.reject(Object.assign(new Error('Choose part=goals, veins, tasks, actors, activity'), { code: 'INVALID_ARGUMENT' })),
   }
   for (const [label, refuse] of Object.entries(answers)) {
     const whole = { doc: { activity: [], operations: {} } }, asked = []
-    const read = await readBoardPart(async path => { asked.push(path); return path.includes('?') ? refuse(whole) : whole }, 'review')
+    const read = await readBoardPart(async path => { asked.push(path); return path.includes('?') ? refuse() : whole }, 'review')
     assert.equal(read, whole.doc, label)
-    assert.deepEqual(asked, label === 'no parts, standalone' ? ['/automerge/doc?part=review'] : ['/automerge/doc?part=review', '/automerge/doc'], label)
+    assert.deepEqual(asked, ['/automerge/doc?part=review', '/automerge/doc'], label)
   }
   await assert.rejects(readBoardPart(() => Promise.reject(Object.assign(new Error('Removed'), { code: 'REVOKED' })), 'review'), { code: 'REVOKED' })
   // Every service that knows parts knows this one, so what it refuses here is a filter, and the whole board is no answer.
@@ -347,7 +344,7 @@ it('asks a service of any earlier version for the whole board, and only for a pa
   assert.deepEqual(filtered, ['/automerge/doc?part=activity&subject=x'])
 })
 
-it('answers over HTTP as the whole board does, and a service without a machine key says that it checks no signatures', async () => {
+it('answers over HTTP as the whole board does', async () => {
   await withWorkspaceServer(async ({ api, create }) => {
     await create({ title: 'Anything' })
     const { doc: part } = await api('/automerge/doc?part=review'), { doc: whole } = await api('/automerge/doc')
@@ -355,12 +352,4 @@ it('answers over HTTP as the whole board does, and a service without a machine k
     assert.deepEqual(reviewView(part, 'Board'), reviewView(whole, 'Board'))
     assert.equal(part.attribution.review.length, 1)
   })
-  const directory = await mkdtemp(join(tmpdir(), 'pardner-review-part-')), runtime = new WorkspaceRuntime({ directory, actors })
-  try {
-    await runtime.init()
-    await act(runtime, 'alice', 'task.create', { title: 'Anything' })
-    const part = await runtime.partOfDoc({ part: 'review' })
-    assert.deepEqual(reviewView(part, 'Board'), reviewView(runtime.getDoc(), 'Board'))
-    assert.match(reviewView(part, 'Board').listing, /this service checks no signatures/)
-  } finally { await runtime.close(); await rm(directory, { recursive: true, force: true }) }
 })

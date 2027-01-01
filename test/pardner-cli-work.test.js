@@ -1,6 +1,6 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cli, startCliService } from '../support/cli-resources.js'
@@ -9,34 +9,32 @@ import { encodeBoardVersion } from '../lib/board-version.js'
 import { boardTasks, boardTodos } from '../support/work-oracle.js'
 import { withWorkspaceServer } from '../support/workspace-test.js'
 
-// An Actor's tasks and open to-dos through the public CLI and a real `pardner serve`, compared with filtering the
+// An Actor's tasks and open to-dos through the public CLI and a project service, compared with filtering the
 // full board read (`/automerge/doc`) at the same board version, as the CLI did before the scoped read.
 
 async function withService(body) {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-work-'))
-  const services = [await startCliService(directory)]
-  const run = async (args, actor = 'alice') => {
-    const output = await cli(directory, [...args, ...(actor ? ['--actor', actor] : [])])
+  const actors = [['alice', 'human'], ['bob', 'human'], ['builder', 'agent'], ['reviewer', 'agent'], ['auditor', 'agent']]
+  const services = [await startCliService(directory, { actors })]
+  const run = async (args, actor) => {
+    const output = await cli(directory, args, { actor })
     assert.equal(output.code, 0, output.stdout + output.stderr)
     return output.result
   }
-  const fail = async (args, actor = 'alice') => {
-    const output = await cli(directory, [...args, ...(actor ? ['--actor', actor] : [])])
+  const fail = async (args, actor) => {
+    const output = await cli(directory, args, { actor })
     assert.equal(output.code, 1, output.stdout)
     return output.result.error
   }
   try {
-    for (const [id, kind] of [['alice', 'human'], ['bob', 'human'], ['builder', 'agent'], ['reviewer', 'agent']]) {
-      await run(['actors', 'register', id, '--handle', id, '--kind', kind])
-    }
     const board = async () => {
-      const { httpUrl, token } = JSON.parse(await readFile(join(directory, 'connection.json'), 'utf8'))
+      const { httpUrl, token } = services[0]
       return (await requestJson(httpUrl, '/automerge/doc', { token, closeConnection: true })).doc
     }
     const create = async (title, assignee, extra = []) => (await run(['task', 'create', '--title', title, '--assignee', assignee, ...extra])).result.taskId
     const restart = async () => {
       await services.pop().stop()
-      services.push(await startCliService(directory))
+      services.push(await startCliService(directory, { actors }))
     }
     await body({ directory, run, fail, board, create, restart })
   } finally {
@@ -73,7 +71,7 @@ it('pages an Actor’s tasks and to-dos through the CLI to the same result as th
     const { revisions } = await run(['show', ended])
     await run(['update', ended, '--outcome', 'completed', '--revisions', JSON.stringify({ outcome: revisions.outcome })])
 
-    // A restarted standalone service holds no operation index until a read rebuilds it.
+    // A restarted service holds no operation index until a read rebuilds it.
     await restart()
     const doc = await board()
     const version = encodeBoardVersion(doc)
@@ -170,15 +168,8 @@ it('keeps the list errors and Actor rules of the full read', { timeout: 60000 },
       assert.equal(error.code, 'NOT_FOUND')
       assert.ok(error.message.includes(reference) && error.message.includes('vein ID'), error.message)
     }
-    assert.equal((await fail(['todos'], null)).code, 'ACTOR_REQUIRED')
     // Any Actor may read another Actor's work with its own credential, as it may read the full board.
-    const file = join(directory, 'auditor.json')
-    await run(['actors', 'register', 'auditor', '--handle', 'auditor', '--kind', 'agent', '--output-file', file])
-    const read = await cli(directory, ['tasks', '--assignee', 'builder', '--token-file', file])
-    assert.equal(read.code, 0, read.stdout)
-    assert.deepEqual(read.result.tasks.map(task => task.title), ['Builder work'])
-    const refused = await cli(directory, ['tasks', '--assignee', 'builder', '--token', 'not-a-credential'])
-    assert.equal(refused.result.error.code, 'AUTH_REQUIRED')
+    assert.deepEqual((await run(['tasks', '--assignee', 'builder'], 'auditor')).tasks.map(task => task.title), ['Builder work'])
   })
 })
 
@@ -191,7 +182,7 @@ it('reads issue links without the operation index when it cannot be used, says s
     const snapshot = store.workspace.snapshot
     store.workspace.snapshot = (...args) => { snapshots++; return snapshot.apply(store.workspace, args) }
     const read = async () => {
-      const output = await cli(join(directory, 'no-connection'), ['tasks', '--assignee', 'builder', '--all', '--server', `http://127.0.0.1:${server.httpPort}`, '--token', 'test-token'])
+      const output = await cli(directory, ['tasks', '--assignee', 'builder', '--all'])
       assert.equal(output.code, 0, output.stdout + output.stderr)
       return output.result
     }
@@ -244,34 +235,34 @@ it('lists open unassigned work compactly by goal or vein with paging and shrinks
     await run(['update', endedId, '--outcome', 'completed', '--revisions', JSON.stringify({ outcome: endedRevs.outcome })])
     const otherId = (await run(['task', 'create', '--title', 'Open in other goal', '--vein', otherVein])).result.taskId
 
-    // An agent knowing only the goal ID (no --actor, no vein ID) can read pages of open unassigned work.
-    const page1 = await run(['open-work', '--goal', goalId], null)
+    // An agent knowing only the goal ID can read pages of open unassigned work.
+    const page1 = await run(['open-work', '--goal', goalId])
     assert.equal(page1.tasks.length, 100)
     assert.equal(page1.page.limit, 100)
     assert.equal(page1.page.complete, false)
     assert.equal(page1.page.index, 'none')
     assert.ok(page1.page.cursor)
-    const page2 = await run(['open-work', '--goal', goalId, '--cursor', page1.page.cursor], null)
+    const page2 = await run(['open-work', '--goal', goalId, '--cursor', page1.page.cursor])
     assert.equal(page2.tasks.length, 5)
     assert.equal(page2.page.complete, true)
     assert.equal(page2.page.cursor, null)
     assert.equal(page2.boardVersion, page1.boardVersion)
 
-    const allGoal = await run(['open-work', '--goal', goalId, '--all'], null)
+    const allGoal = await run(['open-work', '--goal', goalId, '--all'])
     assert.deepEqual(allGoal.tasks, [...page1.tasks, ...page2.tasks])
     assert.deepEqual(allGoal.tasks.map(row => row.id).sort(), [...goalTaskIds].sort())
     assert.ok(allGoal.tasks.every(row => Object.keys(row).sort().join(',') === 'id,state,title,veinIds' && row.state === 'open'))
 
     // Narrow to one vein, or read the whole board.
-    const veinPages = await pagesOf(run, ['open-work', '--vein', veinB], 20, null)
+    const veinPages = await pagesOf(run, ['open-work', '--vein', veinB], 20)
     assert.equal(veinPages.length, 3)
     assert.equal(veinPages.flatMap(page => page.tasks).length, 45)
-    const wholeBoard = await run(['open-work', '--all'], null)
+    const wholeBoard = await run(['open-work', '--all'])
     assert.equal(wholeBoard.tasks.length, 106)
     assert.ok(wholeBoard.tasks.some(row => row.id === otherId))
 
     // Existing `tasks --state open` keeps full task objects; compare serialized JSON sizes before vs after.
-    const fullOpen = await run(['tasks', '--state', 'open'], null)
+    const fullOpen = await run(['tasks', '--state', 'open'])
     const doc = await board()
     assert.equal(fullOpen.tasks.length, Object.values(doc.tasks).filter(task => task.state === 'open').length)
     assert.ok(fullOpen.tasks.some(task => task.description === description && task.revisions))
@@ -284,15 +275,15 @@ it('lists open unassigned work compactly by goal or vein with paging and shrinks
 
     // Board change invalidates cursor; bad arguments and unknown references fail cleanly.
     await run(['task', 'create', '--title', 'Arrived later', '--vein', veinA])
-    assert.equal((await fail(['open-work', '--goal', goalId, '--cursor', page1.page.cursor], null)).code, 'BOARD_CHANGED')
-    assert.equal((await fail(['open-work', '--goal', `goal-${'0'.repeat(24)}`], null)).code, 'NOT_FOUND')
-    assert.equal((await fail(['open-work', '--vein', `vein-${'0'.repeat(24)}`], null)).code, 'NOT_FOUND')
+    assert.equal((await fail(['open-work', '--goal', goalId, '--cursor', page1.page.cursor])).code, 'BOARD_CHANGED')
+    assert.equal((await fail(['open-work', '--goal', `goal-${'0'.repeat(24)}`])).code, 'NOT_FOUND')
+    assert.equal((await fail(['open-work', '--vein', `vein-${'0'.repeat(24)}`])).code, 'NOT_FOUND')
     for (const bad of [['--assignee', 'builder'], ['--state', 'open'], ['--outcome', 'none'], ['--reason', 'nope'], ['--title', 'nope']]) {
-      const refused = await fail(['open-work', ...bad], null)
+      const refused = await fail(['open-work', ...bad])
       assert.equal(refused.code, 'INVALID_ARGUMENT', bad.join(' '))
       assert.match(refused.message, /Unsupported option for open-work/)
     }
-    assert.equal((await fail(['open-work', '--all', '--limit', '10'], null)).code, 'INVALID_ARGUMENT')
+    assert.equal((await fail(['open-work', '--all', '--limit', '10'])).code, 'INVALID_ARGUMENT')
   })
 })
 
@@ -303,7 +294,7 @@ it('reads open-work without building a board snapshot', { timeout: 60000 }, asyn
     let snapshots = 0
     const snapshot = server.store.workspace.snapshot
     server.store.workspace.snapshot = (...args) => { snapshots++; return snapshot.apply(server.store.workspace, args) }
-    const output = await cli(join(directory, 'no-connection'), ['open-work', '--goal', goalId, '--server', `http://127.0.0.1:${server.httpPort}`, '--token', 'test-token'])
+    const output = await cli(directory, ['open-work', '--goal', goalId])
     assert.equal(output.code, 0, output.stdout + output.stderr)
     assert.deepEqual(output.result.tasks, [{ id: taskId, title: 'Compact task', veinIds: [veinId], state: 'open' }])
     assert.equal(snapshots, 0, 'open-work builds no board snapshot')

@@ -9,6 +9,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 import * as A from '@automerge/automerge'
 import { Repo } from '@automerge/automerge-repo'
 import AutomergeSyncServer from '../automerge-sync-server.js'
+import { actorId } from '../lib/client-identity.js'
 import { machineActor, signaturesDocumentUrl } from '../lib/change-signatures.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { admitMembers, advertiseRoutes, hubRuntime, memberAdapter, replicaRuntime, testProject } from './machines.js'
@@ -34,12 +35,14 @@ export async function eventually(check, message, timeout = 20000) {
 
 /**
  * Runs `run` with a hub, a way to open member replicas (`replica(index)`), and bare Automerge peers acting as
- * modified clients of a member machine (`bare(index)`); everything is closed and removed afterwards.
+ * modified clients of a member machine (`bare(index)`); everything is closed and removed afterwards. With `ownActors`,
+ * the board starts as a real project does: with only its owner, as the Actor the owner's machine is certified for.
  */
-export async function withHub(run, { members = 3, hubOptions = {} } = {}) {
+export async function withHub(run, { members = 3, ownActors = false, hubOptions = {} } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'pardner-signed-'))
   const project = testProject({ members })
-  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100, attribution: timing, ...hubOptions }), env: {}, apiToken: token,
+  const starting = ownActors ? [{ id: actorId(project.owner.machineId), handle: 'owner', kind: 'human', displayName: 'Owner' }] : actors
+  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors: starting, project, retryMs: 100, attribution: timing, ...hubOptions }), apiToken: token,
     httpPort: 0, wsPort: 0, logger: {} })
   const opened = []
   try {

@@ -10,7 +10,6 @@ import { deriveAll } from '../lib/change-log.js'
 import { activityView } from '../lib/activity.js'
 import { OperationError, commentView, issueLinkIndex, linkAlternatives, plain, recordState, taskState } from '../lib/workspace-schema.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
-import { WorkspaceRuntime } from '../lib/workspace-runtime.js'
 import { storageValue } from '../lib/workspace-values.js'
 import { ACTORS, ALICE, BOB, actorsOf, board, signedByActor } from '../support/activity-fixture.js'
 import { hubRuntime, projectFor } from '../support/machines.js'
@@ -239,17 +238,13 @@ function compareReads(runtime, label, ids = threadsOf(runtime)) {
   return indexed
 }
 
-const RUNTIMES = {
-  'a signing hub': directory => hubRuntime(directory, { actors: ACTORS }),
-  'a standalone service': directory => new WorkspaceRuntime({ directory, actors: ACTORS }),
-}
-
-for (const [name, open] of Object.entries(RUNTIMES)) test(`one record reads the same from the operation index as from every operation, on ${name}`, { timeout: 600000 }, async () => {
+test('one record reads the same from the operation index as from every operation', { timeout: 600000 }, async () => {
   let checked = 0, indexed = 0
   const seen = { collisions: 0, conflicts: 0, unlinked: 0, deleted: 0, merged: 0, evidence: 0 }
   for (let seed = 1; seed <= 2; seed++) {
     const root = await mkdtemp(join(tmpdir(), 'pardner-record-reads-')), directory = join(root, 'hub')
-    let runtime = await open(directory).init()
+    const open = () => hubRuntime(directory, { actors: ACTORS }).init()
+    let runtime = await open()
     try {
       const rand = random(seed), next = requests(rand)
       const all = replicas(runtime.docHandle.doc())
@@ -290,7 +285,7 @@ for (const [name, open] of Object.entries(RUNTIMES)) test(`one record reads the 
         seen.deleted += history.filter(event => event.type === 'comment.delete').length
       }
       await runtime.close()
-      runtime = await open(directory).init()
+      runtime = await open()
       compare('reopened')
     } finally {
       await runtime.close()
@@ -455,17 +450,3 @@ test('one record reads the same from the index while a save is pending, and afte
   assert.equal(compareReads(recovered, 'written again'), 3)
   assert.deepEqual(texts(recovered), ['Hello', 'Written again'])
 }))
-
-test('an agent reading a record starts no Activity work on a standalone service', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'pardner-record-reads-'))
-  const runtime = await new WorkspaceRuntime({ directory, actors: ACTORS }).init()
-  try {
-    const { result: { goalId } } = await runtime.execute({ operationId: 'goal', actorId: 'alice', type: 'goal.create', payload: { title: 'Goal' } })
-    const { result: { taskId } } = await runtime.execute({ operationId: 'task', actorId: 'alice', type: 'task.create', payload: { title: 'Task' } })
-    for (const id of [goalId, taskId]) assert.equal(read(runtime, id).history.length, 1)
-    assert.equal(Boolean(runtime.standaloneActivityRequested), false)
-  } finally {
-    await runtime.close()
-    await rm(directory, { recursive: true, force: true })
-  }
-})

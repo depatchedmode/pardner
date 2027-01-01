@@ -1186,7 +1186,7 @@ it('a change found in storage after a restart names no relayer, never the machin
   const directory = join(root, 'hub')
   const opened = []
   const serve = async () => {
-    const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors, project, retryMs: 100, attribution: unsignedTiming }), env: {}, apiToken: 'relayer-token',
+    const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors, project, retryMs: 100, attribution: unsignedTiming }), apiToken: 'relayer-token',
       httpPort: 0, wsPort: 0, logger: {} })
     opened.push(server)
     await server.start()
@@ -1268,7 +1268,6 @@ it('a change whose machine goes offline stays pending, is listed for review as p
   const { emptyReview } = await import('../ui-prototype/src/attribution.js')
   assert.equal(emptyReview({ summary: { pending: 0 } }), 'Every change here is signed by a member machine.')
   assert.equal(emptyReview({ summary: { pending: 2, checking: 1 } }), 'Nothing needs review so far, but 2 changes are still waiting for a signature or being checked.')
-  assert.equal(emptyReview(null), 'This service checks no signatures.')
 })
 
 it('a connected relayer’s missing signature becomes unattributed after the catch-up limit', { timeout: 90000 }, async () => {

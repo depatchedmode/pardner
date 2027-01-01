@@ -1,6 +1,5 @@
 import { join } from 'node:path'
 import { getHeads } from '@automerge/automerge'
-import { WorkspaceRuntime } from '../lib/workspace-runtime.js'
 import { SNAPSHOT_INCREMENTAL_RATIO, SNAPSHOT_BACKSTOP_RATIO } from '../lib/durable-repo.js'
 import { hubRuntime } from './machines.js'
 import { noise, storedChunks } from './storage-fixtures.js'
@@ -14,19 +13,17 @@ export function workspaceChunks(directory, documentId) {
 
 const bytesOf = (chunks, type) => chunks.filter(chunk => chunk.startsWith(`${type}/`)).reduce((sum, chunk) => sum + Number(chunk.split(':')[1]), 0)
 
-/** A runtime for this directory: standalone, or `signed` with the fixture project's owner key. */
-export function openRuntime(directory, { signed = false, ...options } = {}) {
-  return signed ? hubRuntime(directory, { actors: SOFT_DUE_ACTORS, ...options }) : new WorkspaceRuntime({ directory, actors: SOFT_DUE_ACTORS, ...options })
-}
+/** A runtime for this directory, signed with the fixture project's owner key. */
+export const openRuntime = (directory, options = {}) => hubRuntime(directory, { actors: SOFT_DUE_ACTORS, ...options })
 
 /**
  * A runtime directory whose board is stored soft-due: one snapshot of at least 1 KiB and loose incremental chunks of
  * at least SNAPSHOT_INCREMENTAL_RATIO and below SNAPSHOT_BACKSTOP_RATIO of it, as a board edited since its last
  * snapshot and then only read is left. `due: false` stops after the first loose chunk, below the soft ratio.
  */
-export async function seedSoftDueBoard(directory, { signed = false, due = true } = {}) {
+export async function seedSoftDueBoard(directory, { due = true } = {}) {
   // Idle compaction never fires while seeding; shutdown drops the armed timer.
-  const runtime = await openRuntime(directory, { signed, compactionIdleMs: 600_000 }).init()
+  const runtime = await openRuntime(directory, { compactionIdleMs: 600_000 }).init()
   try {
     const boardId = runtime.workspace.handle.documentId
     await runtime.execute({ operationId: 'seed-padding', actorId: 'writer', type: 'task.create', payload: { title: 'Padding', description: noise(48000) } })

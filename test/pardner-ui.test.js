@@ -1,11 +1,9 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { chromium, webkit } from 'playwright'
 import { collectPageErrors, eventually, showTaskActions, withClientReplicas, withClientWorkspace } from '../support/client-workspace.js'
-import { startCliService } from '../support/cli-resources.js'
 import { storedOperationIdFromRequest, taskIdForRequest } from '../lib/operation-identity.js'
 
 for (const engine of [chromium, webkit]) it(`switches board views by keyboard in ${engine.name()}`,
@@ -2668,27 +2666,6 @@ for (const engine of [chromium, webkit]) it(`keeps typing live while a submit re
     assert.equal(await title.inputValue(), soFar, 'every character typed after submit remains after the receipt')
     assert.equal(await title.evaluate(input => input.readOnly), false, 'the field stays editable after the receipt')
   })
-})
-
-for (const engine of [chromium, webkit]) it(`shows the standalone service page as an agent service with no board in ${engine.name()}`, { timeout: 60000 }, async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'pardner-standalone-page-'))
-  const service = await startCliService(directory)
-  const browser = await engine.launch({ headless: true })
-  try {
-    const page = await browser.newPage()
-    const errors = []
-    collectPageErrors(page, errors)
-    await page.goto(`${service.httpUrl}/pardner/`)
-    await page.getByText('This is the standalone agent and integration service, for agents and scripts on this computer. It serves no other machine.', { exact: true }).waitFor()
-    await page.getByText('People use the Pardner client: run pardner up. The client keeps its own projects, so this service’s tasks do not appear there.', { exact: true }).waitFor()
-    assert.equal(await page.locator('input, select, textarea, button').count(), 0, 'no token, pairing or Actor controls')
-    assert.equal(await page.getByRole('region', { name: /Open/ }).count(), 0, 'no board')
-    assert.deepEqual(errors, [])
-  } finally {
-    await browser.close()
-    await service.stop()
-    await rm(directory, { recursive: true, force: true })
-  }
 })
 
 for (const engine of [chromium, webkit]) it(`lists every vein ready for a verdict under Shared judgments in ${engine.name()}`, { timeout: 120000 }, async () => {

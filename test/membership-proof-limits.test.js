@@ -200,7 +200,7 @@ async function eventually(check, message, timeout = 15000) {
 /** A replica directory in `root` that joined the project through a real hub, which is then stopped. */
 async function joinedReplica(root) {
   const directory = join(root, 'replica')
-  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100 }), env: {}, apiToken: 'proof-limits',
+  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100 }), apiToken: 'proof-limits',
     httpPort: 0, wsPort: 0, logger: {} })
   try {
     await server.start()

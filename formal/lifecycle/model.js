@@ -136,7 +136,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
       { file: WORKSPACE, anchor: 'this.queue = result.catch(() => {})', note: 'replica-local execute; its own local-save barrier is the same apply() path modeled by Handle(op)' },
       { file: RUNTIME, anchor: "syncPending: !savedLocally || (this.role === 'replica' && (!sameHeads(heads, this.acknowledgedHeads) || signaturesUnacknowledged))", note: 'heads stand for the board and its signature document together; a replica edit is pending until the hub acknowledges both' },
       { file: RUNTIME, anchor: 'for (const record of missing) doc.membership[record.recordId] = storageValue(record)', note: 'a membership write-back is a local change without a request, on a replica or the hub; it only advances heads, and every acknowledgement still flushes first' },
-      { file: RUNTIME, anchor: 'if (signatures) this.startAttribution(handle, signatures)', note: 'every local change goes through boardChange, which signs exactly that change as it is made (lib/attribution.js); its signature is written to the signature document by a deferred local change that only advances the signature heads, off the acknowledgement path' },
+      { file: RUNTIME, anchor: 'this.startAttribution(handle, signatures)', note: 'every local change goes through boardChange, which signs exactly that change as it is made (lib/attribution.js); its signature is written to the signature document by a deferred local change that only advances the signature heads, off the acknowledgement path' },
     ],
     apply: state => (state.done || state.replica.r >= bounds.replicaEdits ? [] : [{ next: { ...state, replica: { ...state.replica, r: state.replica.r + 1 } } }]),
   })
@@ -163,7 +163,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
   action('ReplicaSendAck', {
     fair: false,
     maps: [
-      { file: RUNTIME, anchor: "if (this.attribution) this.attribution.guard('outbox', () => this.attribution.flushOutbox())", note: 'pending signatures are first written into the signature document (a local change that only advances its heads)' },
+      { file: RUNTIME, anchor: "this.attribution.guard('outbox', () => this.attribution.flushOutbox())", note: 'pending signatures are first written into the signature document (a local change that only advances its heads)' },
       { file: ACK_STEP, anchor: "requireValue(!event.signaturesUnwritten, 'This machine’s newest signatures are not yet in the signature document', 'SIGNATURES_UNWRITTEN')", note: 'ackStep’s begin refuses while a signature is unwritten, so no request is sent, which this unfair action already allows' },
       { file: RUNTIME, anchor: 'const requestedHeads = getHeads(this.workspace.handle.doc())', note: 'the board and signature heads are captured as one pair in the step that found the outbox empty, before the local flush; a change made during that flush is in neither' },
       { file: RUNTIME, anchor: 'const receipt = await this.requestHub(AUTOMERGE_PATHS.syncAck, {', note: 'local removal or a suspended hub route can suppress this optional request' },
@@ -215,7 +215,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
       { file: RUNTIME, anchor: 'const result = this.workspace.queue.then(() => this.gateRecords(records))', note: 'the gate joins the operation queue that closeResources drains' },
       { file: RUNTIME, anchor: 'this.hubNotes.reconcile()\n      await this.repo.flush(this.workspace.documents())', note: 'publishing a signed hub note uses the same queue. Its signature document change and flush enqueue share a turn. The private record is committed first.' },
       { file: RUNTIME, anchor: 'for (const entry of missing) doc.membership[entry.recordId] = storageValue(entry)', note: 'the gate’s change, then its flush; a refused record changes nothing' },
-      { file: RUNTIME, anchor: 'await this.repo.flush([this.workspace.handle.documentId])\n      this.attribution?.confirmOwn()', note: 'the gate’s barrier includes the signature cache likewise' },
+      { file: RUNTIME, anchor: 'await this.repo.flush([this.workspace.handle.documentId])\n      this.attribution.confirmOwn()', note: 'the gate’s barrier includes the signature cache likewise' },
       { file: RUNTIME, anchor: "throw new OperationError('STORAGE_FAILED', 'Local persistence of the membership records was not confirmed. Retry the same request.'" },
     ],
     apply: state => {
@@ -279,7 +279,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
   action('BackgroundEnqueue', {
     fair: false,
     maps: [
-      { file: RUNTIME, anchor: 'void (this.attribution?.firstPass ?? this.changeLogPass).then(() => this.compactOpenedDocuments())', note: 'the open-time arming, after initialized and the first background pass' },
+      { file: RUNTIME, anchor: 'void this.attribution.firstPass.then(() => this.compactOpenedDocuments())', note: 'the open-time arming, after initialized and the first background pass' },
       { file: RUNTIME, anchor: 'if (this.closed || this.stopController.signal.aborted) return\n    for (const documentId of this.workspace.documents()) this.repo.compactWhenIdle(documentId)', note: 'nothing is armed once closeResources began' },
       { file: REPO, anchor: 'if (this.closing || !handle?.isReady() || !entry || entry.compaction || idleCompaction.has(documentId)) return false', note: 'compactWhenIdle arms nothing while closing' },
       { file: REPO, anchor: 'if (!sameHeads(entry.heads, heads) || !worthCompacting(entry, doc, heads)) return false\n      scheduleIdleCompaction(documentId)', note: 'the same timer a save arms, only with no unsaved change' },
@@ -375,7 +375,7 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     maps: [
       { file: RUNTIME, anchor: "event = { type: 'receipt', receipt, ...observe() }", note: 'the runtime reports the reply with the session and removal facts, then performs ackStep’s check and persist actions in the same synchronous step: no await between the reply and the call to the second flush, which enqueues its save after awaiting the repo’s readiness' },
       { file: RUNTIME, anchor: "event = { type: 'held', heads, board: sameHeads(heads, requestedHeads) && hasHeads(doc, action.hubHeads), signatures: signaturesHeld }", note: 'the current board heads and whether this replica holds the hub’s reported heads for both documents' },
-      { file: ACK_STEP, anchor: 'if (sameHeads(event.heads, state.heads) && event.board && signaturesHeld) {', note: 'first guard, before the local flush; the hub’s reported heads must be held for both documents' },
+      { file: ACK_STEP, anchor: 'if (sameHeads(event.heads, state.heads) && event.board && event.signatures) {', note: 'first guard, before the local flush; the hub’s reported heads must be held for both documents' },
       { file: RUNTIME, anchor: 'if (!this.stopController.signal.aborted) this.acknowledgementError = error.message', note: 'requests with a rejected reply, including a bad response signature, do not advance acknowledged heads' },
     ],
     apply: state => {
@@ -395,8 +395,8 @@ export function createModel({ bounds = DEFAULT_BOUNDS, mutation = null } = {}) {
     maps: [
       { file: ACK_STEP, anchor: 'if (!event.removed && sameHeads(event.heads, state.heads)) {', note: 'second guard after the local flush; while still enrolled, records the requested snapshot rather than current heads' },
       { file: ACK_STEP, anchor: "return done(true, [{ type: 'record', heads: state.heads, signatureHeads: state.signatureHeads }])", note: 'the signature document’s requested snapshot likewise, never its current heads' },
-      { file: RUNTIME, anchor: "event = { type: 'persisted', ...observe(), heads: getHeads(this.workspace.handle.doc()), signatureHeads: signatures ? getHeads(signatures.doc()) : null }", note: 'the facts after the flush are read, ackStep decides and the runtime assigns in one synchronous step' },
-      { file: RUNTIME, anchor: 'this.acknowledgedHeads = action.heads\n            if (signatures) this.acknowledgedSignatureHeads = action.signatureHeads', note: 'the record action assigns exactly the snapshot ackStep returns' },
+      { file: RUNTIME, anchor: "event = { type: 'persisted', ...observe(), heads: getHeads(this.workspace.handle.doc()), signatureHeads: getHeads(signatures.doc()) }", note: 'the facts after the flush are read, ackStep decides and the runtime assigns in one synchronous step' },
+      { file: RUNTIME, anchor: 'this.acknowledgedHeads = action.heads\n            this.acknowledgedSignatureHeads = action.signatureHeads', note: 'the record action assigns exactly the snapshot ackStep returns' },
     ],
     apply: state => {
       if (state.done || state.inflight?.req !== index || state.inflight.phase !== 'flushing') return []

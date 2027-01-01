@@ -40,12 +40,11 @@ for (const [label, type, fields] of [
   })
 }
 
-it('all workspace, transport, delivery, and trace endpoints require authentication', async () => {
+it('all workspace, transport and delivery endpoints require authentication', async () => {
   await withWorkspaceServer(async ({ api }) => {
     const routes = [
       ['GET', '/automerge/doc'], ['GET', '/automerge/url'], ['GET', '/automerge/status'],
       ['GET', '/automerge/task/missing/context'], ['GET', '/automerge/deliveries'],
-      ['GET', '/automerge/trace/abc1234'], ['GET', '/automerge/github-remote'],
       ['POST', '/automerge/operations'], ['POST', '/automerge/sync-ack'], ['POST', '/automerge/ws-ticket'],
       ...['claim', 'ack', 'release'].map(action => ['POST', `/automerge/deliveries/${action}`]),
       ['POST', '/automerge/task'], ['PATCH', '/automerge/task/missing'], ['DELETE', '/automerge/comment/missing'],

@@ -10,8 +10,10 @@ import { deflateRawSync } from 'node:zlib'
 import * as A from '@automerge/automerge'
 import { chunkOrder, decodeSavedChunks } from '../lib/durable-repo.js'
 import { decodeDocument } from '../lib/first-download.js'
+import { machineKeyPem } from '../lib/machine-key.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
 import { countChanges, isIntact, readSnapshot } from '../lib/stored-chunks.js'
+import { projectFor } from '../support/machines.js'
 import { openRuntime, SOFT_DUE_ACTORS } from '../support/soft-due-board.js'
 import { fileHashes, noise, withStorage } from '../support/storage-fixtures.js'
 
@@ -20,7 +22,7 @@ const [{ id: actorId }] = SOFT_DUE_ACTORS
 
 /** What a fresh process reports about opening `directory`; `mode` is `normal`, or `full` with only `freePages` of memory left for Automerge. */
 async function openInProcess(directory, mode = 'normal', freePages = 64) {
-  const child = fork(new URL('../support/open-memory-process.js', import.meta.url), [directory, mode, String(freePages)], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
+  const child = fork(new URL('../support/open-memory-process.js', import.meta.url), [directory, mode, String(freePages), machineKeyPem(projectFor(directory).owner)], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
   const exited = once(child, 'exit')
   try {
     const [report] = await Promise.race([once(child, 'message'), exited.then(([code, signal]) => { throw new Error(`the open ended early: ${signal ?? code}`) })])

@@ -7,6 +7,7 @@
 > the historical standalone procedure; its recorded evidence is unchanged. The
 > hand-run hub and replica roles and the shared hub token it uses are retired
 > too (#199): machines now join only through the client, with machine keys.
+> `pardner serve` itself has since been removed.
 
 This is a prepared human signoff exercise, separate from automated completion.
 Use two humans and two real agents after the automated acceptance gate passes.

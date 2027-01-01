@@ -163,11 +163,11 @@ test('an enrolled replica reopened while its hub is down lists the work it saved
       headers: { Authorization: `Bearer ${operator}`, 'Content-Type': 'application/json' }, body: '{}' })
     assert.equal(grantResponse.status, 200)
     const grant = await grantResponse.json()
-    const tokenFile = join(root, 'agent-token')
-    await writeFile(tokenFile, `${grant.token}\n`, { mode: 0o600 })
+    const tokenFile = join(root, 'agent-grant.json')
     const apiBase = `${bob.client.url}/pardner/client/v1/projects/${project.id}/api`
+    await writeFile(tokenFile, JSON.stringify({ ...grant, apiBase }), { mode: 0o600 })
     const pardner = async args => {
-      const { stdout } = await promisify(execFile)(process.execPath, ['bin/pardner.js', ...args, '--server', apiBase, '--token-file', tokenFile])
+      const { stdout } = await promisify(execFile)(process.execPath, ['bin/pardner.js', ...args, '--token-file', tokenFile])
       const value = JSON.parse(stdout); assert.equal(value.success, true); return value
     }
     const tasks = await pardner(['tasks', '--assignee', actor])

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Signed changes (#197): authoring with and without signing, receive-side checking at 1, 10 and 50 changes a
+// Signed changes (#197): authoring, receive-side checking at 1, 10 and 50 changes a
 // second, a new replica's first full check, and open time, at 1,000 and 10,000 operations. Prints a Markdown
 // table and writes JSON with --json FILE. Fixture keys come from support/machines.js, never from flags or the
 // environment. Usage: node scripts/signing-benchmark.js [--sizes 1000,10000] [--json FILE]
@@ -88,29 +88,23 @@ async function author(runtime, count, seed) {
 }
 
 async function authoring(base, project, count = 40) {
-  const results = { signed: [], plain: [] }
+  const times = []
   for (const round of [0, 1]) {
-    for (const arm of round ? ['plain', 'signed'] : ['signed', 'plain']) {
-      const directory = await mkdtemp(join(tmpdir(), `pardner-bench-author-${arm}-`))
-      await cp(base, directory, { recursive: true })
-      const runtime = arm === 'signed' ? hubRuntime(directory, { actors: ACTORS, project })
-        : new WorkspaceRuntime({ directory, role: 'hub', actors: ACTORS })
-      process.stderr.write(`  ${arm} ${round}\n`)
-      await runtime.init()
-      await author(runtime, 5, 1000 + round)
-      results[arm].push(...await author(runtime, count, 2000 + round))
-      await runtime.close()
-      await rm(directory, { recursive: true, force: true })
-    }
+    const directory = await mkdtemp(join(tmpdir(), 'pardner-bench-author-'))
+    await cp(base, directory, { recursive: true })
+    const runtime = hubRuntime(directory, { actors: ACTORS, project })
+    await runtime.init()
+    await author(runtime, 5, 1000 + round)
+    times.push(...await author(runtime, count, 2000 + round))
+    await runtime.close()
+    await rm(directory, { recursive: true, force: true })
   }
-  // The signing step alone: Ed25519 and the signature cache's commit, measured inside the runtime's path.
-  return { signed: { median: median(results.signed), p90: percentile(results.signed, 0.9) }, plain: { median: median(results.plain), p90: percentile(results.plain, 0.9) },
-    overhead: median(results.signed) / median(results.plain) - 1, samples: results.signed.length }
+  return { median: median(times), p90: percentile(times, 0.9), samples: times.length }
 }
 
 /** A hub served from a copied directory: it detects the copy and waits, so the operator confirms nothing newer exists. */
 async function copiedHub(directory, project) {
-  const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors: ACTORS, project }), env: {}, apiToken: 'benchmark', httpPort: 0, wsPort: 0, logger: {} })
+  const server = new AutomergeSyncServer({ store: hubRuntime(directory, { actors: ACTORS, project }), apiToken: 'benchmark', httpPort: 0, wsPort: 0, logger: {} })
   await server.start()
   await server.store.resumeHub('operator')
   return server
@@ -223,13 +217,13 @@ async function firstCheck(base, project) {
   }
 }
 
-/** Open time in a fresh process: `init()` of a hub runtime on a copy of `base`, with or without its machine key. */
-async function openTime(base, project, signed) {
+/** Open time in a fresh process: `init()` of a hub runtime on a copy of `base`. */
+async function openTime(base, project) {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-bench-open-'))
   await cp(base, directory, { recursive: true })
   try {
     const child = fork(fileURLToPath(import.meta.url), ['--open-child'], { execArgv: ['--disable-warning=ExperimentalWarning'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
-    child.send({ directory, key: signed ? machineKeyPem(project.owner) : null })
+    child.send({ directory, key: machineKeyPem(project.owner) })
     const result = await new Promise((resolve, reject) => { child.once('message', resolve); child.once('error', reject) })
     child.kill()
     return result
@@ -239,15 +233,11 @@ async function openTime(base, project, signed) {
 async function openChild() {
   process.once('message', async ({ directory, key }) => {
     const started = performance.now()
-    const runtime = new WorkspaceRuntime({ directory, role: 'hub', actors: ACTORS, machineKey: key ? machineKeyFromPem(key) : null })
+    const runtime = new WorkspaceRuntime({ directory, role: 'hub', actors: ACTORS, machineKey: machineKeyFromPem(key) })
     await runtime.init()
     const opened = performance.now() - started
-    let checked = opened
-    if (runtime.attribution) {
-      while (runtime.attribution.summary().checking) await delay(5)
-      checked = performance.now() - started
-    }
-    process.send({ opened, checked, rss: process.memoryUsage().rss })
+    while (runtime.attribution.summary().checking) await delay(5)
+    process.send({ opened, checked: performance.now() - started, rss: process.memoryUsage().rss })
     await runtime.close()
   })
 }
@@ -280,11 +270,8 @@ async function main() {
       for (const rate of [1, 10, 50]) { process.stderr.write(`receiving ${rate}\n`); entry.receiving.push(await receiving(base, project, rate)) }
       entry.load.afterReceiving = load()
       process.stderr.write('first check\n'); entry.firstCheck = await firstCheck(base, project)
-      entry.open = { signed: [], plain: [] }
-      for (let sample = 0; sample < 3; sample++) {
-        entry.open.signed.push(await openTime(base, project, true))
-        entry.open.plain.push(await openTime(base, project, false))
-      }
+      entry.open = []
+      for (let sample = 0; sample < 3; sample++) entry.open.push(await openTime(base, project))
       entry.load.end = load()
       report.sizes[size] = entry
       process.stderr.write(`${size}: ${JSON.stringify(entry)}\n`)
@@ -301,16 +288,16 @@ async function main() {
 function table(report) {
   const ms = value => `${value.toFixed(value < 10 ? 2 : value < 100 ? 1 : 0)} ms`
   const lines = [`Node ${report.node}, ${report.cpu} (${report.cores} cores). One-minute load: ${report.loadAtStart[0]} at start, ${report.loadAtEnd[0]} at end.`, '',
-    '| Operations | Measure | Signed | Without signing | Note |', '|---|---|---|---|---|']
+    '| Operations | Measure | Result | Note |', '|---|---|---|---|']
   for (const [size, entry] of Object.entries(report.sizes)) {
     const { authoring: a, firstCheck: f, open } = entry
-    lines.push(`| ${size} | Authoring, execute to receipt (median / p90) | ${ms(a.signed.median)} / ${ms(a.signed.p90)} | ${ms(a.plain.median)} / ${ms(a.plain.p90)} | ${(a.overhead * 100).toFixed(1)}% on the median, ${a.samples} samples per arm, load ${entry.load.afterAuthoring[0]} |`)
+    lines.push(`| ${size} | Authoring, execute to receipt (median / p90) | ${ms(a.median)} / ${ms(a.p90)} | ${a.samples} samples, load ${entry.load.afterAuthoring[0]} |`)
     for (const r of entry.receiving) {
-      lines.push(`| ${size} | Receive and check at ${r.rate}/s | ${r.changes - r.unsigned} of ${r.changes} attributed; check ${ms(r.checkMsPerChange)} per change (${(r.budgetShare * 100).toFixed(2)}% of the budget${r.scanMsPerChange === undefined ? '' : `; deriving its entry in the step that applies it ${ms(r.scanMsPerChange)} of it`}) | — | writer achieved ${r.achieved.toFixed(1)}/s; hub sees a change ${ms(r.seenAfter)} after it is written; pending ${ms(r.unattributedWindow.median)} median, ${ms(r.unattributedWindow.max)} worst |`)
+      lines.push(`| ${size} | Receive and check at ${r.rate}/s | ${r.changes - r.unsigned} of ${r.changes} attributed; check ${ms(r.checkMsPerChange)} per change (${(r.budgetShare * 100).toFixed(2)}% of the budget${r.scanMsPerChange === undefined ? '' : `; deriving its entry in the step that applies it ${ms(r.scanMsPerChange)} of it`}) | writer achieved ${r.achieved.toFixed(1)}/s; hub sees a change ${ms(r.seenAfter)} after it is written; pending ${ms(r.unattributedWindow.median)} median, ${ms(r.unattributedWindow.max)} worst |`)
     }
-    lines.push(`| ${size} | New replica: open, then first full check | open ${ms(f.opened)}; all ${f.signed} of ${f.changes} checked in ${ms(f.checkWall)} after it (${ms(f.checkCpu)} CPU) | — | ${f.slices} slices, longest ${ms(f.longestSlice)}; changes still unchecked, sampled: ${f.progress.join(', ')} |`)
-    const openMs = arm => median(open[arm].map(sample => sample.opened))
-    lines.push(`| ${size} | Open (init), median of 3 fresh processes | ${ms(openMs('signed'))} (checked by ${ms(median(open.signed.map(sample => sample.checked)))}) | ${ms(openMs('plain'))} | delta ${ms(openMs('signed') - openMs('plain'))}, load ${entry.load.end[0]} |`)
+    lines.push(`| ${size} | New replica: open, then first full check | open ${ms(f.opened)}; all ${f.signed} of ${f.changes} checked in ${ms(f.checkWall)} after it (${ms(f.checkCpu)} CPU) | ${f.slices} slices, longest ${ms(f.longestSlice)}; changes still unchecked, sampled: ${f.progress.join(', ')} |`)
+    const middle = field => ms(median(open.map(sample => sample[field])))
+    lines.push(`| ${size} | Open (init), median of 3 fresh processes | ${middle('opened')} (checked by ${middle('checked')}) | load ${entry.load.end[0]} |`)
   }
   return `${lines.join('\n')}\n`
 }

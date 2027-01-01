@@ -7,8 +7,8 @@ import { cli, startCliService } from '../support/cli-resources.js'
 
 it('pursues a goal through veins and tasks with the public CLI', { timeout: 30000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-veins-'))
-  const service = await startCliService(directory)
-  const attempt = (args, actor = 'alice') => cli(directory, [...args, '--actor', actor])
+  const service = await startCliService(directory, { actors: [['alice', 'human'], ['builder', 'agent']] })
+  const attempt = (args, actor = 'alice') => cli(directory, args, { actor })
   const run = async (args, actor) => {
     const output = await attempt(args, actor)
     assert.equal(output.code, 0, output.stdout + output.stderr)
@@ -16,8 +16,6 @@ it('pursues a goal through veins and tasks with the public CLI', { timeout: 3000
     return output.result
   }
   try {
-    await run(['actors', 'register', 'alice', '--handle', 'alice', '--kind', 'human'])
-    await run(['actors', 'register', 'builder', '--handle', 'builder', '--kind', 'agent'])
 
     const aimless = await attempt(['vein', 'create', '--title', 'Aimless'])
     assert.notEqual(aimless.code, 0)
@@ -66,14 +64,13 @@ it('pursues a goal through veins and tasks with the public CLI', { timeout: 3000
 async function withAlice(test) {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-veins-'))
   const service = await startCliService(directory)
-  const attempt = args => cli(directory, [...args, '--actor', 'alice'])
+  const attempt = args => cli(directory, args)
   const run = async args => {
     const output = await attempt(args)
     assert.equal(output.code, 0, output.stdout + output.stderr)
     return output
   }
   try {
-    await run(['actors', 'register', 'alice', '--handle', 'alice', '--kind', 'human'])
     await test({ attempt, run })
   } finally {
     await service.stop()

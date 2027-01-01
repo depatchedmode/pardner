@@ -55,7 +55,7 @@ async function fixture(t) {
   const run = (command, action, options = {}) => runCommand([
     ...command === 'up' ? ['up'] : ['client', command], ...action ? [action] : [], '--data', data,
     ...Object.entries(options).flatMap(([key, value]) => ['--' + key, value]),
-  ], process.env, system)
+  ], system)
   const manage = action => run('autostart', action)
   const up = options => run('up', null, { 'output-file': output, ...options })
   const connection = async () => JSON.parse(await readFile(join(data, 'client-connection.json'), 'utf8'))
@@ -74,7 +74,7 @@ async function fixture(t) {
 test('autostart validates the action and flags, and directs unsupported systems to systemd', async t => {
   const { system, data } = await fixture(t)
   for (const args of [[], ['bad'], ['on', 'off'], ['status', '--name', 'Amy']]) {
-    await assert.rejects(runCommand(['client', 'autostart', ...args, '--data', data], process.env, system), { code: 'INVALID_ARGUMENT' })
+    await assert.rejects(runCommand(['client', 'autostart', ...args, '--data', data], system), { code: 'INVALID_ARGUMENT' })
   }
   await assert.rejects(runClientCommand('autostart', { data: tmpdir() }, 'on', { platform: 'linux' }),
     { code: 'UNSUPPORTED_PLATFORM', message: /systemd.*PARDNER-HUB-SERVICE/ })

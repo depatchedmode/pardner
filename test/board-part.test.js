@@ -18,6 +18,7 @@ import { plain, recordState } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
 import { Workspace } from '../lib/workspace.js'
 import { ALICE, BOB, everyOperation, run } from '../support/activity-fixture.js'
+import { agentGrant, startClientFront } from '../support/client-front.js'
 import { hubRuntime } from '../support/machines.js'
 import { eventually, relay, unsignedTiming, withHub, writeTask } from '../support/signed-hub.js'
 import { withWorkspaceServer } from '../support/workspace-test.js'
@@ -107,49 +108,43 @@ it('every part shows exactly the maps the whole board shows, over concurrent edi
   assert.ok(conflicts > 20 && unreadable > 50 && branches > 20, `the boards were too ordinary: ${JSON.stringify({ conflicts, unreadable, branches })}`)
 })
 
-/**
- * What an older service answers, in front of a current one: the standalone service ignores `part`, and the client
- * refuses it. `asked` lists the board reads that arrived.
- */
-async function olderService(target, kind) {
+/** A client from an older version, in front of a current one: it refuses `part`. `asked` lists the board reads that arrived. */
+async function olderClient({ url: target, apiBase }) {
   const asked = []
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, target)
     if (url.pathname.endsWith('/automerge/doc')) {
       asked.push(url.search)
-      if (kind === 'client' && url.search) {
+      if (url.search) {
         return res.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify({ code: 'FORBIDDEN', error: 'Unsupported query parameter' }))
       }
-      url.search = ''
     }
     const answer = await fetch(url, { headers: { Authorization: req.headers.authorization } })
     res.writeHead(answer.status, { 'Content-Type': 'application/json' }).end(await answer.text())
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  return { url: `http://127.0.0.1:${server.address().port}`, asked, close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections() }) }
+  return { apiBase: apiBase.replace(target, `http://127.0.0.1:${server.address().port}`), asked, close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections() }) }
 }
 
 /** What a command prints, or the error it prints; the service status some print beside a list changes by itself. */
-async function printed(args, url, token) {
+async function printed(args, grant) {
   try {
-    const { status: _status, ...result } = await runCommand([...args, '--server', url, '--token', token], {})
+    const { status: _status, ...result } = await runCommand([...args, ...grant])
     return result
   } catch (error) { return { code: error.code, message: error.message, details: error.details ?? null } }
 }
 
-/** Every command prints the same from a part as from the whole board, as an older service of each kind answers. */
-async function compareCommands(url, token, commands, label) {
-  const standalone = await olderService(url, 'standalone'), client = await olderService(url, 'client')
+/** Every command prints the same from a part as from the whole board, which is all an older client has. */
+async function compareCommands(front, directory, commands, label) {
+  const older = await olderClient(front)
+  const [current, before] = await Promise.all([front, older].map(({ apiBase }) => agentGrant(directory, 'alice', { apiBase })))
   try {
     for (const args of commands) {
-      const whole = await printed(args, standalone.url, token)
-      const part = await printed(args, url, token)
-      same(part, whole, `${label}: ${args.join(' ')}`)
-      const wholeReads = client.asked.filter(search => !search).length
-      same(await printed(args, client.url, token), whole, `${label}: ${args.join(' ')} against an older client`)
-      assert.equal(client.asked.filter(search => !search).length, wholeReads + 1, `${args.join(' ')} reads the whole board once from an older client`)
+      const wholeReads = older.asked.filter(search => !search).length
+      same(await printed(args, current), await printed(args, before), `${label}: ${args.join(' ')}`)
+      assert.equal(older.asked.filter(search => !search).length, wholeReads + 1, `${args.join(' ')} reads the whole board once from an older client`)
     }
-  } finally { await standalone.close(); await client.close() }
+  } finally { await older.close() }
 }
 
 const compareActivity = async (store, filters, label) => {
@@ -166,7 +161,7 @@ const compareActivity = async (store, filters, label) => {
 
 it('every command prints from a part exactly what it printed from the whole board: conflicts, flagged and unsigned changes, unreadable records, straight after an edit and after a reopen', { timeout: 300000 }, async () => {
   await withHub(async ({ root, project, server, replica, bare }) => {
-    const hub = server.store, url = `http://127.0.0.1:${server.httpPort}`, token = 'signed-changes-token'
+    const hub = server.store, front = await startClientFront(server, root)
     const chance = random(20)
     const act = async (runtime, type, payload, actorId = 'alice') => (await runtime.execute({ operationId: randomUUID(), actorId, type, payload })).result
     const link = await relay(server)
@@ -193,7 +188,7 @@ it('every command prints from a part exactly what it printed from the whole boar
       }
       await settled(hub)
       assert.ok(hub.activityIndex.page({ actor: owner }).entries.length, 'the owner signed no membership record')
-      await compareCommands(url, token, commands, 'an ordinary board')
+      await compareCommands(front, root, commands, 'an ordinary board')
       await everywhere(hub, 'an ordinary board')
 
       // Both machines edit the same fields while they are apart.
@@ -209,7 +204,7 @@ it('every command prints from a part exactly what it printed from the whole boar
       link.restore()
       await eventually(() => Object.values(hub.getDoc().tasks).filter(task => Object.keys(task.conflicts).length).length >= 4, 'the edits never met')
       await settled(hub); await settled(other)
-      await compareCommands(url, token, commands, 'conflicting edits')
+      await compareCommands(front, root, commands, 'conflicting edits')
       await everywhere(hub, 'conflicting edits'); await everywhere(other, 'conflicting edits, on the replica')
 
       // A member machine writes as another person's Actor, sends changes it never signs, and writes over records.
@@ -219,11 +214,11 @@ it('every command prints from a part exactly what it printed from the whole boar
       await sign(writeTask(member, 'Written as someone else').hash)
       const unsigned = writeTask(member, 'Never signed')
       await eventually(() => A.hasHeads(hub.docHandle.doc(), [unsigned.hash]), 'never arrived')
-      await compareCommands(url, token, commands, 'an unsigned change')
+      await compareCommands(front, root, commands, 'an unsigned change')
       await eventually(() => hub.attribution.stateOf(unsigned.hash).state === 'unattributed', 'never given up on')
       await settled(hub)
       assert.ok(hub.getDoc().activity.filter(entry => entry.review).length >= 2, 'nothing is in review')
-      await compareCommands(url, token, commands, 'changes in review')
+      await compareCommands(front, root, commands, 'changes in review')
       for (let round = 0; round < 8; round++) {
         const before = A.getHeads(member.board.doc())
         member.board.update(doc => vandalise(doc, chance, A.getActorId(doc)))
@@ -238,9 +233,9 @@ it('every command prints from a part exactly what it printed from the whole boar
       await eventually(() => hub.attribution.summary().pending === 0, 'changes are still pending')
       await settled(hub)
       assert.ok(hub.getDoc().unreadable.length >= 3)
-      await compareCommands(url, token, commands, 'unreadable records')
+      await compareCommands(front, root, commands, 'unreadable records')
       await everywhere(hub, 'unreadable records')
-    } finally { await link.close() }
+    } finally { await link.close(); await front.close() }
 
     // Reopened from disk, before and after its index is current.
     await server.stop()
@@ -391,18 +386,17 @@ it('reads one list once while the board stays the same, and again as soon as it 
   })
 })
 
-it('the standalone service answers parts as its whole board does, from the first read, and refuses a part it does not know', { timeout: 60000 }, async () => {
-  await withWorkspaceServer(async ({ server, api, operation, create, update }) => {
+it('the project service answers parts as its whole board does, from the first read, and refuses a part it does not know', { timeout: 60000 }, async () => {
+  await withWorkspaceServer(async ({ directory, server, front, api, operation, create, update }) => {
     const taskId = await create({ title: 'Shared', assignee: 'builder' })
     await operation('comment.add', { taskId, text: 'Look, @builder' })
     await update(taskId, { priority: 'p1' })
     const commands = [['tasks'], ['actors', 'list'], ['activity', '--limit', '2'], ['activity', '--actor', 'alice'], ['diff', taskId], ['timeline', '--task', taskId], ['trace', 'task', taskId], ['mentions', 'pickups'],
       // IDs too long for the service to take as a filter, or for an address once encoded.
       ...['x'.repeat(5000), '🧭'.repeat(3000)].flatMap(id => [['timeline', '--task', id], ['trace', 'task', id], ['mentions', 'pickups', '--task', id]])]
-    const url = `http://127.0.0.1:${server.httpPort}`
-    await compareCommands(url, 'test-token', commands, 'before the index is built')
+    await compareCommands(front, directory, commands, 'before the index is built')
     await eventually(() => server.store.activityIndex.valid && !server.store.activityIndex.dirty.size, 'the index was never built')
-    await compareCommands(url, 'test-token', commands, 'standalone')
+    await compareCommands(front, directory, commands, 'from the index')
     await update(taskId, { priority: 'p2' })
     await compareActivity(server.store, { subject: taskId }, 'straight after an edit')
     for (const query of ['part=everything', 'part=__proto__', 'part=', 'part=activity&limit=0', 'part=tasks&part=goals']) {
@@ -425,11 +419,13 @@ it('looks an Actor up again when --actor comes to name another between the two r
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ success: true, doc }))
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-actor-lookup-'))
   try {
-    const { activity } = await runCommand(['activity', '--actor', 'builder', '--server', `http://127.0.0.1:${server.address().port}`, '--token', 'x'], {})
+    const grant = await agentGrant(directory, 'one', { apiBase: `http://127.0.0.1:${server.address().port}/pardner/client/v1/projects/${'a'.repeat(64)}/api` })
+    const { activity } = await runCommand(['activity', '--actor', 'builder', ...grant])
     assert.deepEqual(activity.map(item => item.entry), ['change-of-two'])
     assert.deepEqual(asked, ['part=actors', 'part=activity&performer=one&limit=20', 'part=activity'])
-  } finally { server.close(); server.closeAllConnections() }
+  } finally { server.close(); server.closeAllConnections(); await rm(directory, { recursive: true, force: true }) }
 })
 
 it('asks an older client again only when it refuses the part, and passes every other failure on', async () => {

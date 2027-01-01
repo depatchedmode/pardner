@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import * as A from '@automerge/automerge'
 import { runCommand } from '../lib/cli.js'
+import { agentGrant, startClientFront } from '../support/client-front.js'
 import { reviewView } from '../lib/client-review.js'
 import { shardOf, signChange } from '../lib/change-signatures.js'
 import { Workspace } from '../lib/workspace.js'
@@ -103,9 +104,11 @@ it('each top-level key replaced by a value of the wrong kind leaves the board, A
     await step('task.branch', { taskId, name: 'experiment' })
     const member = await bare(1)
     await eventually(() => A.hasHeads(member.board.doc(), A.getHeads(hub.docHandle.doc())), 'the member never synced')
-    const cli = args => runCommand([...args, '--server', `http://127.0.0.1:${server.httpPort}`, '--token', 'signed-changes-token'], {})
+    await startClientFront(server, server.store.directory)
+    const grant = await agentGrant(server.store.directory, 'builder')
+    const cli = args => runCommand([...args, ...grant])
     const reads = [['tasks'], ['goals'], ['veins'], ['actors', 'list'], ['show', taskId], ['comments', taskId], ['goal', 'show', goalId], ['vein', 'show', veinId],
-      ['activity', '--limit', '5'], ['timeline', '--limit', '5'], ['diff', taskId], ['trace', 'task', taskId], ['branches', taskId], ['status'], ['mentions', 'pending', '--actor', 'builder']]
+      ['activity', '--limit', '5'], ['timeline', '--limit', '5'], ['diff', taskId], ['trace', 'task', taskId], ['branches', taskId], ['status'], ['mentions', 'pending']]
     /** Writes `change` on the member's board as one change, signed by its machine; returns once the hub has checked it. */
     const write = async change => {
       member.board.change(change)

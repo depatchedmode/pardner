@@ -2,7 +2,7 @@
 // Board open benchmark (#209). Synthetic data only: one seeded fixture is built with a machine key, so every change
 // is signed, and every timed open runs in a new process against a fresh copy of it.
 //
-//   node scripts/bench-open.js [--sizes 10000] [--runs 5] [--modes standalone,signed,signed-cold]
+//   node scripts/bench-open.js [--sizes 10000] [--runs 5] [--modes signed,signed-cold]
 //     [--baseline DIR]     also open with the lib/ of another checkout (for example a worktree of origin/main): arm "before"
 //     [--arm NAME=DIR]     likewise, under any name, and repeatable: for trying a change without committing it
 //     [--upstream]         also open this checkout with the pinned upstream loader restored: arm "upstream"
@@ -13,9 +13,8 @@
 //                          open then measures the compacted store, and the sample keeps the first open as `prepass`
 //     [--json FILE]        write every sample and the summaries
 //
-// Modes: `standalone` opens without a machine key, as `pardner serve` does; `signed` opens as the machine that
-// wrote the board, with its signature cache; `signed-cold` removes that cache first, so every signature is checked
-// and every Activity entry derived again after the board opens.
+// Modes: `signed` opens as the machine that wrote the board, with its signature cache; `signed-cold` removes that
+// cache first, so every signature is checked and every Activity entry derived again after the board opens.
 import { execFileSync, spawn } from 'node:child_process'
 import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { cpus, loadavg, tmpdir, totalmem } from 'node:os'
@@ -30,7 +29,7 @@ const here = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const args = process.argv.slice(2)
 const option = (name, fallback = null) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback)
 const SEED = 209
-const MODES = ['standalone', 'signed', 'signed-cold']
+const MODES = ['signed', 'signed-cold']
 const ACTORS = Array.from({ length: 4 }, (_, i) => ({ id: `actor-${i}`, handle: `actor${i}`, kind: i < 2 ? 'human' : 'agent' }))
 const SIGNATURE_CACHE_FILE = 'signatures.sqlite'
 const uptime = () => execFileSync('uptime', { encoding: 'utf8' }).trim()
@@ -171,7 +170,6 @@ async function openWorker({ directory, mode, project, checkout, upstream, prepas
   }
   timed(WorkspaceRuntime.prototype, 'adoptActor', handle => `actor.${documentName(handle.documentId)}`)
   timed(WorkspaceRuntime.prototype, 'startAttribution', 'attribution')
-  timed(WorkspaceRuntime.prototype, 'startChangeLog', 'attribution')
   timed(WorkspaceRuntime.prototype, 'harvestRecords', 'harvest')
   timed(DurableRepo.prototype, 'flush', 'flush')
   timed(ChangeAttribution.prototype, 'indexBoard', 'attribution.index')
@@ -184,9 +182,8 @@ async function openWorker({ directory, mode, project, checkout, upstream, prepas
   timed(ChangeAttribution.prototype, 'restoreMissing', 'repair')
   timed(ChangeAttribution.prototype, 'resolveConflictedShards', 'shards')
 
-  const signed = mode !== 'standalone'
   if (mode === 'signed-cold') for (const suffix of ['', '-wal', '-shm']) await rm(join(directory, `${SIGNATURE_CACHE_FILE}${suffix}`), { force: true })
-  const key = signed ? machineKeyFromPem(JSON.parse(await readFile(project, 'utf8')).owner) : null
+  const key = machineKeyFromPem(JSON.parse(await readFile(project, 'utf8')).owner)
   const savedBytes = await bytes(join(directory, 'repo'))
   const loadBefore = load(), uptimeBefore = uptime()
   const cpu = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000 }
@@ -209,9 +206,7 @@ async function openWorker({ directory, mode, project, checkout, upstream, prepas
     // What main does after the board is open: check signatures and derive Activity, in slices.
     stage = 'background'
     const attribution = runtime.attribution
-    const settled = () => (attribution
-      ? !attribution.queue.length && !attribution.repairs.size && !attribution.resolveShards.size && attribution.log.complete && !attribution.log.unsaved.length && !attribution.workTimer
-      : runtime.changeLog.complete)
+    const settled = () => !attribution.queue.length && !attribution.repairs.size && !attribution.resolveShards.size && attribution.log.complete && !attribution.log.unsaved.length && !attribution.workTimer
     const backgroundAt = performance.now(), backgroundCpu = cpu()
     while (!settled()) {
       if (performance.now() - backgroundAt > 900000) throw new Error('background checking did not settle in 15 minutes')
@@ -219,8 +214,8 @@ async function openWorker({ directory, mode, project, checkout, upstream, prepas
     }
     const background = { wallMs: performance.now() - backgroundAt, cpuMs: cpu() - backgroundCpu, afterOpenMs: performance.now() - started - openMs,
       workSlices: workSlices.length, workMs: workSlices.reduce((sum, ms) => sum + ms, 0), longestWorkSliceMs: Math.max(0, ...workSlices),
-      deriveSlices: deriveSlices.length, longestDeriveSliceMs: Math.max(0, ...deriveSlices), verifications: attribution?.verifications ?? 0,
-      summary: attribution ? (({ changes, signed, pending, unattributed, checking }) => ({ changes, signed, pending, unattributed, checking }))(attribution.summary()) : null,
+      deriveSlices: deriveSlices.length, longestDeriveSliceMs: Math.max(0, ...deriveSlices), verifications: attribution.verifications,
+      summary: (({ changes, signed, pending, unattributed, checking }) => ({ changes, signed, pending, unattributed, checking }))(attribution.summary()),
       activityEntries: runtime.getDoc().activity.length }
     const peakRssSettled = rss()
 
@@ -229,7 +224,7 @@ async function openWorker({ directory, mode, project, checkout, upstream, prepas
       // settles (it did so first: it awaited the same promise during init), and each fires after the idle delay.
       stage = 'compaction'
       const compactionAt = performance.now()
-      await (runtime.attribution?.firstPass ?? runtime.changeLogPass)
+      await attribution.firstPass
       const armed = [...(runtime.repo.idleCompactionTimers?.keys() ?? [])].map(documentName)
       const compacted = name => compactions.some(compaction => compaction.document === name)
       while (!armed.every(compacted)) {

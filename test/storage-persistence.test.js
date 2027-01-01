@@ -160,10 +160,11 @@ describe('local persistence qualification', () => {
 
 it('reopening preserves upstream heads and board views across kills during and immediately after open', { timeout: 20000 }, async () => {
   const { Repo } = await import('@automerge/automerge-repo')
-  const { WorkspaceRuntime } = await import('../lib/workspace-runtime.js')
+  const { hubRuntime, projectFor } = await import('../support/machines.js')
+  const { machineKeyPem } = await import('../lib/machine-key.js')
   const { Workspace } = await import('../lib/workspace.js')
   await withStorage(async directory => {
-    const runtime = await new WorkspaceRuntime({ directory, actors: [{ id: 'writer', handle: 'writer', kind: 'human' }] }).init()
+    const runtime = await hubRuntime(directory, { actors: [{ id: 'writer', handle: 'writer', kind: 'human' }] }).init()
     let expected, url
     try {
       for (let index = 0; index < 20; index++) {
@@ -175,9 +176,9 @@ it('reopening preserves upstream heads and board views across kills during and i
       expected = runtime.getDoc()
       url = runtime.docHandle.url
     } finally { await runtime.close() }
-    // Independent upstream loader, against identical persisted chunks. Activity is the runtime's own derivation
-    // from each change, not part of the stored board, so only the reopened runtime below is compared on it.
-    const { activity, ...board } = expected
+    // Independent upstream loader, against identical persisted chunks. Activity and who signed are the runtime's own
+    // derivation from each change, not part of the stored board, so only the reopened runtime below is compared on them.
+    const { activity, attribution: _signers, ...board } = expected
     assert.ok(activity.length >= 40, 'every operation has an Activity entry')
     const upstream = new Repo({ storage: new NodeFSStorageAdapter(join(directory, 'repo')) })
     try {
@@ -186,7 +187,7 @@ it('reopening preserves upstream heads and board views across kills during and i
       assert.deepEqual(workspace.snapshot(), board)
     } finally { await upstream.shutdown() }
     for (const phase of ['during', 'after', 'derived', 'after']) {
-      const child = fork(new URL('../support/open-process.js', import.meta.url), [directory, phase],
+      const child = fork(new URL('../support/open-process.js', import.meta.url), [directory, machineKeyPem(projectFor(directory).owner), phase],
         { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
       try {
         const [message] = await once(child, 'message', { signal: AbortSignal.timeout(8000) })
@@ -194,7 +195,7 @@ it('reopening preserves upstream heads and board views across kills during and i
         if (phase === 'during') assert.equal(message.type, 'opening')
         else {
           // The board is whole the moment it opens; its Activity follows once every change is derived again.
-          const { activity: _partial, ...opened } = message.snapshot
+          const { activity: _partial, attribution: _pending, ...opened } = message.snapshot
           assert.deepEqual(opened, board)
           assert.equal(message.status.savedLocally, true)
           if (phase === 'derived') {
@@ -511,10 +512,10 @@ it('refuses to open a document with a damaged stored chunk and leaves every chun
 })
 
 it('does not start a board whose stored chunk is damaged, leaves its stored documents as they were, and starts it once the chunk is restored', { timeout: 30000 }, async () => {
-  const { WorkspaceRuntime } = await import('../lib/workspace-runtime.js')
+  const { hubRuntime } = await import('../support/machines.js')
   const actors = [{ id: 'writer', handle: 'writer', kind: 'human' }]
   await withStorage(async directory => {
-    const runtime = await new WorkspaceRuntime({ directory, actors }).init()
+    const runtime = await hubRuntime(directory, { actors }).init()
     let documentId
     try {
       for (let index = 0; index < 12; index++) {
@@ -531,11 +532,11 @@ it('does not start a board whose stored chunk is damaged, leaves its stored docu
     await fs.writeFile(file, damaged)
     const before = await fileHashes(join(directory, 'repo'))
 
-    await assert.rejects(new WorkspaceRuntime({ directory }).init(), /failed validation and was not opened/)
+    await assert.rejects(hubRuntime(directory).init(), /failed validation and was not opened/)
     assert.deepEqual(await fileHashes(join(directory, 'repo')), before)
 
     await fs.writeFile(file, intact)
-    const restored = await new WorkspaceRuntime({ directory }).init()
+    const restored = await hubRuntime(directory).init()
     try {
       assert.equal(Object.keys(restored.getDoc().tasks).length, 12)
       assert.equal(restored.status().savedLocally, true)
@@ -546,7 +547,7 @@ it('does not start a board whose stored chunk is damaged, leaves its stored docu
 it('does not start a signed board whose signature document has a damaged chunk, and starts it once the chunk is restored', { timeout: 30000 }, async t => {
   const { openRuntime, SOFT_DUE_ACTORS } = await import('../support/soft-due-board.js')
   await withStorage(async directory => {
-    const runtime = await openRuntime(directory, { signed: true }).init()
+    const runtime = await openRuntime(directory).init()
     let boardId, signaturesId
     try {
       for (let index = 0; index < 3; index++) {
@@ -578,7 +579,7 @@ it('does not start a signed board whose signature document has a damaged chunk, 
       return opening.finally(() => { setImmediate(releaseBoardRead.resolve) })
     })
 
-    await assert.rejects(openRuntime(directory, { signed: true }).init(), error => {
+    await assert.rejects(openRuntime(directory).init(), error => {
       assert.equal(error.code, 'DAMAGED_STORAGE')
       assert.match(error.message, new RegExp(`^Stored document ${signaturesId} failed validation and was not opened`))
       return true
@@ -587,7 +588,7 @@ it('does not start a signed board whose signature document has a damaged chunk, 
 
     // The failed open released the directory's lease: the same directory opens once the chunk is restored.
     await fs.writeFile(file, intact)
-    const restored = await openRuntime(directory, { signed: true }).init()
+    const restored = await openRuntime(directory).init()
     try {
       assert.equal(Object.keys(restored.getDoc().tasks).length, 3)
       assert.equal(restored.status().savedLocally, true)
@@ -598,7 +599,7 @@ it('does not start a signed board whose signature document has a damaged chunk, 
 it('gives the board and its signature document one shared deadline, so a slow board decode does not use up the second\'s', { timeout: 30000 }, async () => {
   const { openRuntime, SOFT_DUE_ACTORS } = await import('../support/soft-due-board.js')
   await withStorage(async directory => {
-    const runtime = await openRuntime(directory, { signed: true }).init()
+    const runtime = await openRuntime(directory).init()
     let boardId
     try {
       await runtime.execute({ operationId: 'deadline', actorId: SOFT_DUE_ACTORS[0].id, type: 'task.create', payload: { title: 'Deadline' } })
@@ -618,7 +619,7 @@ it('gives the board and its signature document one shared deadline, so a slow bo
       }
       return loadRange.call(this, prefix)
     }
-    const reopened = openRuntime(directory, { signed: true })
+    const reopened = openRuntime(directory)
     try {
       await reopened.init()
       assert.equal(blocked, true)

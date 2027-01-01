@@ -51,18 +51,18 @@ function runtimeOver({ board, signatures, documents, repo, savedLocally, hooks, 
     stopController: new AbortController(), acknowledgementError: 'prior failure', acknowledgedHeads: [], acknowledgedSignatureHeads: [],
     lastSyncedAt: null, hubSession: {}, removed: false, routeRetired: false, manifest: { workspaceId: 'workspace' },
     attribution,
-    workspace: { handle: { doc: board }, signatures: signatures() ? { doc: signatures } : null, documents: () => documents },
+    workspace: { handle: { doc: board }, signatures: { doc: signatures }, documents: () => documents },
     repo,
     requestHub: async (path, { body }) => {
       log.push('request')
       bodies.push(body)
-      const hub = { board: clone(board(), ACTOR.other), signatures: signatures() && clone(signatures(), ACTOR.other), ack: true, fail: null }
+      const hub = { board: clone(board(), ACTOR.other), signatures: clone(signatures(), ACTOR.other), ack: true, fail: null }
       await hooks.request?.(runtime, hub)
       if (hub.fail) throw new Error(hub.fail)
       if ('reply' in hub) return hub.reply
       if (!hub.ack) return { acknowledged: false }
       return { acknowledged: true, hubHeads: hub.hubHeads ?? getHeads(hub.board),
-        ...(hub.signatures ? { hubSignatureHeads: hub.hubSignatureHeads ?? getHeads(hub.signatures) } : {}) }
+        hubSignatureHeads: hub.hubSignatureHeads ?? getHeads(hub.signatures) }
     },
     localRemoval() { return this.removed ? { removal: {} } : null },
     checkHubRoute() {
@@ -101,11 +101,11 @@ function outboxOf(count, writeSignature, log, stuck = false, afterFlush = () => 
 /**
  * The runtime over plain documents and a stand-in repo whose `flush` records what it is given. `hooks.firstSave` and
  * `hooks.persist(runtime, docs)` run during the save before the request and the save after it, and
- * `hooks.afterOutbox(outbox, docs)` as the outbox flush returns. `signed: false` leaves out the signature document and
- * attribution, as for a workspace without one, and `forked: true` gives this machine's board two concurrent heads.
+ * `hooks.afterOutbox(outbox, docs)` as the outbox flush returns. `forked: true` gives this
+ * machine's board two concurrent heads.
  */
-function standIn({ hooks = {}, outbox = 0, stuck = false, saved = { board: true, signatures: true }, signed = true, forked = false } = {}) {
-  const docs = { board: edit(from({ n: 0 }, ACTOR.replica)), signatures: signed ? edit(from({ n: 0 }, ACTOR.signer)) : null }
+function standIn({ hooks = {}, outbox = 0, stuck = false, saved = { board: true, signatures: true }, forked = false } = {}) {
+  const docs = { board: edit(from({ n: 0 }, ACTOR.replica)), signatures: edit(from({ n: 0 }, ACTOR.signer)) }
   // With `forked`, this machine's board has two concurrent heads: a change merged from another branch of its history.
   if (forked) docs.board = withConcurrentChange(docs.board, docs.board).doc
   const flushed = []
@@ -119,11 +119,11 @@ function standIn({ hooks = {}, outbox = 0, stuck = false, saved = { board: true,
     },
   }
   const writeSignature = () => { docs.signatures = edit(docs.signatures) }
-  const built = runtimeOver({ board: () => docs.board, signatures: () => docs.signatures, documents: signed ? DOCUMENTS : ['board'], repo,
+  const built = runtimeOver({ board: () => docs.board, signatures: () => docs.signatures, documents: DOCUMENTS, repo,
     savedLocally: () => saved, hooks: { request: (runtime, hub) => hooks.request?.(runtime, docs, hub) },
-    attribution: signed ? outboxOf(outbox, writeSignature, log, stuck, attribution => hooks.afterOutbox?.(attribution, docs)) : null, log })
+    attribution: outboxOf(outbox, writeSignature, log, stuck, attribution => hooks.afterOutbox?.(attribution, docs)), log })
   const { runtime } = built
-  const requested = { board: getHeads(docs.board), signatures: signed ? getHeads(docs.signatures) : null }
+  const requested = { board: getHeads(docs.board), signatures: getHeads(docs.signatures) }
   return { ...built, docs, flushed, requested }
 }
 
@@ -252,16 +252,6 @@ it('saves both documents locally before asking whenever either is unsaved, and a
     assert.deepEqual(log.slice(0, 3), ['outbox', 'flush 1', 'request'], JSON.stringify(saved))
     assert.deepEqual(flushed, [DOCUMENTS, DOCUMENTS], JSON.stringify(saved))
   }
-})
-
-it('without a signature document, asks about and records the board alone', async () => {
-  const { runtime, bodies, requested, log } = standIn({ signed: false })
-  await runtime.synchronizeAcknowledgement()
-  assert.deepEqual(log, ['request', 'route', 'flush 1', 'route'])
-  assert.deepEqual(bodies, [{ workspaceId: 'workspace', heads: requested.board }])
-  assert.deepEqual(runtime.acknowledgedHeads, requested.board)
-  assert.deepEqual(runtime.acknowledgedSignatureHeads, [], 'no signature heads are recorded')
-  assert.equal(runtime.acknowledgementError, null)
 })
 
 it('keeps the last error and records nothing when the hub session changes while the hub answers', async () => {

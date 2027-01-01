@@ -41,7 +41,6 @@ export function createServer(storagePath, overrides = {}) {
   const { actors = TEST_ACTORS, ...rest } = overrides
   return new AutomergeSyncServer({
     store: rest.store ?? hubRuntime(storagePath, { actors }),
-    env: {},
     apiToken: TEST_TOKEN,
     allowedOrigins: ['http://allowed.example'],
     httpPort: 0,
@@ -97,11 +96,11 @@ export async function waitFor(
 }
 
 export function httpUrl(server, path) {
-  return `http://${server.host.includes(':') ? `[${server.host}]` : server.host}:${server.httpPort}${path}`
+  return `http://127.0.0.1:${server.httpPort}${path}`
 }
 
 export function wsUrl(server, path = '/') {
-  return `ws://${server.host.includes(':') ? `[${server.host}]` : server.host}:${server.wsPort}${path}`
+  return `ws://127.0.0.1:${server.wsPort}${path}`
 }
 
 export function authedFetch(server, path, options = {}) {

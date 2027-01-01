@@ -102,8 +102,7 @@ What freeq adds is that it tells the agent. Two candidates follow:
   `trace task`, `diff`) and which do not, so an agent does not quote an
   unattributed value as verified.
 - State the Actor limit in the same place: a verified signer establishes the
-  machine and its person, and the agent named is that machine's statement. The
-  standalone service checks no signatures and already says so in its entries.
+  machine and its person, and the agent named is that machine's statement.
 
 ### 2. Give agents a front door
 

@@ -161,11 +161,11 @@ The reusable launch/doctor/drive/cleanup example is:
 npm run verify:smoke -- --report-dir "$run_dir"
 ```
 
-It starts the real `pardner serve` process with a new temporary data directory
-and OS-assigned HTTP/WebSocket ports, uses the public CLI, and strips inherited
-`PARDNER_*` settings through the existing fixture. Readiness requires an owned
+It starts the coordination service a client runs for a project, with a new
+temporary data directory and OS-assigned HTTP/WebSocket ports, uses the public CLI
+through agent credentials, and strips inherited `PARDNER_*` settings through the existing fixture. Readiness requires an owned
 live child, matching workspace identity, and a successful authenticated `status`
-read with locally saved state. It registers its own Actor, verifies create/replay
+read with locally saved state. It verifies create/replay
 and restart, then writes `smoke-*/report.json` inside the run directory and
 prints its path; link it from `report.md`. This is a small feature
 exercise, **not a substitute** for the checks selected by the change.
@@ -174,17 +174,15 @@ For another feature, reuse [cli-resources.js](../../../support/cli-resources.js)
 in an owned exercise: `startCliService(directory)` launches and waits for service
 readiness; `cli(directory, ['status'])` is the read-only doctor. Compare the
 returned `workspaceId` to the launch result and inspect `savedLocally` and
-`storageError`. Repeat the doctor whenever a drive looks wrong. The standalone
-service's `/pardner/` page serves no board; it only points people to `pardner
-open`. For a browser, start a disposable local client with `pardner client up
+`storageError`. Repeat the doctor whenever a drive looks wrong. That fixture
+serves no board. For a browser, start a disposable local client with `pardner client up
 --data <scratch dir> --output-file <file>` (it starts the client if needed) and
 open the one-time grant URL from that file within a minute, or use
 `withClientWorkspace`/`withClientReplicas` from
 [client-workspace.js](../../../support/client-workspace.js) in an owned exercise;
 use the selectors in the feature map. The grant URL, the session cookie and the
 client's `client-connection.json` operator token are credentials: read only the
-disposable instance's files and keep them out of artifacts. A fresh service has
-no Actors until registered.
+disposable instance's files and keep them out of artifacts.
 Searching artifacts for a word such as `token` does not show they are free of
 credentials. Prefer never writing secrets: mask them in screenshots, record
 receipts rather than request headers, and inspect any artifact that captured
@@ -227,9 +225,8 @@ can recognize: review its counts against what the run captured (for example
 one token per browser context and one ticket per WebSocket connection), and
 report a mismatch as unresolved rather than assuming the copy is clean.
 
-Failure watchdog records can capture descendant command lines, including
-`--token` arguments. Keep those raw records private too: command-line
-credentials are not a recognized sanitizer pattern unless their exact value
+Failure watchdog records can capture descendant command lines.
+Keep those raw records private too: command-line credentials are not a recognized sanitizer pattern unless their exact value
 was collected elsewhere. Inspect them independently before sharing a copy.
 
 ## Run, repair, and collect evidence

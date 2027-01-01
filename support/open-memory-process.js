@@ -9,7 +9,7 @@ import { readFile } from 'node:fs/promises'
  * Node runs the module it `--import`s before Automerge loads, so the same file can fill a client's project runtime.
  */
 // 64 pages (4 MB) are enough to start, not to load a board.
-const [directory, mode, freePages = 64] = process.argv.slice(2)
+const [directory, mode, freePages = 64, key] = process.argv.slice(2)
 const preloaded = process.env.FILL_AUTOMERGE_MEMORY === 'runtime'
 const filled = preloaded ? process.argv[1]?.endsWith('client-runtime-child.js') : mode?.startsWith('full')
 if (filled) {
@@ -24,6 +24,7 @@ if (filled) {
 }
 if (mode && !preloaded) {
   const { WorkspaceRuntime } = await import('../lib/workspace-runtime.js')
+  const { machineKeyFromPem } = await import('../lib/machine-key.js')
   const { decodeDocument } = await import('../lib/first-download.js')
   const before = process.memoryUsage().external
   let runtime
@@ -33,7 +34,7 @@ if (mode && !preloaded) {
       decodeDocument(files.map(file => ({ ...file, bytes: Buffer.from(file.bytes, 'base64') })), heads)
       process.send({ decoded: true })
     } else {
-      runtime = await new WorkspaceRuntime({ directory, compactionIdleMs: 600_000 }).init()
+      runtime = await new WorkspaceRuntime({ directory, machineKey: machineKeyFromPem(key), compactionIdleMs: 600_000 }).init()
       process.send({ megabytes: Math.round((process.memoryUsage().external - before) / 2 ** 20),
         requests: Object.keys(runtime.workspace.handle.doc().operationRequests), savedLocally: runtime.status().savedLocally })
     }

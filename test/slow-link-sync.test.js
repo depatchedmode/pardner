@@ -272,7 +272,7 @@ it('DownloadClient keeps streaming pipelined parts past partDeadlineMs on a slow
   const project = testProject({ members: 2 })
   const hub = new AutomergeSyncServer({
     store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100, compactionIdleMs: 600000 }),
-    env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {},
+    apiToken: token, httpPort: 0, wsPort: 0, logger: {},
   })
   let proxy
   try {
@@ -351,7 +351,7 @@ it('slow-link sync push (50 KB/s) and catch-up (100 KB/s) converge completely wi
   const project = testProject({ members: 2 })
   const hub = new AutomergeSyncServer({
     store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100 }),
-    env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {},
+    apiToken: token, httpPort: 0, wsPort: 0, logger: {},
   })
   let wsProxy, replica
   try {
@@ -427,7 +427,7 @@ it('first download of a compacted 650+ KB board completes at 50 KB/s without kee
   const project = testProject({ members: 2 })
   const hub = new AutomergeSyncServer({
     store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100, compactionIdleMs: 600000 }),
-    env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {},
+    apiToken: token, httpPort: 0, wsPort: 0, logger: {},
   })
   let wsProxy, replica
   try {
@@ -474,7 +474,7 @@ it('a silently blackholed sync connection is detected by both sides, terminated,
   const project = testProject({ members: 2 })
   const hub = new AutomergeSyncServer({
     store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100 }),
-    env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {},
+    apiToken: token, httpPort: 0, wsPort: 0, logger: {},
   })
   let wsProxy, replica
   try {

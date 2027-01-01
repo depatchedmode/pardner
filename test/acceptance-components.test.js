@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { WebSocket, WebSocketServer } from 'ws'
+import { agentGrant } from '../support/client-front.js'
 import { cli, startCliService } from '../support/cli-resources.js'
 import AutomergeSyncServer from '../automerge-sync-server.js'
 import { requestJson } from '../lib/sync-client.js'
@@ -19,7 +20,7 @@ import { ExpectedOperations, hash, summarizeTimings } from '../support/acceptanc
 it('blocks hub HTTP and native sockets while the member replica remains writable, and recovers a lost acknowledgement', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-gate-'))
   const token = 'gate-test-token', actors = [{ id: 'alice', handle: 'alice', kind: 'human' }]
-  const service = store => new AutomergeSyncServer({ store, env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
+  const service = store => new AutomergeSyncServer({ store, apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
   const hub = service(hubRuntime(join(root, 'hub'), { actors }))
   let gate, replica
   try {
@@ -88,10 +89,11 @@ it('a client-mode gate relays upgrades on its HTTP origin as the target host and
 it('agent inbox and effect ledger survive kills before acknowledgement and after a saved effect', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-worker-'))
   const serviceDirectory = join(root, 'service'), directory = join(root, 'worker')
-  const service = await startCliService(serviceDirectory)
+  const service = await startCliService(serviceDirectory, { actors: [['alice', 'human'], ['builder', 'agent']] })
+  const [, tokenFile] = await agentGrant(serviceDirectory, 'builder')
   let worker
   async function start() {
-    worker = fork(new URL('../support/acceptance/agent-worker.js', import.meta.url), [JSON.stringify({ directory, serviceDirectory, actorId: 'builder' })], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
+    worker = fork(new URL('../support/acceptance/agent-worker.js', import.meta.url), [JSON.stringify({ directory, tokenFile, actorId: 'builder' })], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
     const [ready] = await once(worker, 'message')
     assert.equal(ready.ready, true)
   }
@@ -115,11 +117,9 @@ it('agent inbox and effect ledger survive kills before acknowledgement and after
     })
   }
   try {
-    await cli(serviceDirectory, ['actors', 'register', 'alice', '--actor', 'alice', '--handle', 'alice', '--kind', 'human'])
-    await cli(serviceDirectory, ['actors', 'register', 'builder', '--actor', 'alice', '--handle', 'builder', '--kind', 'agent'])
-    const task = await cli(serviceDirectory, ['task', 'create', '--title', 'Worker recovery', '--actor', 'alice'])
+    const task = await cli(serviceDirectory, ['task', 'create', '--title', 'Worker recovery'])
     const taskId = task.result.result.taskId
-    await cli(serviceDirectory, ['comment', taskId, '@builder please begin', '--actor', 'alice'])
+    await cli(serviceDirectory, ['comment', taskId, '@builder please begin'])
     await start()
     assert.equal((await run('received')).result.paused, true)
     await stop()
