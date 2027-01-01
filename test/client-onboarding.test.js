@@ -968,6 +968,64 @@ test('another machine’s handshake cannot wake a dead hosted runtime, which res
   assert.equal(client.runtimes.get(key).connection.workspaceId, project.id)
 })
 
+test('a hosted project whose restart, or start with the client, fails is started again until it runs', { timeout: 45000 }, async t => {
+  const { ClientRuntime } = await import('../lib/client-runtime.js')
+  const start = ClientRuntime.start
+  t.after(() => { ClientRuntime.start = start })
+  // Every start fails until `failures` of them have, as they would while the disk is full.
+  const failing = failures => { const attempts = []; ClientRuntime.start = async (...args) => {
+    attempts.push(Date.now())
+    if (attempts.length <= failures) throw Object.assign(new Error('simulated start failure'), { code: 'STORAGE_FAILED' })
+    return start(...args)
+  }; return attempts }
+  const options = { restartBackoffMs: 200 }
+  const { client, call, directory } = await blankClient(t, 'pardner-revive-', options)
+  await call('/identity', { name: 'Alice', email: 'alice@example.test', operationId: 'identity' })
+  const { project } = await call('/projects', { name: 'Full disk', operationId: 'create' })
+  const key = client.project(project.id).key
+  const running = async (owner, message) => {
+    const deadline = Date.now() + 15000
+    while (!owner.runtimes.get(key) || owner.runtimes.get(key).dead) {
+      assert.ok(Date.now() < deadline, message)
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+  }
+
+  const restarts = failing(3)
+  const runtime = await client.runtime(client.project(project.id))
+  runtime.child.kill('SIGKILL')
+  await new Promise(resolve => runtime.child.once('exit', resolve))
+  await running(client, 'the hosted runtime was never restarted after a failed restart')
+  assert.equal(restarts.length, 4)
+  const waits = restarts.slice(1).map((at, index) => at - restarts[index])
+  assert.ok(waits[1] > waits[0] && waits[2] > waits[1], `each wait is longer than the last: ${waits}`)
+
+  await client.stop()
+  const starts = failing(1)
+  const again = await startClient({ directory, port: 0, deviceName: 'Alice laptop', ...options })
+  t.after(() => again.stop())
+  assert.equal(again.runtimes.has(key), false)
+  await running(again, 'the hosted runtime was never started after its first start failed')
+  assert.equal(starts.length, 2)
+})
+
+test('a client that stops while a hosted project waits to be started again starts nothing more', { timeout: 30000 }, async t => {
+  const { ClientRuntime } = await import('../lib/client-runtime.js')
+  const { client, call } = await blankClient(t, 'pardner-revive-', { restartBackoffMs: 200 })
+  await call('/identity', { name: 'Alice', email: 'alice@example.test', operationId: 'identity' })
+  const { project } = await call('/projects', { name: 'Stopping', operationId: 'create' })
+  const runtime = await client.runtime(client.project(project.id))
+  const start = ClientRuntime.start
+  t.after(() => { ClientRuntime.start = start })
+  let starts = 0
+  ClientRuntime.start = async () => { starts++; throw new Error('simulated start failure') }
+  runtime.child.kill('SIGKILL')
+  await eventually(async () => starts, count => count === 1)
+  await client.stop()
+  await new Promise(resolve => setTimeout(resolve, 600))
+  assert.equal(starts, 1)
+})
+
 test('gateway error pages and hub 5xx responses are outages: replicas keep saving locally and an unsigned refusal cannot revoke', { timeout: 45000 }, async t => {
   const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
   t.after(() => gate.close())
