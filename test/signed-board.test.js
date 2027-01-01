@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createPublicKey, verify } from 'node:crypto'
 import * as A from '@automerge/automerge'
 import { generateMachineKey } from '../lib/machine-key.js'
-import { authorOf, changeSigned, pack, provenBy, readChanges, signDrafts, signedAs } from '../lib/signed-board.js'
+import { authorOf, changeSigned, madeFor, pack, provenBy, readChanges, signDrafts, signedAs } from '../lib/signed-board.js'
 import { BUNDLE, PROOF, frames, isIntact } from '../lib/stored-chunks.js'
 import { ChangeEncoder, proofFrame } from '../support/change-encoder.js'
 
@@ -128,7 +128,8 @@ test('a board thousands of actors wrote side by side is merged and packed, and k
   for (let index = 0; index < 1000; index++) parts.push(A.saveSince(changeSigned(A.clone(base, {}), key, doc => { doc.notes[index] = index }), since))
   const wide = A.loadIncremental(A.load(A.save(base), signedAs(key.publicKey)), new Uint8Array(Buffer.concat(parts)))
   assert.ok(A.getFragmentMetadata(wide, 0).length > 900)
-  const packed = pack(wide, key)
+  const packed = pack(wide, key, 'a project')
+  assert.ok(A.getChangesMetaSince(packed, A.getHeads(wide)).every(({ message }) => madeFor('a project', message)))
   assert.match(A.getHeads(packed).join(), /^00[0-9a-f]{62}$/)
   assert.equal(A.stats(packed).numChanges, 1003, 'two changes do it')
   assert.equal(A.getFragmentMetadata(packed, 0).length, 0)

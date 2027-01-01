@@ -13,6 +13,7 @@ import { prepareOperation } from '../lib/workspace-commands.js'
 import { canonical } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
 import { copyFor } from '../support/activity-fixture.js'
+import { projectOf } from '../support/change-encoder.js'
 import { hubRuntime } from '../support/machines.js'
 import { eventually, withHub } from '../support/signed-hub.js'
 import { forge } from '../support/trust-records.js'
@@ -94,7 +95,7 @@ const writeRecord = (runtime, record, key = record.recordId) => runtime.docHandl
 function commentBy(guest, from, taskId, text) {
   const doc = copyFor(guest.key, from)
   return changeSigned(doc, guest.key, prepareOperation(doc, { operationId: randomUUID(), actorId: guest.actor, type: 'comment.add', payload: { taskId, text } },
-    { replicaId: 'replica-guest', timestamp: new Date().toISOString() }).change)
+    { replicaId: 'replica-guest', timestamp: new Date().toISOString() }).change, projectOf(from))
 }
 
 /** A project of three people, each on a computer of their own, and the steps a history is made of. */
@@ -207,7 +208,7 @@ async function team({ project, server, replica }, pick) {
       const verdicts = () => hub.activityPage({ actor: guest.actor }).entries.flatMap(entry => entry.changes.map(({ state }) => state))
       assert.deepEqual(verdicts(), ['removed'])
       // That computer holds the guest's comment, so its copy of the removal shows that the comment came first.
-      const late = changeSigned(copyFor(stranger, written), stranger, doc => { doc.membership[removal.recordId] = storageValue(removal) })
+      const late = changeSigned(copyFor(stranger, written), stranger, doc => { doc.membership[removal.recordId] = storageValue(removal) }, projectOf(written))
       runtime.docHandle.update(held => merge(held, late))
       await settled(runtimes)
       assert.deepEqual(verdicts(), ['signed'])

@@ -11,8 +11,8 @@ import { TicketNetworkAdapter } from '../lib/ticket-network-adapter.js'
  * on a copy of the board as it is now, and `merge(fork)` brings that copy in, for changes made at the same time.
  * `take(bytes)` adds whole signed changes, such as a ChangeEncoder's.
  */
-export async function bareBoard({ key, author = key, adapter, boardUrl }) {
-  const repo = new SignedRepo({ key: author, network: [adapter] })
+export async function bareBoard({ key, author = key, projectId, adapter, boardUrl }) {
+  const repo = new SignedRepo({ key: author, project: projectId, network: [adapter] })
   const board = repo.adopt(repo.empty(), parseAutomergeUrl(boardUrl).documentId)
   try {
     const deadline = Date.now() + 15000
@@ -24,7 +24,7 @@ export async function bareBoard({ key, author = key, adapter, boardUrl }) {
   return {
     repo, adapter, board, key,
     change(fn) { board.change(fn); return getHeads(board.doc())[0] },
-    fork: fn => changeSigned(clone(board.doc()), author, fn),
+    fork: fn => changeSigned(clone(board.doc()), author, fn, projectId),
     merge: fork => board.update(doc => merge(doc, fork)),
     take: bytes => board.update(doc => loadIncremental(doc, bytes)),
   }
@@ -34,6 +34,6 @@ export async function bareBoard({ key, author = key, adapter, boardUrl }) {
 export async function signedWrite({ key, author, projectId, nativeUrl, boardUrl, write }) {
   const adapter = new TicketNetworkAdapter({ retryMs: 60000, getUrl: async () => nativeUrl,
     handshake: (socket, signal) => initiateHandshake(socket, { key, projectId, route: nativeUrl, role: 'replica', expectRole: 'hub', knownRecords: () => [], signal }) })
-  const member = await bareBoard({ key, author, adapter, boardUrl })
+  const member = await bareBoard({ key, author, projectId, adapter, boardUrl })
   try { return { repo: member.repo, hash: member.change(write) } } catch (error) { await member.repo.shutdown(); throw error }
 }

@@ -11,6 +11,7 @@ import { ChangeLog } from '../lib/change-log.js'
 import { generateMachineKey } from '../lib/machine-key.js'
 import { actorId as actorFor } from '../lib/client-identity.js'
 import { authorOf, changeSigned } from '../lib/signed-board.js'
+import { projectOf } from '../support/change-encoder.js'
 import { admitMembers, hubRuntime, replicaRuntime, testProject } from '../support/machines.js'
 import { plain } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
@@ -185,7 +186,7 @@ it('an equivocation report is kept across restarts, and made again when it could
       // Automerge allows an actor ID of any length. Each side holds one of the two changes member 0 signed under this one.
       const actor = 'ab'.repeat(120), base = reporter.docHandle.doc()
       const [here, there] = ['One story', 'Another story'].map(name =>
-        changeSigned(A.clone(base, { actor, author: authorOf(project.keys[0].publicKey) }), project.keys[0], doc => { doc.name = new A.ImmutableString(name) }))
+        changeSigned(A.clone(base, { actor, author: authorOf(project.keys[0].publicKey) }), project.keys[0], doc => { doc.name = new A.ImmutableString(name) }, projectOf(base)))
       reporter.docHandle.update(doc => A.merge(doc, here))
       server.store.docHandle.update(doc => A.merge(doc, there))
       await reporter.repo.flush()
@@ -287,12 +288,12 @@ it('any one step of a background slice may keep failing: an honest change is sti
 })
 
 it('a large batch of changes is attributed as it arrives, and read into Activity in slices of bounded size', { timeout: 60000 }, async () => {
-  await withHub(async ({ server, bare }) => {
+  await withHub(async ({ project, server, bare }) => {
     const { attribution } = server.store, { log } = attribution, member = await bare(0)
     await settled(server.store)
     const slices = [], slice = log.slice
     log.slice = function (...args) { const before = this.pendingOps; try { return slice.apply(this, args) } finally { slices.push(before - this.pendingOps) } }
-    member.merge(Array.from({ length: 1200 }).reduce((doc, _, index) => changeSigned(doc, member.key, next => { next.name = new A.ImmutableString(`Name ${index}`) }), A.clone(member.board.doc())))
+    member.merge(Array.from({ length: 1200 }).reduce((doc, _, index) => changeSigned(doc, member.key, next => { next.name = new A.ImmutableString(`Name ${index}`) }, project.projectId), A.clone(member.board.doc())))
     const [last] = A.getHeads(member.board.doc())
     await eventually(() => attribution.metas.has(last), 'the batch never arrived')
     const { changes, signed } = attribution.summary()

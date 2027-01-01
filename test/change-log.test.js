@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as A from '@automerge/automerge'
 import { LinearBoardCursor } from '../lib/board-history.js'
-import { ChangeLog, MAX_CHANGE_OPS, MAX_DEPTH, deriveAll } from '../lib/change-log.js'
+import { ChangeLog, MAX_CHANGE_BYTES, MAX_CHANGE_OPS, MAX_DEPTH, deriveAll } from '../lib/change-log.js'
 import { activityView } from '../lib/activity.js'
 import { OPERATION_TYPES, prepareOperation } from '../lib/workspace-commands.js'
 import { OperationError, canonical, commentView, issueLinkIndex, linkAlternatives, plain, recordState, taskState } from '../lib/workspace-schema.js'
@@ -181,6 +181,17 @@ test('a change too large to read is listed for review without being decoded', ()
   assert.deepEqual([entry.kind, entry.oversized, entry.ops], ['unrecognised', true, MAX_CHANGE_OPS + 2])
   assert.equal(entry.wrote, undefined, 'nothing it wrote was read')
   assert.equal(activityView({ entries: log.entries.values(), stateOf: signedByActor(big) }).find(item => item.id === hash).review, true)
+})
+
+test('a change whose keys or names hold too much is listed without them, whatever its values hold', () => {
+  const { doc: start } = board(), long = 'k'.repeat(MAX_CHANGE_BYTES + 1)
+  const keyed = A.change(A.clone(start), draft => { draft.threadFields[long] = 1 })
+  const described = A.change(A.clone(start), { message: long }, draft => { draft.threadFields.k = 1 })
+  for (const doc of [keyed, described]) {
+    const entry = deriveAll(doc).get(A.getHeads(doc)[0])
+    assert.deepEqual([entry.kind, entry.oversized], ['unrecognised', true])
+    assert.ok(JSON.stringify(entry).length < 1000)
+  }
 })
 
 test('an event is read from its change exactly as Automerge reads the object as of that change; text inside it is not plain data', () => {

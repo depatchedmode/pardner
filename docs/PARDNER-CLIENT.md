@@ -158,9 +158,8 @@ in one of three states as soon as it arrives:
 - **Signed** by its machine, shown as that machine's person (or the agent the
   machine names) and the machine.
 - **Unattributed: relayed by** a named machine, with the reason: its signer isn't a
-  machine of this project, or it was made for another project. The signature does
-  not name the project, so Pardner tells by descent: a change that does not build
-  on this project's creation was carried over from another one. Only the machine
+  machine of this project, or it was made for another project. Each change names
+  the project it was made for, and its signature covers that. Only the machine
   that delivered the change is named, and after a restart it says "relayer
   unknown". It becomes signed if the project's records later name its signer.
 - **Made by a removed machine**, for a signed change by a machine this computer
@@ -252,7 +251,7 @@ machine is removed and its copy rebuilt; every other peer keeps syncing.
 hub acknowledges that it has persisted the board's heads, which covers the
 signatures too.
 
-Current clients use registry version 7 and board schema 15. A board made by an
+Current clients use registry version 7 and board schema 16. A board made by an
 earlier version does not open, and is left untouched. Membership records
 and join requests use version 3 and carry public keys in machine DIDs. Pardner
 refuses older directories and preserves their registry, keys and project data.

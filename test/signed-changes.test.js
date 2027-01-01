@@ -13,7 +13,7 @@ import { storageValue } from '../lib/workspace-values.js'
 import { operationFingerprint, storedOperationId } from '../lib/operation-identity.js'
 import { authorOf, changeSigned, signedAs } from '../lib/signed-board.js'
 import { BUNDLE, frames } from '../lib/stored-chunks.js'
-import { ChangeEncoder } from '../support/change-encoder.js'
+import { ChangeEncoder, projectOf } from '../support/change-encoder.js'
 import { hubRuntime, testProject } from '../support/machines.js'
 import { actors, eventually, execute, operationOf, relay, sampler, settled, signerOf, stateOf, withHub, writeTask } from '../support/signed-hub.js'
 
@@ -21,7 +21,7 @@ import { actors, eventually, execute, operationOf, relay, sampler, settled, sign
 // section 3). A signed change is applied whoever made it; none is dropped or hidden.
 
 /** A copy of `doc` with one more change, made and signed by the machine with `key`, under `actor` if given. */
-const changedBy = (doc, key, fn, actor) => changeSigned(A.clone(doc, { author: authorOf(key.publicKey), ...(actor && { actor }) }), key, fn)
+const changedBy = (doc, key, fn, actor) => changeSigned(A.clone(doc, { author: authorOf(key.publicKey), ...(actor && { actor }) }), key, fn, projectOf(doc))
 const rename = name => doc => { doc.name = new A.ImmutableString(name) }
 const holds = (runtime, hash) => A.hasHeads(runtime.docHandle.doc(), [hash])
 const level = (...runtimes) => eventually(() => new Set(runtimes.map(runtime => A.getHeads(runtime.docHandle.doc()).sort().join())).size === 1, 'the peers did not converge')
@@ -157,23 +157,55 @@ it('a change that is unsigned, signed by another key, or continues another machi
   })
 })
 
-it('changes carried over from another project are applied and unattributed there, though a member signed them', { timeout: 60000 }, async () => {
+it('a change made for another project is applied and unattributed here, though a member signed it and whatever it builds on', { timeout: 60000 }, async () => {
   await withHub(async ({ project, server, replica, bare }) => {
-    const reader = await replica(1), member = await bare(0)
-    let other = changeSigned(A.init(signedAs(member.key.publicKey)), member.key, doc => { doc.workspaceId = new A.ImmutableString('ab'.repeat(32)) })
-    other = changeSigned(other, member.key, doc => { doc.elsewhere = new A.ImmutableString('Written in another project') })
-    const carried = A.getChangesMetaSince(other, []).map(meta => meta.hash)
-    member.merge(other)
-    // The member's next change builds on both histories, so it is this project's.
+    const reader = await replica(1), member = await bare(0), elsewhere = 'ab'.repeat(32), victim = project.keys[2]
+    const madeThere = (doc, fn) => changeSigned(A.clone(doc, { author: authorOf(victim.publicKey) }), victim, fn, elsewhere)
+    const text = value => new A.ImmutableString(value)
+    // Another project's history, and the same after a member brought this project's board into it.
+    const other = madeThere(A.init(signedAs(victim.publicKey)), doc => { doc.workspaceId = text(elsewhere) })
+    const mixed = madeThere(A.merge(A.clone(other), member.board.doc()), doc => { doc.elsewhere = text('Written in another project') })
+    // A board whose creation a member wrote for this project, and what another wrote on it elsewhere.
+    const forged = changeSigned(A.init(signedAs(member.key.publicKey)), member.key, doc => { doc.workspaceId = text(project.projectId) }, project.projectId)
+    const onForged = madeThere(forged, doc => { doc.said = text('Elsewhere') })
+    const unnamed = changeSigned(A.clone(member.board.doc(), { author: authorOf(member.key.publicKey) }), member.key, doc => { doc.unnamed = 1 })
+    const carried = [other, mixed, onForged, unnamed].map(doc => A.getHeads(doc)[0])
+    for (const doc of [mixed, onForged, unnamed]) member.merge(doc)
+    // The member's next change builds on every one of them, and is this project's.
     const { hash } = writeTask(member, 'Written here')
     for (const runtime of [server.store, reader]) {
       await eventually(() => holds(runtime, hash), `${runtime.role} never received the change`)
-      assert.deepEqual(carried.map(change => runtime.attribution.stateOf(change).reason), ['other-project', 'other-project'])
+      assert.deepEqual(carried.map(change => runtime.attribution.stateOf(change).reason), carried.map(() => 'other-project'))
       assert.deepEqual(runtime.attribution.stateOf(hash), { state: 'signed', machineId: member.key.machineId })
       assert.equal(runtime.getDoc().workspaceId, project.projectId)
       await settled(runtime)
-      assert.deepEqual(runtime.getDoc().attribution.review.filter(entry => entry.reason === 'other-project').map(entry => entry.change).sort(), carried.sort())
+      assert.deepEqual(runtime.getDoc().attribution.review.filter(entry => entry.reason === 'other-project').map(entry => entry.change).sort(), carried.toSorted())
     }
+  })
+})
+
+it('a member that adds creations of another project or format locks nobody out', { timeout: 60000 }, async () => {
+  await withHub(async ({ root, project, server, replica, bare }) => {
+    const directory = join(root, 'member'), reader = await replica(1, { directory }), member = await bare(0)
+    // Each has more operations than this board, so what it wrote is what the board then reads. Which comes first in a
+    // file depends on its hash.
+    for (let index = 0; index < 8; index++) member.merge(changeSigned(A.init(signedAs(member.key.publicKey)), member.key, doc => {
+      for (let count = 0; count < 500; count++) doc.filler = count
+      doc.workspaceId = new A.ImmutableString('ab'.repeat(32))
+      doc.schemaVersion = 1
+    }, project.projectId))
+    const { hash: last } = writeTask(member, 'After them')
+    await eventually(() => holds(server.store, last) && holds(reader, last), 'never arrived')
+    assert.equal(String(server.store.docHandle.doc().workspaceId), 'ab'.repeat(32))
+    await reader.close()
+    const again = await replica(1, { directory }), joined = await replica(2)
+    for (const runtime of [again, joined]) assert.ok(holds(runtime, last))
+    // The hub's files open too.
+    const copy = join(root, 'copy')
+    await server.store.repo.flush()
+    await cp(server.store.directory, copy, { recursive: true, filter: source => !source.includes('runtime-lock') })
+    const reopened = hubRuntime(copy, { actors, project })
+    try { await reopened.init(); assert.ok(holds(reopened, last)) } finally { await reopened.close() }
   })
 })
 
@@ -356,7 +388,7 @@ it('a conflicting change is reported when it arrives in a bundle, where only the
     const held = changedBy(base, key, rename('One story'), actor)
     let sent = changedBy(base, key, rename('Another story'), actor)
     const [conflicting] = A.getHeads(sent)
-    sent = changeSigned(sent, key, rename('And on'))
+    sent = changeSigned(sent, key, rename('And on'), projectOf(sent))
     // Automerge bundles changes up to one whose hash starts with a zero byte, so the member writes until one does.
     for (let attempt = 0, top = sent; ; attempt++) {
       top = changedBy(sent, member.key, rename(`Attempt ${attempt}`))

@@ -199,6 +199,22 @@ test('a change that waited for the one a machine just sent reaches that machine 
   assert.deepEqual(Object.keys(board.doc().notes).sort(), ['other', 'sent', 'waiting'])
 })
 
+test('while a change waits for one that never comes, a machine still sends what it wrote once and is sent none of it back', async t => {
+  const { first, second, connect, cut, links } = pair(t), board = second(true), third = generateMachineKey()
+  const theirs = changeSigned(A.load(A.saveSince(first.doc(), []), { attested: true, author: authorOf(third.publicKey) }), third, doc => { doc.notes.withheld = 1 }), withheld = A.getHeads(theirs)
+  const waiting = changeSigned(theirs, third, doc => { doc.notes.waiting = 1 })
+  first.update(doc => A.loadIncremental(doc, A.saveSince(waiting, withheld)))
+  assert.deepEqual(A.getMissingDeps(first.doc(), []), withheld)
+  await board.whenReady()
+  write(board, 50, () => randomBytes(100_000))
+  const backlog = A.saveSince(board.doc(), A.getHeads(first.doc())).length
+  connect()
+  await eventually(() => A.getHeads(first.doc()).join() === A.getHeads(board.doc()).join(), 'they never arrived')
+  await new Promise(resolve => setTimeout(resolve, 200))
+  assert.deepEqual([sentBytes(links[1]), sentBytes(links[0])], [backlog, 0])
+  cut()
+})
+
 test('a lost batch is asked for, even when nothing in the next one builds on it', async t => {
   const { repos, first, second, connect, links } = pair(t), board = second(true), base = A.clone(first.doc())
   connect()

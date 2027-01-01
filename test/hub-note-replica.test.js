@@ -5,7 +5,7 @@ import * as A from '@automerge/automerge'
 import { signHubNote } from '../lib/hub-note.js'
 import { canonical } from '../lib/workspace-schema.js'
 import { replicaRuntime } from '../support/machines.js'
-import { eventually, withHub } from '../support/signed-hub.js'
+import { eventually, settled, withHub } from '../support/signed-hub.js'
 
 const slot = key => 'hub.note:' + key.machineId
 const encode = note => new Uint8Array(Buffer.from(canonical([note])))
@@ -113,6 +113,28 @@ it('a relay cannot forge another member’s note or hide one side of a concurren
     await eventually(() => Buffer.from(encode(next)).equals(relay.board.doc()[slot(signer)]), 'valid note was not restored')
     assert.ok(hub.hubNotes.view().refused.some(item => item.machineId === signer.machineId), 'the repair hid the refusal')
     assert.deepEqual(hub.records.all(), before, 'a hub offer cannot change the membership proof')
+  })
+})
+
+it('only an authentic note in its own slot is left out of Activity', { timeout: 60000 }, async () => {
+  await withHub(async ({ project, server, bare }) => {
+    const hub = server.store, member = await bare(0), [, , signer, other] = [...project.keys, project.owner], note = offer(project, 1, {}, signer)
+    const written = {
+      note: doc => { doc[slot(signer)] = encode(note) },
+      text: doc => { doc['hub.note:junk'] = new A.ImmutableString('Any text at all') },
+      bytes: doc => { doc[slot(signer)] = new Uint8Array(Buffer.from('Any text at all')) },
+      altered: doc => { doc[slot(signer)] = encode({ ...note, number: 7 }) },
+      'another machine’s': doc => { doc[slot(other)] = encode(note) },
+      'another project’s': doc => { doc[slot(signer)] = encode(offer({ ...project, projectId: 'ab'.repeat(32) }, 1, {}, signer)) },
+      'with something else': doc => { doc[slot(signer)] = encode(note); doc.junk = 1 },
+    }
+    for (const [label, write] of Object.entries(written)) {
+      const hash = member.change(write)
+      await eventually(() => hub.attribution.metas.has(hash), `${label}: never arrived`)
+      await settled(hub)
+      const shown = [hub.getDoc().activity.some(item => item.changes.some(change => change.hash === hash)), hub.getDoc().attribution.review.some(item => item.change === hash)]
+      assert.deepEqual(shown, label === 'note' ? [false, false] : [true, true], label)
+    }
   })
 })
 

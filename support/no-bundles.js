@@ -11,7 +11,7 @@ SignedSync.prototype.addDocument = function (handle) {
   addDocument.call(this, handle)
   handle.change = fn => handle.update(doc => {
     for (let options = { actor: getActorId(doc) }; ; options = {}) {
-      const changed = changeSigned(clone(doc, options), this.key, fn)
+      const changed = changeSigned(clone(doc, options), this.key, fn, this.project)
       if (!getHeads(changed).some(hash => hash.startsWith('00'))) return changed
     }
   })

@@ -65,7 +65,7 @@ export async function withHub(run, { members = 3, ownActors = false, hubOptions 
 }
 
 /** A bare peer of member machine `index`, connected to `server`'s hub: a modified client could write anything through it, signed by `author`. */
-export const bareMember = (server, project, index, author) => bareBoard({ key: project.keys[index], author, boardUrl: server.store.manifest.url,
+export const bareMember = (server, project, index, author) => bareBoard({ key: project.keys[index], author, projectId: project.projectId, boardUrl: server.store.manifest.url,
   adapter: memberAdapter(project, index, `ws://127.0.0.1:${server.wsPort}/automerge`, { retryMs: 100 }) })
 
 /** Waits until `runtime` has read every change it holds into Activity. */

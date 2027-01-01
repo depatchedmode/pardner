@@ -9,6 +9,9 @@ import { authorOf, changeSigned } from '../lib/signed-board.js'
 
 const isObject = value => value !== null && typeof value === 'object'
 
+/** The project the changes of `doc` were made for, as its first one names it. */
+export const projectOf = doc => A.getChangesMetaSince(doc, [])[0]?.message ?? undefined
+
 /** The frame Automerge keeps after signed changes: its header, how many signatures it holds, then each signed hash with its signature, by hash. */
 export function proofFrame(signers) {
   const entries = [...signers].sort(([a], [b]) => (a < b ? -1 : 1)).map(([hash, key]) => Buffer.concat([Buffer.from(hash, 'hex'), Buffer.from([0, 64]),
@@ -33,7 +36,7 @@ export const changeLoose = (doc, key, fn) => changeUntil(doc, key, fn, false)
 export const changeClosing = (doc, key, fn) => changeUntil(doc, key, fn, true)
 function changeUntil(doc, key, fn, closing) {
   for (;;) {
-    const next = changeSigned(A.clone(doc, { actor: A.getActorId(doc) }), key, fn)
+    const next = changeSigned(A.clone(doc, { actor: A.getActorId(doc) }), key, fn, projectOf(doc))
     const done = A.getHeads(next).some(hash => hash.startsWith('00')) === closing
     A.free(done ? doc : next)
     if (done) return next
@@ -42,8 +45,8 @@ function changeUntil(doc, key, fn, closing) {
 
 export class ChangeEncoder {
   /**
-   * A change by `actor` on top of `doc`'s current heads (or `deps`), with the next free operation counter; with `key`,
-   * authored and signed by that machine.
+   * A change by `actor` on top of `doc`'s current heads (or `deps`), with the next free operation counter, for the project
+   * `doc` is of; with `key`, authored and signed by that machine.
    */
   constructor(doc, actor, { deps = A.getHeads(doc), time = 1794000000, key = null } = {}) {
     const metas = A.getChangesMetaSince(doc, [])
@@ -52,6 +55,7 @@ export class ChangeEncoder {
     this.deps = deps
     this.time = time
     this.key = key
+    this.project = projectOf(doc)
     this.seq = metas.filter(meta => meta.actor === actor).reduce((max, meta) => Math.max(max, meta.seq), 0) + 1
     this.startOp = metas.reduce((max, meta) => Math.max(max, meta.maxOp), 0) + 1
     this.ops = []
@@ -95,7 +99,7 @@ export class ChangeEncoder {
   encode() {
     // An actor's first change names its author.
     const named = this.key && this.seq === 1 ? { extra_bytes: [1, 32, ...Buffer.from(authorOf(this.key.publicKey), 'hex')] } : {}
-    const bytes = A.encodeChange({ ...named, actor: this.actor, seq: this.seq, startOp: this.startOp, time: this.time, message: null, deps: this.deps, ops: this.ops })
+    const bytes = A.encodeChange({ ...named, actor: this.actor, seq: this.seq, startOp: this.startOp, time: this.time, message: this.project ?? null, deps: this.deps, ops: this.ops })
     const { hash } = A.decodeChange(bytes)
     return { bytes: this.key ? new Uint8Array(Buffer.concat([bytes, proofFrame([[hash, this.key]])])) : bytes, hash }
   }

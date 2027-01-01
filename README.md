@@ -528,7 +528,7 @@ of those gaps lets a member fake who signed a change.
 ## Your data
 
 Everything lives in the data directory: `~/.pardner/client` for the client, or
-the `--data` path you chose. A schema 15 directory holds workspace metadata,
+the `--data` path you chose. A schema 16 directory holds workspace metadata,
 Automerge storage (the board, with the signature of every change), the membership
 record store, a service lock and local connection settings. Boards made by earlier
 versions do not open, and are left untouched. The hub also holds the SQLite delivery ledger and

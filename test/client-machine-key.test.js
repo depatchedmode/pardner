@@ -153,5 +153,5 @@ test('client directories from earlier versions, including the version before DID
 })
 
 test('the registry version is raised with the board schema, so a directory whose boards no longer open is refused as a whole', () => {
-  assert.deepEqual({ REGISTRY_VERSION, SCHEMA_VERSION }, { REGISTRY_VERSION: 7, SCHEMA_VERSION: 15 })
+  assert.deepEqual({ REGISTRY_VERSION, SCHEMA_VERSION }, { REGISTRY_VERSION: 7, SCHEMA_VERSION: 16 })
 })

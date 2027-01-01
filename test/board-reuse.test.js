@@ -126,7 +126,7 @@ it('lists a comment again when only the verdict on its change is different', { t
     /** Changes made on `key`'s computer from the board as it was at `from`, given to the hub. */
     const write = async (key, from, changes) => {
       let doc = copyFor(key, from)
-      for (const make of changes) doc = changeSigned(doc, key, make(doc))
+      for (const make of changes) doc = changeSigned(doc, key, make(doc), project.projectId)
       runtime.docHandle.update(held => merge(held, doc))
       await settled(runtime)
     }

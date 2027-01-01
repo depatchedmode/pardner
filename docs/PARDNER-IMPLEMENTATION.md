@@ -12,7 +12,7 @@ ordinary JavaScript strings. Different-field merging, authored same-field
 alternatives and explicit resolution retain their existing behavior; Pardner
 replaces whole values and does not splice collaborative text.
 
-Boards use schema 15, whose history Automerge itself signs (see
+Boards use schema 16, whose history Automerge itself signs (see
 [Change signatures](#change-signatures)), and client directories use registry
 version 7. Earlier boards and directories do not open. They are left untouched:
 nothing in them is migrated or deleted.
@@ -248,10 +248,11 @@ the service keeps running. Every other change is applied, and its state is known
 as it arrives. A change is *signed* when its author is or was a member machine, and
 *unattributed* when its author is no machine of this project.
 
-**The signature does not name the project.** It covers the change hash alone, so a
-machine in two projects could carry signed changes from one into the other. Pardner
-recognises such a change because it does not descend from this project's creation,
-and shows it as unattributed, made for another project.
+**Every change names its project.** The message of each change is the ID of the
+project it was made for, and the change's hash, which is what its author signs,
+covers it. So another member of two projects can carry a machine's signed change
+from one into the other, whatever that change builds on, and it is still shown as
+unattributed, made for another project. So is a change that names no project.
 
 ## Sync
 
@@ -260,7 +261,8 @@ own (`lib/signed-sync.js`). Peers tell each other their heads. On connecting, or
 when something is missing, a peer also sends a sample of its history, and the other
 answers with every change after the newest ones both hold, in batches of about
 1 MiB, or with its heads when there are none. A peer that lacks one of those heads
-missed a message and asks again. No sync state is saved, and a backlog has no size
+missed a message and asks again. A change that waits for one it builds on causes no
+such question, since that one may never come. No sync state is saved, and a backlog has no size
 limit. A peer with more than 1 MiB on its way gets nothing new until it has read it,
 so one that stops reading costs one copy of the board. What it asked meanwhile is
 answered then, once, and a peer that sends many messages gets one answer every
@@ -269,8 +271,8 @@ answered then, once, and a peer that sends many messages gets one answer every
 Changes that many actors made side by side are slow to write until Automerge packs
 them, which it does behind a change whose hash starts with a zero byte. When a peer's
 changes bring 100 new actors and 500 or more are unpacked, the machine that received
-them adds two empty changes: one merges them, and the next has a message chosen to
-give it such a hash. It does the same for a board with 1,000 heads, since a message
+them adds two empty changes: one merges them, and the next has a number in its
+message chosen to give it such a hash. It does the same for a board with 1,000 heads, since a message
 that names more than 10,000 is refused. In practice only a modified client sends
 changes like that. One that also gives thousands of its changes such a hash itself
 still makes the board slow to receive and open, in Automerge 3.5 and 3.6 alike: about
@@ -361,9 +363,10 @@ level, or wrote into what another change made, its writes do not match its entry
 change's time is no time a date can show (shown as unknown), or a second change
 claims to create the board. A change that wrote neither one well-formed operation
 event nor a membership record, or that is too large to read (more than 20,000
-operations or 8 MB), is listed for review as unrecognised, under its own signer,
+operations, or 8 MB of values, keys and names), is listed for review as unrecognised, under its own signer,
 saying what it altered. A member's signed change that wrote nothing is not listed: it
-only merges others. Changes share one entry only when their content is proven
+only merges others. Neither is one that wrote only authentic hub notes, each in its
+own machine's slot. Changes share one entry only when their content is proven
 equal: an Actor's own operation retried on two of its replicas (equal apart from
 each change's replica and time, each listed with its own signer; or one request
 whose events differ only in what each replica's write path read from its own time

@@ -14,6 +14,7 @@ import { authorOf, changeSigned } from '../lib/signed-board.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { plain } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
+import { projectOf } from '../support/change-encoder.js'
 import { admitMembers, hubRuntime, testProject } from '../support/machines.js'
 import { actors, eventually, settled } from '../support/signed-hub.js'
 import { withWorkspaceServer } from '../support/workspace-test.js'
@@ -52,7 +53,7 @@ async function withBoard(run) {
 
 /** Applies `change` as one change by the machine with `key`, as if `deliverer` (a connected peer) had sent it, or nobody known. */
 function write(hub, key, change, deliverer = null) {
-  const doc = changeSigned(A.clone(hub.docHandle.doc(), { author: authorOf(key.publicKey) }), key, change), [hash] = A.getHeads(doc)
+  const doc = changeSigned(A.clone(hub.docHandle.doc(), { author: authorOf(key.publicKey) }), key, change, projectOf(hub.docHandle.doc())), [hash] = A.getHeads(doc)
   const { synchronizer } = hub.repo
   synchronizer.delivering = deliverer
   try { hub.docHandle.update(board => A.merge(board, doc)) } finally { synchronizer.delivering = null }
