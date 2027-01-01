@@ -369,11 +369,11 @@ it('slow-link sync push (50 KB/s) and catch-up (100 KB/s) converge completely wi
     await replica.init()
     await eventually(() => replica.status().hubConnected && !replica.status().syncPending, 'initial sync')
 
-    // 1. Replica -> Hub push at 50 KB/s + 200 ms RTT (~600 KB -> >11 s transfer, past old 5 s/10 s keepalive cliff).
+    // 1. Replica -> Hub push at 50 KB/s + 200 ms RTT (~600 KB compressed -> >11 s transfer, past old 5 s/10 s keepalive cliff).
     wsProxy.config.partitioned = true
     wsProxy.dropAll()
     await eventually(() => !replica.status().hubConnected, 'partition disconnect')
-    await createTasks(replica, 15, 16000, 'push')
+    await createTasks(replica, 45, 16000, 'push')
 
     wsProxy.resetStats()
     wsProxy.config.bytesPerSecond = 50 * 1024
@@ -383,8 +383,8 @@ it('slow-link sync push (50 KB/s) and catch-up (100 KB/s) converge completely wi
 
     const pushStart = performance.now()
     await eventually(
-      () => Object.keys(hub.store.getDoc().tasks).length >= 15 && !replica.status().syncPending,
-      () => `replica push stalled at ${Object.keys(hub.store.getDoc().tasks).length}/15 tasks (up=${wsProxy.stats.bytesUp}, kills=${wsProxy.stats.closed}, blocked=${JSON.stringify(replica.status().catchUp.blocked)})`,
+      () => Object.keys(hub.store.getDoc().tasks).length >= 45 && !replica.status().syncPending,
+      () => `replica push stalled at ${Object.keys(hub.store.getDoc().tasks).length}/45 tasks (up=${wsProxy.stats.bytesUp}, kills=${wsProxy.stats.closed}, blocked=${JSON.stringify(replica.status().catchUp.blocked)})`,
       45000,
     )
     const pushMs = performance.now() - pushStart
@@ -392,11 +392,11 @@ it('slow-link sync push (50 KB/s) and catch-up (100 KB/s) converge completely wi
     assert.equal(wsProxy.stats.connections, 1, 'push must complete on a single connection')
     assert.equal(wsProxy.stats.closed, 0, 'push must suffer zero mid-transfer keepalive kills')
 
-    // 2. Hub -> Replica catch-up at 100 KB/s + 200 ms RTT (~1.2 MB -> >11 s transfer, exercising outbound drain + heartbeat).
+    // 2. Hub -> Replica catch-up at 100 KB/s + 200 ms RTT (~1.2 MB compressed -> >11 s transfer, exercising outbound drain + heartbeat).
     wsProxy.config.partitioned = true
     wsProxy.dropAll()
     await eventually(() => !replica.status().hubConnected, 'second partition disconnect')
-    await createTasks(hub.store, 30, 16000, 'catchup')
+    await createTasks(hub.store, 90, 16000, 'catchup')
 
     wsProxy.resetStats()
     wsProxy.config.bytesPerSecond = 100 * 1024
@@ -406,8 +406,8 @@ it('slow-link sync push (50 KB/s) and catch-up (100 KB/s) converge completely wi
 
     const catchupStart = performance.now()
     await eventually(
-      () => Object.keys(replica.getDoc().tasks).length >= 45,
-      () => `hub catch-up stalled at ${Object.keys(replica.getDoc().tasks).length}/45 tasks (down=${wsProxy.stats.bytesDown}, kills=${wsProxy.stats.closed}, blocked=${JSON.stringify(hub.store.status().catchUp.blocked)})`,
+      () => Object.keys(replica.getDoc().tasks).length >= 135,
+      () => `hub catch-up stalled at ${Object.keys(replica.getDoc().tasks).length}/135 tasks (down=${wsProxy.stats.bytesDown}, kills=${wsProxy.stats.closed}, blocked=${JSON.stringify(hub.store.status().catchUp.blocked)})`,
       45000,
     )
     const catchupMs = performance.now() - catchupStart
