@@ -140,29 +140,35 @@ export function createClientApi(config, { fetcher = (...args) => fetch(...args) 
 }
 
 /**
- * Starts each task it is given at once, unless an earlier one is still running and `isSilent()` says that nothing will
- * answer now: then tasks start one at a time. Silence is checked again every `againMs`. Returns what the task does.
+ * Starts each task it is given at once, until one has had no answer for `silentMs`: then tasks start one at a time, in
+ * order, until one of a `kind` that had none is answered. Another kind says nothing: who is here can be known without
+ * the process that is silent. An error is an answer too, unless it says that nothing answered. Returns what the task does.
  */
-export function createTurns(isSilent, { againMs = 1000 } = {}) {
-  const running = new Set()
-  let line = Promise.resolve()
-  const admit = async () => {
-    while (running.size && await isSilent()) {
-      let timer
-      await Promise.race([...running, new Promise(resolve => { timer = setTimeout(resolve, againMs) })])
+export function createTurns({ silentMs = 4000 } = {}) {
+  const waiting = [], unanswered = new Set()
+  let running = 0
+  const startNext = () => { while (waiting.length && !(unanswered.size && running)) waiting.shift()() }
+  const answered = kind => { if (unanswered.has(kind)) unanswered.clear() }
+  const start = async (kind, task) => {
+    running++
+    const timer = setTimeout(() => unanswered.add(kind), silentMs)
+    try {
+      const result = await task()
+      answered(kind)
+      return result
+    } catch (error) {
+      if (error.code !== 'CLIENT_UNREACHABLE') answered(kind)
+      throw error
+    } finally {
       clearTimeout(timer)
+      running--
+      startNext()
     }
   }
-  return task => {
-    // A task leaves the line when it starts, not when it ends.
-    const started = line.then(admit).then(() => {
-      const result = Promise.resolve().then(task), ended = result.then(() => {}, () => {}).then(() => { running.delete(ended) })
-      running.add(ended)
-      return { result }
-    })
-    line = started.then(() => {}, () => {})
-    return started.then(({ result }) => result)
-  }
+  return (kind, task) => new Promise(resolve => {
+    waiting.push(() => resolve(start(kind, task)))
+    startNext()
+  })
 }
 
 /** Board configuration for one project, authenticated by the session cookie. */

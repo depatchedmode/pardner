@@ -476,12 +476,9 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   const focus = useRef([])
   const interactedAt = useRef(-Infinity)
   // A browser keeps only a few connections to this client for all its tabs, and a project whose process on this computer is
-  // silent holds each request for seconds. So while it is, what this page asks again and again takes turns, and what still
-  // waits is given up when the person leaves. A slow host is no reason to wait: the list of projects does not ask it.
-  const inTurn = useMemo(() => createTurns(async () => {
-    try { return (await api.session()).projects.some(({ id, settled }) => id === project.id && settled === false) }
-    catch { return true }
-  }), [api, project.id])
+  // silent holds each request for seconds. So while nothing answers, what this page asks again and again takes turns, and
+  // what still waits is given up when the person leaves. A slow host or a busy process does answer, and holds up nothing.
+  const inTurn = useMemo(() => createTurns(), [api, project.id]) // eslint-disable-line react-hooks/exhaustive-deps
   const leaving = useRef(null)
   // Losing this project's membership is a project fact, shown as removed; only a lost browser session signs out (#154).
   const removed = useCallback(() => { void refreshSession().catch(() => {}) }, [refreshSession])
@@ -511,12 +508,12 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
   }, [load])
   const mounted = useRef(false)
   /** Asks every `ms`, in turn, unless the last time has not ended yet. Returns what stops it. */
-  const poll = useCallback((ms, ask) => {
+  const poll = useCallback((ms, kind, ask, failed) => {
     let asking = false
     const timer = setInterval(() => {
       if (asking) return
       asking = true
-      void inTurn(ask).finally(() => { asking = false })
+      void inTurn(kind, ask).catch(failed).finally(() => { asking = false })
     }, ms)
     return () => clearInterval(timer)
   }, [inTurn])
@@ -536,7 +533,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     if (!mounted.current || (next.hubAnswered && next.project.status?.hubConnected !== false) || tried === HOST_RETRY_MS.length) return
     retryTimer.current = setTimeout(() => {
       const answeredBefore = hostAnswered.current
-      inTurn(loadLate).then(later => askAgain(later, later.hubAnswered && !answeredBefore ? 0 : tried + 1)).catch(lost)
+      inTurn('project', loadLate).then(later => askAgain(later, later.hubAnswered && !answeredBefore ? 0 : tried + 1)).catch(lost)
     }, HOST_RETRY_MS[tried])
   }, [inTurn, loadLate, lost])
   const open = useCallback(async (stopped = () => false) => {
@@ -548,7 +545,7 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     if (stopped()) return
     setFailure(null)
     if (next.hubAnswered) { askAgain(next); return }
-    inTurn(loadLate).then(late => { if (!stopped()) askAgain(late) }, error => {
+    inTurn('project', loadLate).then(late => { if (!stopped()) askAgain(late) }, error => {
       if (error.code === 'CLIENT_UNREACHABLE' || stopped()) return
       // The host refused. That says the same as when it answers at once.
       if (!['AUTH_REQUIRED', 'REVOKED'].includes(error.code)) { refusals.current++; setDetails(null) }
@@ -560,8 +557,8 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     mounted.current = true
     const left = leaving.current = new AbortController()
     void open(() => stopped)
-    const stopPolling = poll(PROJECT_POLL_MS, () => hostAnswered.current ? load().catch(lost)
-      : loadLate().then(next => askAgain(next)).catch(lost))
+    const stopPolling = poll(PROJECT_POLL_MS, 'project', () => hostAnswered.current ? load()
+      : loadLate().then(next => askAgain(next)), lost)
     return () => { stopped = true; mounted.current = false; left.abort(); clearTimeout(retryTimer.current); stopPolling() }
   }, [load, loadLate, open, askAgain, lost, poll])
   // The rest is asked only once the project has opened: until then its first request already waits for the same answer.
@@ -571,18 +568,18 @@ function ProjectView({ api, session, project, switcher, onAuthLost, refreshSessi
     let stopped = false
     const { signal } = leaving.current, refused = refusals.current
     const closed = () => stopped || refused !== refusals.current
-    const stopPresence = poll(PRESENCE_POLL_MS, () => !closed() && api.presence(project.id, { signal }).then(next => { if (!stopped) setPresence(next) }).catch(lost))
+    const stopPresence = poll(PRESENCE_POLL_MS, 'presence', () => !closed() && api.presence(project.id, { signal }).then(next => { if (!stopped) setPresence(next) }), lost)
     // Requests this machine may approve; an outage or an agent-only client simply shows none.
-    const requests = () => !closed() && api.joinRequests(project.id, { signal }).then(result => { if (!stopped) setWaitingRequests(result.requests.length) }, () => {})
-    void inTurn(requests)
-    const stopRequests = poll(REQUESTS_POLL_MS, requests)
+    const requests = () => !closed() && api.joinRequests(project.id, { signal }).then(result => { if (!stopped) setWaitingRequests(result.requests.length) }), none = () => {}
+    inTurn('requests', requests).catch(none)
+    const stopRequests = poll(REQUESTS_POLL_MS, 'requests', requests, none)
     return () => { stopped = true; stopPresence(); stopRequests() }
   }, [api, project.id, opened, lost, poll, inTurn])
   useEffect(() => {
     if (!opened) return
     let stopped = false
     const refused = refusals.current
-    const report = send => (...input) => inTurn(() => {
+    const report = send => (...input) => inTurn('report', () => {
       if (stopped || refused !== refusals.current) throw new Error('The board closed before this report’s turn')
       return send(...input)
     })
