@@ -62,8 +62,7 @@ for limitations and Linux service instructions.
 `pardner client status` reports the running client. Without a login item,
 `pardner client stop` asks it to shut down with the local operator token (browser sessions cannot) and waits
 until it releases its data directory. Each project runs in a separate local
-runtime. The standalone `pardner serve` instructions below are for agents and
-integrations.
+runtime.
 
 `pardner client invite --project ID --purpose human|agent|device --output-file FILE
 --operation-id ID` writes a private invitation to `FILE`. Human and My device
@@ -127,8 +126,7 @@ machine, nobody can remove or demote admins.
 Build the browser client with `npm ci --prefix ui-prototype` and `npm run ui:build`
 before opening it. The board is signed in by the client session: the signed-in
 Actor authors every change, and filters are remembered per project and Actor. No
-token is entered in or compiled into the browser. The standalone service's
-`/pardner/` page serves no board; it points people to `pardner up`.
+token is entered in or compiled into the browser.
 
 Phone access is not currently offered; it is planned through the hub over HTTPS.
 
@@ -143,44 +141,41 @@ connection. Install pinned engines with `npx playwright install chromium webkit`
 after installing root dependencies. The full multi-replica gate is a separate
 qualification step.
 
-## Start a workspace
+## Connect an agent
 
 Use Node 24.11.1 and `npm ci`. Run `node bin/pardner.js` from this checkout, or
 install the package to put `pardner` on PATH. The examples below use `pardner`.
 
+Agents and scripts work on a project that `pardner up` has open. Write the agent
+a private credential, then pass it to every board command:
+
 ```sh
-pardner serve --data .pardner
+pardner client agent-grant --project ID --harness builder --name Builder --output-file builder.json
+pardner task create --title 'Ship Pardner' --operation-id create-001 --token-file builder.json
+pardner tasks --json --token-file builder.json
 ```
 
-This starts the standalone agent and integration service on loopback ports
-8004/8005: one project on this computer for agents and scripts. It generates a local
-service token and writes `.pardner/connection.json` with mode 0600. That token cannot
-author operations or use an Actor's delivery queue; it is the only credential that can
-register Actors. Each registration writes the new Actor's own 0600 credential below
-`.pardner/actor-credentials/`, and CLI commands use the stored credential of the selected
-Actor. A data directory made before per-Actor credentials is refused
-(`INCOMPATIBLE_SCHEMA`) and left unchanged; start `pardner serve` with a new one. `--data`, `--server`, and `--token` override connection settings. The equivalent
-environment variables are `PARDNER_DATA_DIR`, `PARDNER_LOCAL_URL`, and
-`PARDNER_API_TOKEN`. `npm run sync` also starts this runtime.
+`--harness` with `--name` adds the agent to the project if it is not there yet.
+Each of a person's agents needs its own `--harness` label. The file (mode 0600)
+holds the client's project address, the agent's Actor ID and its token, so no
+other option selects the project or the author. Anyone who can read the file can
+act as that agent, and only as that agent. People work in the browser; the CLI
+has no credential for them. No command registers an Actor directly: people and
+agents join through `agent-grant` and [invitations](PARDNER-CLIENT.md).
 
-A command that finds no `connection.json`, and was not given `--server` or a token,
-fails before any request with `NO_CONNECTION`. The message names the directory it
-looked in and tells you to pass `--data` or `PARDNER_DATA_DIR` for the directory
-`pardner serve` already uses. Starting a service in the directory that lacks the
-file creates a separate workspace. When the file is present and nothing answers at
-its URL, the error is `LOCAL_SERVICE_UNAVAILABLE`: it names that URL, the
-directory, and `pardner serve --data` for that same directory. A service that
-answers and rejects the credential stays `AUTH_REQUIRED` and still names the
-directory. When the URL is a desktop client's project API (the `apiBase` of a
-`client agent-grant` file), the same two codes name the client instead: a client
-that refuses the connection says it is not running at that URL and to open it with
-`pardner up`, one that accepts a request and stays silent says it did not answer
-in time, and a refused grant says to ask for a new one with `pardner client
-agent-grant --project ID --output-file FILE`. Client commands use `client-connection.json` the same way: a missing
-file is `NO_CONNECTION`, a client that does not answer is `CLIENT_NOT_RUNNING`,
-and a process that answers but is not this client (it rejects the token, or it
-does not send both Pardner version headers) is `PORT_IN_USE`. `pardner up
---http-port` then starts this client on the named port.
+A board command without `--token-file` fails before any request with
+`NO_CONNECTION`. A file that `agent-grant` did not write is `INVALID_ARGUMENT`.
+When the client refuses the connection, `LOCAL_SERVICE_UNAVAILABLE` says it is not
+running at that URL and to open it with `pardner up`; when it accepts a request
+and stays silent, the same code says it did not answer in time. A refused
+credential is `AUTH_REQUIRED` and says to ask for a new one with `pardner client
+agent-grant --project ID --output-file FILE`.
+
+Client commands read `client-connection.json` in the client's data directory: a
+missing file is `NO_CONNECTION`, a client that does not answer is
+`CLIENT_NOT_RUNNING`, and a process that answers but is not this client (it
+rejects the token, or it does not send both Pardner version headers) is
+`PORT_IN_USE`. `pardner up --http-port` then starts this client on the named port.
 
 When this process may not open the connection at all (`EPERM` or `EACCES`, as in an
 agent's sandbox), every one of these commands fails with `LOCAL_SERVICE_BLOCKED`. The
@@ -197,56 +192,21 @@ the original text in `error.details.cause`. A `--data` path that is a file is
 such as a `--token-file` path, is also `NOT_A_DIRECTORY`, naming that path. A damaged database file, or a file that is not SQLite, is
 `STORAGE_DAMAGED`: the message names the data directory and says to restore it
 from a backup or start with a fresh one, and Pardner does not repair or replace
-the file. `pardner serve` on a port another process holds is `PORT_IN_USE`, with
-the port and `--http-port` / `--ws-port`; when the HTTP and WebSocket ports are the
-same port, the message says so and asks for different ports or `0`. Any other failure keeps its own code and
-message. `pardner up` refuses a directory that holds files Pardner did not write
-(`INCOMPATIBLE_SCHEMA`) and adds nothing to it.
-
-The standalone service is **not** the client. It keeps its own data, so its tasks do
-not appear in `pardner up`, and the client's projects do not appear here. It serves
-no other machine: it signs its project genesis with a one-time key that it does not
-keep, so no machine can ever be admitted to it. Use the
-[local client](PARDNER-CLIENT.md) for a project that people open or that other
-machines join.
-
-The first Actor authors its own registration, so its `--actor` is its own ID. Any
-other `--actor` on an empty workspace is refused with `UNKNOWN_ACTOR` and a message
-that names the `--actor` to use; nothing is registered. Then register the other
-humans and agents:
-
-```sh
-pardner actors register alice --handle alice --kind human --actor alice
-pardner actors register builder --handle builder --kind agent --actor alice
-pardner actors register reviewer --handle reviewer --kind agent --actor alice
-pardner task create --title 'Ship Pardner' --assignee builder --actor alice --operation-id create-001 --json
-pardner tasks --assignee builder --json
-```
-
-Register Actors through the local `--data` directory. The signing key is never
-exposed through the HTTP API or `connection.json`, and an Actor's own credential
-cannot register Actors, so an agent given only its credential file cannot create
-another identity.
+the file. Any other failure keeps its own code and message. `pardner up` refuses a directory that holds files Pardner did not write
+(`INCOMPATIBLE_SCHEMA`) and adds nothing to it. That includes the data of the
+removed `pardner serve`, which stays as it is.
 
 Actor IDs remain stable across replicas. Handles are accepted where an Actor is
-selected. An agent of the client, using `--token-file`, may also pass `--assignee`
-and `--to` an Actor's name as the client shows it, ignoring case. An exact ID or
+selected. `--assignee` and `--to` also take an Actor's name as the client shows
+it, ignoring case. An exact ID or
 handle wins over a name. A name several Actors share fails with `AMBIGUOUS_ACTOR`,
 whose `details.candidates` lists each Actor's `id`, `handle`, `displayName` and
 `kind`, and nothing is written. A removed person's name, and their agents' names,
-match nothing: pass the ID or handle to name one of them. A name selects only whom a task or to-do is for or
-whose work is read: `--actor` and `--agent` take an ID or handle, and the author is
-always the credential's own Actor. `UNKNOWN_ACTOR` names `pardner actors list`,
-which shows each Actor's ID, handle and name. Mutations require `--actor` or `PARDNER_ACTOR`; the selected identity must
-also have its Actor credential. The CLI-created files satisfy this automatically for
-the service data directory; an Actor registered with `--output-file` uses that file
-with `--token-file`. Anyone who can read that directory can act as any of
-its Actors: the key derives every Actor's credential. An agent that must act only as
-itself gets its own credential file, used with `--token-file`, and not the directory.
-Back up `actor-credential.key` with the service data; without it no stored or issued
-credential authenticates. When registering with an explicit `--token` (the service token), use
-`--output-file FILE` so the new credential is saved without appearing on stdout.
-`--agent` is an Actor-selection alias.
+match nothing: pass the ID or handle to name one of them. A name selects only whom
+a task or to-do is for or whose work is read. `activity --actor` takes an ID or
+handle and only filters the entries; the author is always the credential's own
+Actor. `UNKNOWN_ACTOR` names `pardner actors list`, which shows each Actor's ID,
+handle and name.
 
 ## Another machine
 
@@ -255,14 +215,6 @@ directory's machine key is its only credential towards other machines. Host a pr
 in one client and join it from another with an invitation
 ([client guide](PARDNER-CLIENT.md)). There is no shared secret to provision or
 rotate: to cut a machine off, remove it (`pardner client revoke --kind machine`).
-
-The hand-run hub and replica roles are retired. `pardner serve --role hub|replica`,
-`--hub`, `--hub-ws` and `--hub-token`, and the environment variables
-`PARDNER_ROLE`, `PARDNER_HUB_URL`, `PARDNER_HUB_WS_URL`, `PARDNER_HUB_TOKEN`,
-`PARDNER_REPLICA_ID`, `PARDNER_REPLICA_TOKEN` and `PARDNER_REPLICA_CREDENTIALS` are
-refused with an explanation. A directory that held a hand-run replica is left
-unchanged and refused (`ROLE_MISMATCH`); a hand-run hub's directory still opens as a
-standalone service.
 
 How machines authenticate:
 - The sync v2 handshake binds the project, endpoint roles, machine IDs and
@@ -320,11 +272,11 @@ services participating in a workspace must use the same schema version.
 
 ## Read, edit, and hand off
 
-`pardner show <task> --actor builder --json` returns the full description,
+`pardner show <task> --token-file builder.json --json` returns the full description,
 comments, revisions, conflicts, history, commit evidence, and sync status. It does
 not mark comments read. Comment `revisionIds` includes every concurrent revision;
 submit only revisions actually observed using `pardner read --receipts`.
-With `--actor`, each comment also lists `unreadRevisionIds`, the revisions that Actor has no receipt for, authors included.
+Each comment also lists `unreadRevisionIds`, the revisions the credential's Actor has no receipt for, authors included.
 
 The CLI lists `open` and `ended` records with `tasks --state`, `veins --state`
 and `goals --state`. Filter on `--outcome completed|dead-end|abandoned|none`
@@ -332,10 +284,10 @@ independently. Clearing an outcome reopens the record.
 
 ```sh
 pardner todo add TASK --to reviewer --message 'Check the evidence.' \
-  --actor builder --operation-id review-001
-pardner todos --actor reviewer
-pardner comment TASK 'The evidence covers the observed failure.' --actor reviewer
-pardner todo complete COMMENT --actor reviewer --operation-id review-done-001
+  --token-file builder.json --operation-id review-001
+pardner todos --token-file reviewer.json
+pardner comment TASK 'The evidence covers the observed failure.' --token-file reviewer.json
+pardner todo complete COMMENT --token-file reviewer.json --operation-id review-done-001
 ```
 
 `todo add` records an assigned comment and one mention for the assignee in the
@@ -425,8 +377,7 @@ warning has a `code`, a `message` and `details`:
 
 No warning means a recipient's machine is connected, not that they have read the
 message. The check starts after the save. It asks the hub only when the message
-notifies someone, and waits at most 3 seconds for it and 5 seconds in all. A
-standalone `pardner serve` has no other machines, so it checks only the names.
+notifies someone, and waits at most 3 seconds for it and 5 seconds in all.
 
 For transport failures, retry the **same payload with the same operation ID**.
 An existing matching operation is replayed; reuse for a different payload returns
@@ -466,8 +417,8 @@ tasks. Pardner records the reference only: it does not contact GitHub, and task
 status never changes the issue.
 
 ```sh
-pardner issue link TASK depatchedmode/pardner#77 --actor alice
-pardner issue unlink TASK depatchedmode/pardner#77 --actor alice \
+pardner issue link TASK depatchedmode/pardner#77 --token-file builder.json
+pardner issue unlink TASK depatchedmode/pardner#77 --token-file builder.json \
   --revisions '["LINK_REVISION"]'
 ```
 
@@ -492,14 +443,14 @@ the warning is `GOAL_TITLE_UNCHECKED`. To pursue an existing goal from the start
 pass its ID.
 
 ```sh
-pardner vein create --title 'Edge caching' --goal 'p95 under 200ms' --actor alice
-pardner vein create --title 'Rewrite the hot path' --goal GOAL --actor alice
-pardner task create --title 'Add latency instrumentation' --vein VEIN_A,VEIN_B --actor builder
-pardner vein add VEIN TASK --actor builder
+pardner vein create --title 'Edge caching' --goal 'p95 under 200ms' --token-file builder.json
+pardner vein create --title 'Rewrite the hot path' --goal GOAL --token-file builder.json
+pardner task create --title 'Add latency instrumentation' --vein VEIN_A,VEIN_B --token-file builder.json
+pardner vein add VEIN TASK --token-file builder.json
 pardner tasks --vein VEIN --json
 pardner veins --goal GOAL --json
 pardner vein show VEIN --json
-pardner vein update VEIN --goal GOAL --revisions '{"goalId":["OBSERVED_REVISION"]}' --actor alice
+pardner vein update VEIN --goal GOAL --revisions '{"goalId":["OBSERVED_REVISION"]}' --token-file builder.json
 ```
 
 One task can contribute to several veins. Links are recorded individually, so
@@ -508,7 +459,7 @@ supplies the link revisions observed in `show` (task) or `vein show`; a link add
 concurrently that the removal did not observe is kept:
 
 ```sh
-pardner vein remove VEIN TASK --revisions '["OBSERVED_LINK_REVISION"]' --actor builder
+pardner vein remove VEIN TASK --revisions '["OBSERVED_LINK_REVISION"]' --token-file builder.json
 ```
 
 If a vein is moved to different goals on different machines at the same time,
@@ -520,9 +471,9 @@ vein has an outcome in every current alternative, `vein show` and `veins`
 report `readyForVerdict`. A person then records the vein's own outcome.
 
 ```sh
-pardner update TASK --outcome completed --reason 'Measured p95 at 140 ms' --revisions '{"outcome":["OBSERVED_REVISION"]}' --actor builder
-pardner vein update VEIN --outcome completed --reason 'The cache met the latency target' --revisions '{"outcome":["OBSERVED_REVISION"]}' --actor alice
-pardner goal update GOAL --outcome completed --reason 'Both regions met the target' --revisions '{"outcome":["OBSERVED_REVISION"]}' --actor alice
+pardner update TASK --outcome completed --reason 'Measured p95 at 140 ms' --revisions '{"outcome":["OBSERVED_REVISION"]}' --token-file builder.json
+pardner vein update VEIN --outcome completed --reason 'The cache met the latency target' --revisions '{"outcome":["OBSERVED_REVISION"]}' --token-file builder.json
+pardner goal update GOAL --outcome completed --reason 'Both regions met the target' --revisions '{"outcome":["OBSERVED_REVISION"]}' --token-file builder.json
 ```
 
 Tasks, veins and goals share `completed`, `dead-end` and `abandoned`. Use
@@ -550,7 +501,7 @@ and optional `reason`. Resolve with all the observed revisions and supply the
 reason you want to keep, for example:
 
 ```sh
-pardner vein resolve VEIN --field outcome --value completed --reason 'Verified on both replicas' --revisions '["REVISION_A","REVISION_B"]' --actor alice
+pardner vein resolve VEIN --field outcome --value completed --reason 'Verified on both replicas' --revisions '["REVISION_A","REVISION_B"]' --token-file builder.json
 ```
 
 Reopening or writing a verdict without a reason clears the current reason.
@@ -593,13 +544,12 @@ a to-do. Automated delivery still uses the hub’s leases.
 `pardner wait` holds a connection to the local service until a matching change
 is saved on this machine. It makes no model requests. Choose at most one scope.
 
-- By default, wait for mentions of the selected Actor and for tasks someone else
-  assigns to it. Use `--actor` (Actor ID or, in standalone mode, handle), `PARDNER_ACTOR`, or an agent grant from `--token-file`.
+- By default, wait for mentions of the credential's Actor and for tasks someone else
+  assigns to it.
 - With `--task TASK`, wait only for new comments on that task, including handoff comments.
 - With `--goal GOAL` or `--vein VEIN`, wait for tasks that become eligible for
-  `open-work` in that scope. If an Actor is selected, the same wait also returns
-  their mentions and assignments anywhere in the project. Without an Actor, it returns
-  only work.
+  `open-work` in that scope. The same wait also returns the Actor's mentions and
+  assignments anywhere in the project.
 
 An idle agent can use one goal or vein wait for work, questions and assignments.
 A single save can deliver `open-work`, `mention` and `assigned` events. Handle the
@@ -687,10 +637,10 @@ a delivery lease, which still requires the hub.
 ## Agent delivery
 
 ```sh
-pardner mentions pending --actor builder
-pardner mentions claim-next --actor builder --request-id inbox-poll-001
-pardner mentions ack MENTION --actor builder --claim-token TOKEN
-pardner mentions release MENTION --actor builder --claim-token TOKEN
+pardner mentions pending --token-file builder.json
+pardner mentions claim-next --token-file builder.json --request-id inbox-poll-001
+pardner mentions ack MENTION --token-file builder.json --claim-token TOKEN
+pardner mentions release MENTION --token-file builder.json --claim-token TOKEN
 ```
 
 The local service forwards delivery requests to the hub's transactional SQLite

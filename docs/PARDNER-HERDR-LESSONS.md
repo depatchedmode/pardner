@@ -118,9 +118,7 @@ per-client isolation; remote access relies on SSH. See
 Pardner must also describe its present boundaries accurately. Authenticated Actor
 sessions and API credentials are distinct from enrolled replica credentials.
 Native replicas are trusted full-document writers whose synchronized changes
-bypass operation validation. Standalone mode supports explicit Actor selection;
-shared-secret admission grants flat workspace access. Actor attribution must not
-be presented as comprehensive capability-based isolation.
+bypass operation validation. Actor attribution must not be presented as comprehensive capability-based isolation.
 
 A future reporter or adapter should use the expected local service and appropriate
 credential/session mapping. An environment variable alone must not grant authority

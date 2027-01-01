@@ -38,7 +38,7 @@ See [Later](#later).
 - **One key per machine.** Each client directory has its own Ed25519 machine key (mode 0600; the OS keychain later). A "machine" means one client directory, not one computer.
 - **Machine ID.** The `did:key` of the machine's Ed25519 public key. Pardner accepts the canonical base58btc form of the key's bytes with the `0xed01` prefix. See the [identity specification](PARDNER-IDENTITY-SPEC.md).
 - **Key validity.** A public key that is small-order or not canonically encoded is refused wherever a key enters: records, join requests, the handshake and the registry (#253). Against such a key, a signature anyone can write would verify. The check does not depend on the runtime. The rule is in the [identity specification](PARDNER-IDENTITY-SPEC.md#3-key-validity).
-- **What signs.** The client service and its per-project runtime processes sign with the machine key; the runtime receives the key over its private channel from the client, never through arguments, the environment or another file. The standalone `pardner serve` agent service has no machine key and serves no other machine. Browsers, the CLI and agents keep authenticating to their local client with today's cookie, operator token and agent grants. No private key is ever given to a browser or an agent.
+- **What signs.** The client service and its per-project runtime processes sign with the machine key; the runtime receives the key over its private channel from the client, never through arguments, the environment or another file. Browsers, the CLI and agents keep authenticating to their local client with today's cookie, operator token and agent grants. No private key is ever given to a browser or an agent.
 - **No person key.** A person is the set of machines they have linked. There is no passphrase and no recovery file.
 - **Only Node's crypto.** Signing and verifying use Node's built-in Ed25519. No OpenSSH, GnuPG, UCAN or CBOR library is involved. The `did:key` text form needs only a base58 encoder of a few lines.
 
@@ -140,7 +140,7 @@ In version 3, `signer`, `machineId` and `personId` hold DIDs. Certifications and
 - Hub HTTP sessions sign each request and its answer. A persistence
   acknowledgement covers the request for the saved board and signature heads.
 - **No bearer fallback.** Once the handshake ships, `deviceToken` and `replicaToken` are refused. The pre-save `/policy` call becomes a local membership check. The AGENTS.md admission rule is reworded in that PR to "do not weaken admission: every sync connection must authenticate as a member machine" (Q2, decided).
-- **Hand-run hubs and replicas are retired.** `pardner serve --role hub|replica`, `--hub-token` and `PARDNER_REPLICA_TOKEN` go away. Client mode is the only way to host or join a project. `pardner serve` remains the client's internal per-project runtime and agent service, behind the client's machine key (decided).
+- **Hand-run hubs and replicas are retired.** `pardner serve --role hub|replica`, `--hub-token` and `PARDNER_REPLICA_TOKEN` go away. Client mode is the only way to host or join a project. `pardner serve` is removed too: agents use the client with their own credential (decided).
 - **Enrollment point.** The hub stays the only place enrollment is recorded until the direct lane is qualified (Q3, decided).
 - HTTPS remains the outer hub transport. The direct peer lane will reuse the
   machine-keyed channel when peer transport ships.

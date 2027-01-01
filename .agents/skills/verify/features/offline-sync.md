@@ -14,8 +14,7 @@ syncs with the hub over the machine handshake, with no shared secret
 ([CLI guide](../../../../docs/PARDNER-CLI.md#another-machine)). Later restarts reuse
 the saved routes. Keep that client reachable while disconnecting its hub path.
 Library-level fixtures (`support/machines.js`) build a hub and member replicas
-with test-only machine keys. The standalone service serves no board and no other
-machine; for the browser, each person's local
+with test-only machine keys. For the browser, each person's local
 client joins the project (`withClientReplicas` in `support/client-workspace.js`
 does this with a hub client and a human invite) and opens through `pardner client
 open`, authoring as its signed-in Actor. After reconnect, inspect alternatives and
@@ -88,7 +87,7 @@ replica reports `syncPending: true` until the hub acknowledges again. Follow the
 local-first design skill for transport changes.
 
 `test/native-replica-auth.test.js` checks that ordinary API tokens and UI tickets
-cannot open the raw native writer, even in insecure-local mode, and that enrolled
+cannot open the raw native writer, and that enrolled
 tickets are scoped, single-use and expiring. Enrolled replicas remain trusted full
 writers. `test/private-state.test.js` checks private workspace/database/trace modes,
 existing sidecar repair and unsafe final-link rejection under permissive umasks.

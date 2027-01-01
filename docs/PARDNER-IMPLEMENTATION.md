@@ -409,7 +409,7 @@ the schema version and project ID its creation wrote. The task context's
 events and is not attributed. Browser Activity and task History, `pardner activity`,
 `timeline`, `trace task` and `diff`, and `pardner client review` all read the same
 entries, and every CLI item carries its entry's flags, its review state and each
-signer as data; the standalone service checks no signatures, and its entries say so.
+signer as data.
 The board announces changes that need review, with a filter for them.
 
 ## What a signer line does not cover
@@ -501,18 +501,14 @@ invitations with approval, and authenticated Actor sessions. `pardner up` (or a 
 starts the client service when it is not running and signs the local browser in
 through a one-time link, with no token screen or Actor picker. Git supplies profile defaults; the session
 determines authorship. The browser can switch projects and show reported Actor
-presence. This preview does not migrate existing standalone installations.
+presence. Data written by the removed `pardner serve` is refused and left as it is.
 The local client is the only way people open the board, and it listens on this
 computer's loopback only. Phone access is not currently offered; it is planned
 through the hub over HTTPS.
 
-The standalone service (`pardner serve`) is an agent and integration service: one
-project on this computer whose attributed operation API agents and integrations use
-through the `pardner` CLI. It serves no other machine, and its data is separate from
-the client's projects. Its `/pardner/` page serves no board; it points people to
-`pardner up`. Its shared service token cannot author operations or access delivery
-queues, but only it can register Actors; a private local signing key issues a
-distinct credential bound to each registered Actor. Only the client hosts a project for other machines or joins one.
+Agents and integrations use a project's attributed operation API through the
+`pardner` CLI, each with a credential bound to its own Actor. Only the client hosts
+a project for other machines or joins one.
 Each service owns a persisted Automerge replica; a hub relays changes and owns a
 transactional SQLite delivery ledger. Actor identity is separate from replica
 identity, so the same Actor can work from more than one machine.

@@ -11,9 +11,9 @@ workspace cutover, see [runtime readiness](PARDNER-CONTROL-READINESS.md).
 That report does not authorize an upgrade of this preserved installation.
 
 The repository controller now runs the service as a Pardner **client**
-(`pardner client serve`), not standalone `serve`. A client needs its own fresh
-data directory: `client serve` refuses a standalone replica's directory and
-preserves it. The installed standalone controller and its data stay as they are;
+(`pardner client serve`). A client needs its own fresh data directory: it refuses
+and preserves the data of the removed standalone `pardner serve`. An installed
+standalone controller and its data stay as they are;
 moving to the client-mode controller is a fresh installation, not a migration.
 The [controller verification map](../.agents/skills/verify/features/control-runtime.md)
 describes focused regression coverage.
@@ -192,10 +192,10 @@ no wrapper; they use `open`.
 On first use for a harness, the CLI asks the client for that agent's credential
 through the operator-only agent grant (the same flow as `pardner client
 agent-grant`) and keeps it 0600 in `credentials/`. Every call then runs
-`pardner --server PROJECT_API_BASE --token-file CREDENTIAL`, so the token never
-appears in arguments, and the client proxy fixes the Actor to that agent: its
-operations, `show`, inbox and claims are its own without `--actor`. `activity`
-is unfiltered; the wrapper refuses `--actor`, so filter its JSON by `actorId`.
+`pardner --token-file CREDENTIAL`, so the token never appears in arguments, and
+the client proxy fixes the Actor to that agent: its operations, `show`, inbox and
+claims are its own. `activity` shows every Actor; `activity --actor ACTOR`
+filters it.
 Registering Actors is not available through a client; agents
 join through invitations. A revoked credential keeps failing until you remove its
 file to request a fresh grant.

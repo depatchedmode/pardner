@@ -77,8 +77,7 @@ not an execution harness.
 credential. The UI clears the fragment and remembers an HttpOnly session cookie.
 If a platform has no supported browser launcher, `--output-file FILE` writes the
 private launch URL for the local operator. Normal command output has no grant.
-The local client is the only way people open the board; the standalone
-`pardner serve` is an agent and integration service and serves no board.
+The local client is the only way to open a project, for people and for agents.
 
 Confirm the profile suggested by the local Git configuration. Git name and email
 are profile defaults, not proof of identity; Pardner generates the identity and
@@ -774,9 +773,8 @@ for a new agent).
 Keep that file private; it is distinct from the operator credential and native
 replica admission. Coordination commands use it with `pardner --token-file FILE
 task create …` (or `mentions pending`, `show`, …): the token stays out of
-arguments, `--server` defaults to the file's `apiBase`, and the agent is the
-author without `--actor`. A file holding only the token works with an explicit
-`--server PROJECT_API_BASE`. If the client is not running at that URL, the
+arguments, the file's `apiBase` says which client and project to call, and the
+agent is the author. If the client is not running at that URL, the
 command says so and to open it with `pardner up`; if the client refuses the
 grant, it says to ask for a new one with `client agent-grant`. The [API contract](PARDNER-ONBOARDING-CONTRACT.md#browserserver-contract)
 documents operation, session, report and end routes.
@@ -902,8 +900,9 @@ Keep the complete private client directory for recovery: registry and sidecars,
 the machine key, project directories with their record stores, metadata,
 credentials and delivery state. A backup holding the machine key is a credential. Stop the client
 before a cold backup and keep only one restored copy active. Synchronization is
-not a backup. External files referenced by tasks need their own backup. Existing
-standalone `.pardner` installations are preserved; use a fresh client directory.
+not a backup. External files referenced by tasks need their own backup. Data
+written by the removed `pardner serve` is refused and left as it is; use a fresh
+client directory.
 Use the [client recovery procedures](PARDNER-CLIENT-RECOVERY.md) for private
 content export, complete cold backup/restoration, owned-device revocation and
 authority replacement at the same address. Qualification and real-agent rehearsal
