@@ -1,6 +1,8 @@
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import * as A from '@automerge/automerge'
 import { runCommand } from '../lib/cli.js'
 import { agentGrant, startClientFront } from '../support/client-front.js'
@@ -10,7 +12,7 @@ import { prepareOperation } from '../lib/workspace-commands.js'
 import { commentView, containReads, issueLinkIndex, plain, taskState } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
 import { BOB, board, run } from '../support/activity-fixture.js'
-import { eventually, withHub } from '../support/signed-hub.js'
+import { eventually, execute, settled, withHub } from '../support/signed-hub.js'
 
 // Rule: no record on the board can stop a view loading. Any member can write any well-formed data into any record, so
 // every read that hands records to the CLI, the hub or the browser reads each one on its own: a record that is not a
@@ -386,11 +388,75 @@ it('gives a task’s comments, issue links and unreadable records as they are no
   }
   const listed = keys => {
     const unreadable = []
-    issueLinkIndex(containReads({ ...doc }, unreadable), keys)
+    issueLinkIndex(containReads({ ...doc }, unreadable, A.getHeads(doc)), keys)
     return unreadable.map(item => item.id)
   }
   assert.deepEqual([listed([]), listed(undefined)], [[], ['odd']], 'a read by known keys does not hide what a full read lists')
   damage(draft => { delete draft.operations.odd })
   step('task.unlink-issue', { ...issue, expectedRevisions: workspace.taskContext(one).issues[0].revisions })
   assert.deepEqual(both().map(answer => answer.issues), [[], []])
+})
+
+it('shows an edit to a concurrent issue link that Automerge didn’t pick, and lists what that edit left unreadable', () => {
+  let { doc } = board()
+  const write = (type, payload) => { const step = run(doc, { type, payload }); doc = step.doc; return step.event.result }
+  const { taskId } = write('task.create', { title: 'One' })
+  write('task.link-issue', { taskId, repository: 'example/repo', number: 7 })
+  const link = plain(Object.values(doc.operations).find(event => String(event.type) === 'task.link-issue'))
+  const put = number => draft => { draft.operations.twice = storageValue({ ...link, operationId: 'twice', fingerprint: `f${number}`, result: { ...link.result, number } }) }
+  const sides = { 8: A.change(A.clone(doc), put(8)), 9: A.change(A.clone(doc), put(9)) }
+  doc = A.merge(A.merge(doc, sides[8]), sides[9])
+  const workspace = new Workspace({ handle: { doc: () => doc }, replicaId: 'replica-alice', workspaceId: plain(doc.workspaceId) })
+  const read = () => {
+    const { tasks, unreadable } = workspace.snapshot({ paged: true })
+    return { task: workspace.taskContext(taskId).issues.map(issue => issue.number), board: tasks[taskId].issues.map(issue => issue.number), unreadable: unreadable.map(item => `${item.id} ${item.field}`) }
+  }
+  assert.deepEqual(read(), { task: [7, 8, 9], board: [7, 8, 9], unreadable: [] })
+  const picked = doc.operations.twice.result.number, before = doc.operations
+  const edited = A.change(sides[picked === 8 ? 9 : 8], draft => { draft.operations.twice.result.number = 99; draft.operations.twice.timestamp = 5 })
+  doc = A.merge(doc, edited)
+  assert.equal(doc.operations, before, 'Automerge gives no new map for this edit')
+  assert.deepEqual(read(), { task: [7, picked, 99], board: [7, picked, 99], unreadable: ['twice timestamp'] })
+})
+
+it('reads issue links by the operations asked for, and gives each reader its own list of what it could not read', () => {
+  const step = run(board().doc, { type: 'task.create', payload: { title: 'One' } }), { taskId } = step.event.result
+  const linked = run(step.doc, { type: 'task.link-issue', payload: { taskId, repository: 'example/repo', number: 7 } }), key = linked.event.operationId
+  const doc = A.change(linked.doc, draft => { draft.operations.odd = 'text' })
+  const read = keys => {
+    const unreadable = [], links = issueLinkIndex(containReads({ ...doc }, unreadable, A.getHeads(doc)), keys)
+    return { numbers: (links[taskId] ?? []).map(issue => issue.number), unreadable, links }
+  }
+  assert.deepEqual([[], [key], [], [key, 'odd']].map(keys => read(keys).numbers), [[], [7], [], [7]])
+  const [first] = read(undefined).unreadable, { reason } = first
+  first.reason = 'changed by a reader'
+  assert.deepEqual(read(undefined).unreadable.map(item => item.reason), [reason])
+  assert.throws(() => read(undefined).links[taskId].push({}), TypeError)
+})
+
+it('shows an issue link again once a damaged operation index is rebuilt', async () => {
+  await withHub(async ({ server }) => {
+    const hub = server.store, { result: { taskId } } = await execute(hub, 'One')
+    const write = (type, payload) => hub.execute({ operationId: randomUUID(), type, actorId: 'alice', payload: { taskId, ...payload } })
+    await write('comment.add', { text: 'Any' })
+    await write('task.link-issue', { repository: 'example/repo', number: 7 })
+    await settled(hub)
+    const { db } = hub.activityIndex, read = () => hub.taskContext(taskId, 'alice', false).issues.map(issue => issue.number)
+    assert.deepEqual(read(), [7])
+    db.exec("DELETE FROM operation_keys WHERE type = 'task.link-issue'")
+    assert.deepEqual(read(), [], 'the index does not notice a missing row')
+    db.exec("UPDATE operation_keys SET key = 'gone' WHERE type = 'comment.add'")
+    assert.deepEqual([read(), read(), read()], [[7], [7], [7]])
+  }, { members: 1 })
+})
+
+it('lets go of a board whose operations can’t be read once nothing uses it', async () => {
+  setFlagsFromString('--expose-gc')
+  const collect = runInNewContext('gc')
+  const held = (() => {
+    const doc = A.change(board().doc, draft => { draft.operations = 'text' })
+    new Workspace({ handle: { doc: () => doc }, replicaId: 'replica-alice', workspaceId: plain(doc.workspaceId) }).snapshot()
+    return new WeakRef(A.getBackend(doc))
+  })()
+  await eventually(() => { collect(); return held.deref() === undefined }, 'The board is still in memory')
 })
