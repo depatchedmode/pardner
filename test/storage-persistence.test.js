@@ -344,6 +344,36 @@ it('opens a stored document without announcing every patch, and computes any lat
   })
 })
 
+it('holds the patches of the current document version only, and still computes a diff between earlier ones', async () => {
+  const { openRuntime } = await import('../support/soft-due-board.js')
+  const { generateMachineKey } = await import('../lib/machine-key.js')
+  const A = await import('@automerge/automerge')
+  await withStorage(async directory => {
+    const runtime = await openRuntime(directory).init()
+    try {
+      const handle = runtime.docHandle, heads = [], other = generateMachineKey()
+      const copy = () => A.load(A.save(handle.doc()), signedAs(other.publicKey))
+      for (let index = 0; index < 5; index++) {
+        await runtime.execute({ operationId: `past-${index}`, actorId: 'writer', type: 'task.create', payload: { title: `Task ${index}` } })
+        heads.push(A.getHeads(handle.doc()))
+        // And one record received from another machine.
+        const changes = A.saveSince(changeSigned(copy(), other, doc => { doc.operations[`received-${index}`] = { index } }), heads.at(-1))
+        handle.update(doc => A.loadIncremental(doc, changes))
+        heads.push(A.getHeads(handle.doc()))
+      }
+      // Each record keeps the bookkeeping of the version that wrote it (Automerge 3.6.0).
+      const records = Object.values(handle.doc().operations)
+      assert.equal(records.length, 10)
+      assert.equal(records.filter(record => record[Symbol.for('_am_meta')].mostRecentPatch?.patches.length).length, 1, 'only the newest record points at patches')
+      for (let index = 1; index < heads.length; index++) {
+        const between = A.diff(handle.doc(), heads[index - 1], heads[index])
+        assert.ok(between.length > 0)
+        assert.deepEqual(between, A.diff(copy(), heads[index - 1], heads[index]))
+      }
+    } finally { await runtime.close() }
+  })
+})
+
 it('reopens a published snapshot and saves later edits while obsolete files cannot be removed', async () => {
   const A = await import('@automerge/automerge')
   await withStorage(async directory => {

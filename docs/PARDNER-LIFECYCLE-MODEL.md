@@ -1570,3 +1570,11 @@ shows, so that reads of one version can share its issue links. It only reads the
 document. `ReplicaEdit`, `Handle` and `Respond` prepare, save and answer a request as
 before. No guard, effect, atomicity note, anchor, mutation, invariant or witness
 changed.
+
+## Past patch release mapping review (2027-01-01)
+
+`releasePastPatches` in `lib/durable-repo.js` is a synchronous change listener that
+empties the list of patches Automerge keeps for the version before the current one.
+`lib/workspace-runtime.js` adds it to the board's handle when the board opens. It writes
+nothing to the document, awaits nothing and touches neither saved nor acknowledged heads.
+No guard, effect, atomicity note, anchor, mutation, invariant or witness changed.
