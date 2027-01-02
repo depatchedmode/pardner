@@ -52,7 +52,7 @@ record.signature = Ed25519(signer's machine key, "pardner/member/v1" ‖ canonic
 recordId = sha256(canonical(record) ‖ signature)
 ```
 
-`canonical()` is the sorted-key JSON already used in `lib/workspace-schema.js`.
+`canonical()` is the sorted-key JSON already used in `lib/workspace-rules.js`.
 
 In version 3, `signer`, `machineId` and `personId` hold DIDs. Certifications and join requests carry the public key in the machine DID.
 

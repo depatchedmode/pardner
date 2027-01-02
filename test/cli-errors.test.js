@@ -2,9 +2,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
 import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { ImmutableString } from '@automerge/automerge'
+import { CLIENT_API } from '../lib/sync-protocol.js'
+import { canonical } from '../lib/workspace-rules.js'
 import { cli } from '../support/cli-resources.js'
+import { agentGrant } from '../support/client-front.js'
 
 // Raw Node and SQLite errors put their own code first: "ENOTDIR: …", "listen EADDRINUSE: …", "file is not a database".
 const RAW = /^(E[A-Z]+|ERR_[A-Z_]+|listen E[A-Z]+)\b|file is not a database/
@@ -101,4 +107,39 @@ test('a failure the CLI does not recognise keeps its own code and text', async (
     assert.equal(result.error.code, 'EISDIR')
     assert.match(result.error.message, /^EISDIR: illegal operation on a directory/)
   })
+})
+
+// Agents run the CLI constantly, and loading Automerge or the client service takes longer than most commands do.
+const REFUSE_HEAVY = `import { registerHooks } from 'node:module'
+registerHooks({ resolve(specifier, context, next) {
+  if (/^@automerge|^(express|ws|undici)$|client-service\\.js$/.test(specifier)) throw new Error('The CLI loaded ' + specifier)
+  return next(specifier, context)
+} })`
+
+test('a command that calls a running service, and an explained error, load neither Automerge nor the client service', async () => {
+  const reach = { actors: [{ id: 'bob', handle: 'bob', displayName: 'Bob' }], observedAt: Date.now() }
+  const server = createHttpServer((request, response) => {
+    response.setHeader('Content-Type', 'application/json')
+    response.end(JSON.stringify(request.method === 'POST' ? { result: { commentId: 'comment-1', mentionIds: [] } } : reach))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    await scratch(async directory => {
+      const preload = join(directory, 'refuse-heavy.mjs')
+      await writeFile(preload, REFUSE_HEAVY)
+      const run = async (data, args) => (await cli(data, args, { env: { HOME: directory, NODE_OPTIONS: `--import=${pathToFileURL(preload)}` } })).result
+      const grant = await agentGrant(directory, 'bob', { apiBase: `http://127.0.0.1:${server.address().port}${CLIENT_API}/projects/project-1/api` })
+      const saved = await run(directory, ['comment', 'task-1', 'For @nobody', ...grant])
+      assert.equal(saved.success, true, JSON.stringify(saved.error))
+      assert.equal(saved.warnings?.[0].code, 'MENTION_UNMATCHED')
+      const { error } = await run(preload, ['client', 'status'])
+      assert.equal(error?.code, 'NOT_A_DIRECTORY', JSON.stringify(error))
+      // Starting the service does load it, so the preload would have caught either.
+      assert.match((await run(directory, ['client', 'serve'])).error.message, /^The CLI loaded .*client-service\.js$/)
+    })
+  } finally { server.close() }
+})
+
+test('canonical JSON reads Automerge’s text objects as text, though it does not load Automerge', () => {
+  assert.equal(canonical({ b: new ImmutableString('text'), a: ['text', 1] }), '{"a":["text",1],"b":"text"}')
 })
