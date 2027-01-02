@@ -1562,3 +1562,11 @@ board opens when any of its creation changes names this project and format, wher
 the first one counted before, and the repo is told which project the changes it signs
 are for. Both happen before a runtime takes requests. No model action, anchor or
 mutation text changed.
+
+## Issue link reuse mapping review (2027-01-01)
+
+`Workspace.readable()` in `lib/workspace.js` now also gives a board view the heads it
+shows, so that reads of one version can share its issue links. It only reads the
+document. `ReplicaEdit`, `Handle` and `Respond` prepare, save and answer a request as
+before. No guard, effect, atomicity note, anchor, mutation, invariant or witness
+changed.
