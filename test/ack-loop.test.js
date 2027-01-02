@@ -14,7 +14,7 @@ import { generateMachineKey } from '../lib/machine-key.js'
 // WorkspaceRuntime.synchronizeAcknowledgement performs what ackStep decides (test/ack-step.test.js) and reports back
 // what it observed. These tests run that loop on a stand-in runtime with real Automerge documents and a scripted hub,
 // to pin what it reads and when: the heads it captures, what it asks and records, the facts it
-// hands ackStep, the status it reports, the next round it schedules, and the two spans the lifecycle model treats as
+// hands ackStep, the status it reports, the next round it schedules, and the two spans that must each run as
 // one step (from the hub's reply to the call of the second save, and from that save to the record). The local save
 // barrier is checked against a real DurableRepo on disk, with writes that can be held back or made to fail. The real
 // hub path is covered by the delayed-acknowledgement test in test/workspace-runtime.test.js.

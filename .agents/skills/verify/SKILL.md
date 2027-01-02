@@ -13,9 +13,7 @@ implementation in [README.md](../../../README.md#current-implementation).
 deliberate qualification tier. A path trigger, a merge request, or a failed check
 does **not** implicitly request that tier. The existing `test:qualification`
 script is a focused regression suite and is part of routine verification; the
-plan's `tiers` table states this per command. Copy that table into the report
-so an approver can see which commands are routine and which single command is
-the deliberate gate.
+only deliberate gate is `npm run test:acceptance -- --repeat 20 --seed 1`.
 
 ## Select the role
 
@@ -31,76 +29,61 @@ exercises may live outside the subject; record their source and exact commands.
    affected guarantee, its observable expected result, and the evidence that
    would establish it. Set expectations before driving the code.
 2. Select the comparison base: normally `origin/main`; for a stacked PR use its
-   actual base branch. Record the ref and commit. Fetch when needed; the planner
-   uses the locally available ref and does not fetch or change branches.
-3. Create a unique report directory and run the planner against the checkout
-   under verification:
+   actual base branch. Fetch when needed and record the ref and commit. List the
+   changed paths, including staged, unstaged and untracked ones.
+3. Create a unique report directory:
 
    ```sh
    mkdir -p output/verification
    run_dir=$(mktemp -d "$PWD/output/verification/run-XXXXXX")
-   npm --silent run verify:plan -- --cwd "$PWD" --base origin/main > "$run_dir/plan.json"
    ```
 
-   `--cwd` selects the checkout; the plan records the resolved `repository` and,
-   separately, the `tooling` checkout whose planner ran. Confirm `repository.root`
-   is the checkout you meant. See the [plan contract](references/plan.md) for
-   fields and classification rules. Resolve every `unclassified` path by
-   inspecting it and updating the map/tests; unknown does not mean low risk.
-   Every `qualification.reviewRequired` entry needs a recorded semantic answer
-   before it can be cleared. An empty diff proves nothing:
-   when verification is explicitly requested on a clean baseline, run routine
-   verification and the relevant feature exercise, recording that scope.
+   An empty diff proves nothing: when verification is explicitly requested on a
+   clean baseline, run routine verification and the relevant feature exercise,
+   recording that scope.
 4. For every changed behavior, inspect relevant entries in the
    [feature map](features/README.md). Existing checks count only when their
    assertions cover the expected result. Add or adapt a focused exercise for
    uncovered behavior through its relevant public CLI, browser, or service path.
    Keep useful regression coverage; do not add tests just to mirror a trivial
    implementation detail. A UI presentation change also needs visual inspection.
-5. Answer the semantic questions below, including for guidance-only changes.
-   Preserve the original plan as the mechanical result; record additional
-   semantic triggers and coverage decisions in the report.
+5. Decide whether the change needs qualification, using the two lists below.
 
 ### Subject and tooling overlay
 
 Sometimes the change under verification (the **subject**, such as a PR head) is
-checked with tooling or guidance that is not yet merged (the **overlay**, such
-as an unmerged version of this skill). Check out the subject, apply the overlay
-as a staged patch, without merging or committing it. For example, in a clean
-subject checkout, save `git diff --binary BASE...OVERLAY` outside the checkout,
-then use `git apply --3way --index PATCH`. Review conflicts and preserve both
-changes. Record the subject HEAD before application; it must remain unchanged.
-Do not use a merge commit to combine the candidates. Declare every overlay,
-repeating `--overlay` for each one:
-
-```sh
-npm --silent run verify:plan -- --cwd "$PWD" --base origin/main \
-  --overlay "$tooling_ref" --overlay "$repair_ref" > "$run_dir/plan.json"
-```
-
-`--overlay REF` diffs the overlay from its merge base with the planning base.
-When an overlay already contains the subject (for example added coverage
-committed on top of the PR head), declare it as `--overlay HEAD..REF` so only
-its own changes are attributed; the planner warns when the merge-base form
-would repeat subject content. Record both commits and how the overlay was
-applied, including any conflict and its resolution; never drop either side to
-make it apply. Investigate every `warnings` entry, especially a merge HEAD or
-`unattributed-paths`, before interpreting attribution. The plan keeps every
-path and lists each path's sources (`subject`, one `overlay:REF` per overlay,
-`environment`, or `unattributed`); `overlays[].missing` lists overlay paths
-that were not applied and `overlays[].divergent` the paths merged by hand. An
-`unattributed` path is explained by neither the subject's commits nor a
-declared overlay: declare its source or record why it is present, never treat
-it as subject work. All checks run against, and all
-evidence describes, the **combined candidate**. Do not exclude overlay files,
-tests, or scripts from the run or its fingerprint. A failure is attributed to
-the subject or to the overlay only through the diagnostics below. Report subject
-results, overlay effects, and combined-candidate results separately.
+checked with tooling or guidance that is not yet merged (the **overlay**). Apply
+the overlay to a clean subject checkout as a staged patch: save
+`git diff --binary BASE...OVERLAY` outside the checkout, then use
+`git apply --3way --index PATCH`. The subject HEAD must not change. Record both
+commits, and any conflict with its resolution; never drop either side to make it
+apply. All checks run against the **combined candidate**, and all evidence
+describes it. Report subject results, overlay effects and combined results
+separately, and attribute a failure to either side only through the diagnostics
+below.
 
 Reusing matching installs through symlinks at `node_modules` and
-`ui-prototype/node_modules` is permitted; the plan records them under
-`environment.dependencyLinks` and attributes them to `environment`. Confirm the
-linked install's lockfile matches the checkout's and record that identity.
+`ui-prototype/node_modules` is permitted. Confirm the linked install's lockfile
+matches the checkout's and record that identity.
+
+### Paths that require qualification
+
+A change to any of these requires it, however small the diff:
+
+- `automerge-sync-server.js`, and everything in `lib/` and `shared/` except
+  `lib/cli.js`, `lib/cli-*.js`, `lib/agent-trace.js`, `lib/mention-reach.js` and
+  `shared/mentions.js`.
+- `support/`, `scripts/acceptance.js` and `scripts/verify.js`.
+- Tests of storage, conflicts, tickets, signed changes, Activity or the
+  acceptance harness.
+- The Node pin; the version of an Automerge package, `ws` or Playwright; any
+  dependency override.
+- The commands behind `test`, `verify`, `ui:build` and the `test:` scripts in
+  `package.json`, or the `build` command in `ui-prototype/package.json`. Adding a
+  test file to a command does not count; removing one does.
+- `docs/PARDNER-GOAL-AUDIT.md`.
+
+Count both the old and the new path of a moved file.
 
 ### Semantic qualification questions
 
@@ -121,16 +104,8 @@ question. Inspect callers beyond the diff where a guarantee crosses modules.
   or tooling weaken how a guarantee is measured?
 
 Any yes adds a qualification obligation. Unknown remains incomplete until
-investigated; it cannot become a no by omission. Path/dependency/harness triggers
-are conservative requirements, not suggestions to dismiss because the diff is
-small. Qualification remains deliberate even when required.
-
-The planner does not trigger on test files merely added to an otherwise
-unchanged regression command. It lists them under `reviewRequired` instead.
-For each, record what the new tests measure and confirm that none of the
-questions above becomes yes. Removed or replaced coverage, changed options or
-build steps, and changes to `verify`, `test`, or `test:acceptance` still trigger
-qualification.
+investigated; it cannot become a no by omission. Qualification remains
+deliberate even when required.
 
 ## Prepare, launch, and doctor
 
@@ -199,46 +174,19 @@ temporary directory, which is deleted afterwards. Treat everything under
 `output/acceptance/` as private. Never copy raw traces into a shared run
 directory, attach them to a PR, or describe them as safe.
 
-To retain trace evidence, produce a sanitized copy with the dedicated tool:
-
-```sh
-npm --silent run verify:sanitize -- --source output/acceptance/<run>/seed-1 --target "$run_dir/acceptance-seed-1"
-```
-
-It never edits the source. It collects credential values from structured
-positions (authorization headers, individual cookie values in headers and HAR
-cookie arrays, credential-named JSON keys,
-credential input actions, password inputs in DOM snapshots, bearer schemes,
-and credential query parameters), redacts them in place, replaces every
-collected value in retained text, decoded JSON strings, filenames, ZIP entry
-names and manifest metadata, and removes screenshot frames and entries it
-cannot read as text. Numbered and named Playwright trace entries are parsed
-record by record. It checks all output before writing; a surviving value or
-colliding redacted name prevents all output, including the manifest. Very short
-values that also occur in fixed metadata or hashes can therefore block a copy.
-Source and target are checked through filesystem aliases before writing.
-`sanitization.json` in the
-target records counts, hashes, and the transformation, never a value. Link
-that manifest from `report.md`, state that the copies are sanitized and lack
-screenshot playback, and keep the originals private. The tool detects what it
-can recognize: review its counts against what the run captured (for example
-one token per browser context and one ticket per WebSocket connection), and
-report a mismatch as unresolved rather than assuming the copy is clean.
-
-Failure watchdog records can capture descendant command lines.
-Keep those raw records private too: command-line credentials are not a recognized sanitizer pattern unless their exact value
-was collected elsewhere. Inspect them independently before sharing a copy.
+To share what a trace shows, write down the observation or take a new screenshot
+without credentials. Failure watchdog records can capture command lines, so keep
+them private too.
 
 ## Run, repair, and collect evidence
 
 For implementation changes, run `npm run verify` on the finished change, plus any
-behavior-specific check it does not include, such as `npm run verify:model`. It
-builds the UI, runs all discovered Node tests, and runs one acceptance seed.
+behavior-specific check it does not include. It builds the UI, runs all
+discovered Node tests, and runs one acceptance seed.
 
-Every test in `plan.scripts`, and every `node --test` entry in
-`plan.focusedCommands`, is part of `npm run verify`. Do not also run them on the
-same code: the four regression scripts hold about nine tenths of the suite's
-work, so running both nearly doubles it. For earlier feedback while you work, run
+`test:qualification`, `test:runtime`, `test:cli` and `test:ui` are all part of
+`npm run verify`. Do not also run them on the same code: they hold about nine
+tenths of the suite's work, so running both nearly doubles it. For earlier feedback while you work, run
 the test files nearest the change. They do not replace the final check.
 
 Run each long command under the watchdog so a hang becomes a recorded outcome
@@ -289,7 +237,7 @@ node --input-type=module -e 'import { candidateFingerprint } from "./support/acc
 ```
 
 Repeat into `candidate.after.json` after all checks. Compare `sha256`; preserve
-Node/platform metadata, Git HEAD, the plan, and the diff identity too. Capture
+Node/platform metadata, Git HEAD, and the diff identity too. Capture
 the complete source diff, including untracked files, without touching the real
 index:
 
@@ -317,7 +265,7 @@ UI build. Never treat a matching fingerprint as evidence that a command ran.
   failed check.
 - Repair defects introduced by the change, including affected callers, and
   rerun the checks whose evidence the repair invalidated. The final implementation
-  must pass `npm run verify`. Refresh the plan if the repair changes scope.
+  must pass `npm run verify`. Review qualification again if the repair changes scope.
 - Where a new assertion's ability to fail is in doubt, a targeted mutation check
   is useful but not universally required. Temporarily reintroduce the specific
   defect, confirm the assertion fails for that reason, restore it, and confirm

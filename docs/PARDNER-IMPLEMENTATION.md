@@ -591,8 +591,3 @@ starts no agent sessions: each agent's own harness runs it.
 
 Tasks can link to existing GitHub issues; Pardner stores the reference only and
 never changes GitHub.
-
-For development coordination, use the separately pinned
-[control runtime](PARDNER-CONTROL-RUNTIME.md), whose data and evidence live
-outside candidate checkouts. Its historical compatibility pin is distinct from
-the current implementation described here.
