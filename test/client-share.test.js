@@ -181,6 +181,56 @@ test('sharing and a joined machine’s route come back after a restart, and a st
   await eventually(async () => (await bobAgain.call(`/projects/${project.id}`)).project.share.state === 'on', 'and as up again once the hub answers')
 })
 
+/** A tunnel whose next `serve` waits until `release` is called. */
+function slowTunnel() {
+  const tunnel = fakeTunnel(), serve = tunnel.serve
+  let gate = null
+  tunnel.serve = async options => { await gate; return serve(options) }
+  tunnel.hold = () => { let release; gate = new Promise(resolve => { release = resolve }); return () => { gate = null; release() } }
+  return tunnel
+}
+/** What a request to this computer's shared listener gets: an HTTP status, or null when nothing listens there. */
+const listening = async client => { try { return (await fetch(`http://127.0.0.1:${client.registry.read().share.listenPort}/`)).status } catch { return null } }
+
+test('sharing switched off while its route is starting stops that route, and works when switched on again', { timeout: 30000 }, async t => {
+  const tunnel = slowTunnel()
+  const alice = await person(t, 'Alice', { tunnel })
+  const { project } = await alice.call('/projects', { name: 'Restarting route', operationId: 'create' })
+  const share = on => alice.call(`/projects/${project.id}/share`, { on })
+  await share(true)
+  // The tailcat process dies, and sharing is switched off while its replacement is starting.
+  const release = tunnel.hold()
+  t.after(release)
+  for (const running of tunnel.log.running) await running.stop()
+  await eventually(() => alice.client.share.starting !== null, 'the route is started again')
+  const off = share(false)
+  await eventually(() => !alice.client.share.on(project.id), 'the project stops being shared at once')
+  release()
+  assert.equal((await off).share.state, 'off')
+  assert.equal(tunnel.log.running.size, 0, 'no tailcat process is left running')
+  assert.equal(await listening(alice.client), null)
+
+  assert.equal((await share(true)).share.state, 'on')
+  assert.equal(tunnel.log.running.size, 1)
+  assert.equal(await listening(alice.client), 404, 'the shared listener answers again')
+})
+
+test('overlapping switches take effect in the order they were made', { timeout: 30000 }, async t => {
+  const tunnel = fakeTunnel()
+  const alice = await person(t, 'Alice', { tunnel })
+  const { project } = await alice.call('/projects', { name: 'Switched twice', operationId: 'create' })
+  const hosted = alice.client.project(project.id)
+  const switches = (...states) => Promise.all(states.map(on => alice.client.share.set(hosted, on)))
+  await switches(true, false)
+  assert.equal(alice.client.share.view(hosted).state, 'off')
+  assert.equal(tunnel.log.running.size, 0)
+  assert.equal(await listening(alice.client), null)
+  await switches(true, false, true)
+  assert.equal(alice.client.share.view(hosted).state, 'on')
+  assert.equal(tunnel.log.running.size, 1)
+  assert.equal(await listening(alice.client), 404)
+})
+
 test('only the hosting computer shares, and a malformed or mismatched route is refused before anything is dialled', { timeout: 60000 }, async t => {
   const alice = await person(t, 'Alice'), bob = await person(t, 'Bob')
   const { project } = await alice.call('/projects', { name: 'Routes', operationId: 'create' })
