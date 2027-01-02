@@ -17,7 +17,7 @@ export async function candidateFingerprint(directory = root) {
       else if (entry.isFile() && entry.name !== '.DS_Store') files.push(path)
     }
   }
-  for (const path of ['bin', 'lib', 'scripts', 'support', 'test', 'ui-prototype/src', 'ui-prototype/dist']) await collect(path)
+  for (const path of ['bin', 'lib', 'shared', 'scripts', 'support', 'test', 'ui-prototype/src', 'ui-prototype/dist']) await collect(path)
   const hashes = {}
   for (const path of files.sort()) hashes[path] = digest(await readFile(join(directory, path)))
   return { sha256: digest(JSON.stringify(hashes)), files: hashes,
