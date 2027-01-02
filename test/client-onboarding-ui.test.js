@@ -1,4 +1,4 @@
-import { it } from 'node:test'
+import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -21,6 +21,11 @@ import { startPoll } from '../ui-prototype/src/poll.js'
 import { createPresenceReporter, focusByTask, presenceIndex, sortParticipants } from '../ui-prototype/src/presence.js'
 
 const run = promisify(execFile)
+
+// Tests with their own browser, clients and hub mostly wait for a page, so the end of this file runs them a few at a time.
+// One that changes what they share, such as a timer or `process.env`, stays on `it`.
+const besides = []
+const beside = (...given) => { besides.push(given) }
 const CLIENT_API = '/pardner/client/v1'
 
 function storage() {
@@ -272,7 +277,7 @@ async function eventually(read, message, timeout = 20000) {
   }
 }
 
-for (const engine of [chromium, webkit]) it(`signs in, starts and joins projects, invites safely, isolates drafts and shows reported presence in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`signs in, starts and joins projects, invites safely, isolates drafts and shows reported presence in ${engine.name()}`,
   { timeout: 180000 }, async t => {
     const { startClient } = await import(serviceModule)
     const alice = await person(t, startClient, 'Alice', { harnessId: 'anthropic-claude-code', name: 'Alpha' })
@@ -516,7 +521,7 @@ for (const engine of [chromium, webkit]) it(`signs in, starts and joins projects
     assert.deepEqual(errors, [])
   })
 
-for (const engine of [chromium, webkit]) it(`links a second device from the identity step and refuses other invitation kinds there in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`links a second device from the identity step and refuses other invitation kinds there in ${engine.name()}`,
   { timeout: 120000 }, async t => {
     const { startClient } = await import(serviceModule)
     const alice = await person(t, startClient, 'Alice', { harnessId: 'anthropic-claude-code', name: 'Alpha' })
@@ -608,7 +613,7 @@ for (const engine of [chromium, webkit]) it(`links a second device from the iden
     assert.deepEqual(errors, [])
   })
 
-for (const engine of [chromium, webkit]) it(`explains recovery on a joined computer when its sharing route goes down in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`explains recovery on a joined computer when its sharing route goes down in ${engine.name()}`,
   { timeout: 120000 }, async t => {
     const { startClient } = await import(serviceModule)
     const host = await person(t, startClient, 'Alice', undefined, { tunnel: fakeTunnel() })
@@ -673,7 +678,7 @@ for (const engine of [chromium, webkit]) it(`explains recovery on a joined compu
     await route.getByText(/Connected through Tailcat/).waitFor({ timeout: 45000 })
   })
 
-for (const engine of [chromium, webkit]) it(`opens a member's board, saves to it and says the host is away while the hub is silent in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`opens a member's board, saves to it and says the host is away while the hub is silent in ${engine.name()}`,
   { timeout: 120000 }, async t => {
     const { startClient } = await import(serviceModule)
     const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
@@ -720,7 +725,7 @@ for (const engine of [chromium, webkit]) it(`opens a member's board, saves to it
     assert.deepEqual(errors, [])
   })
 
-for (const engine of [chromium, webkit]) it(`names a new computer on the open board although the host answers late, and shows a late refusal, in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`names a new computer on the open board although the host answers late, and shows a late refusal, in ${engine.name()}`,
   { timeout: 240000 }, async t => {
     const { startClient } = await import(serviceModule)
     const gate = await new NetworkGate({ httpUrl: 'http://127.0.0.1:9' }).start()
@@ -811,7 +816,7 @@ for (const engine of [chromium, webkit]) it(`names a new computer on the open bo
   })
 
 // A hub restored from a backup taken after the invitation but before Bob's request no longer holds that request (#420).
-for (const engine of [chromium, webkit]) it(`keeps waiting when a restored hub lost the join request, and names the refusal when it can't be sent again in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`keeps waiting when a restored hub lost the join request, and names the refusal when it can't be sent again in ${engine.name()}`,
   { timeout: 120000 }, async t => {
     const { startClient } = await import(serviceModule)
     const alice = await person(t, startClient, 'Alice'), bob = await person(t, startClient, 'Bob')
@@ -861,7 +866,7 @@ for (const engine of [chromium, webkit]) it(`keeps waiting when a restored hub l
     assert.deepEqual(errors, [])
   })
 
-for (const engine of [chromium, webkit]) it(`recovers a loopback-only invitation and keeps the Invite dialog usable through a hub outage in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`recovers a loopback-only invitation and keeps the Invite dialog usable through a hub outage in ${engine.name()}`,
   { timeout: 150000 }, async t => {
     const { startClient } = await import(serviceModule)
     const browser = await engine.launch({ headless: true })
@@ -1214,7 +1219,7 @@ it('names a project whose runtime fails to start and keeps the other projects in
   assert.deepEqual(errors, [])
 })
 
-for (const engine of [chromium, webkit]) it(`opens a project beside one that is stuck or starting, and shows that one as ready by itself in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`opens a project beside one that is stuck or starting, and shows that one as ready by itself in ${engine.name()}`,
   { timeout: 180000 }, async () => {
     await withClientWorkspace(engine, { projectName: 'Open board' }, async ({ page, open, call, client, project, operate }) => {
       await operate('task.create', { title: 'On the open board' })
@@ -1281,7 +1286,7 @@ for (const engine of [chromium, webkit]) it(`opens a project beside one that is 
     })
   })
 
-for (const engine of [chromium, webkit]) it(`gives up on a project that stays stuck, and counts the click that opens it as activity, in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`gives up on a project that stays stuck, and counts the click that opens it as activity, in ${engine.name()}`,
   { timeout: 120000 }, async () => {
     await withClientWorkspace(engine, { projectName: 'Open board' }, async ({ page, open, call, client }) => {
       const { project: other } = await call('/projects', { name: 'Other board', operationId: 'other' })
@@ -1305,7 +1310,7 @@ for (const engine of [chromium, webkit]) it(`gives up on a project that stays st
     })
   })
 
-for (const engine of [chromium, webkit]) it(`tells others what a person has open while the host is slow, and asks again when sync is not back yet, in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`tells others what a person has open while the host is slow, and asks again when sync is not back yet, in ${engine.name()}`,
   { timeout: 120000 }, async t => {
     const { startClient } = await import(serviceModule)
     const alice = await person(t, startClient, 'Alice')
@@ -1374,7 +1379,7 @@ it('asks a slow project again as soon as it answers, and never twice at once', a
   assert.equal(answers.length, 5, 'nothing is asked once stopped')
 })
 
-for (const engine of [chromium, webkit]) it(`opens a board while another tab has the People panel of a stuck project open in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`opens a board while another tab has the People panel of a stuck project open in ${engine.name()}`,
   { timeout: 120000 }, async () => {
     await withClientWorkspace(engine, { projectName: 'Open board' }, async ({ page, open, call, client, operate, newPage }) => {
       await operate('task.create', { title: 'On the open board' })
@@ -1411,7 +1416,7 @@ for (const engine of [chromium, webkit]) it(`opens a board while another tab has
     })
   })
 
-for (const engine of [chromium, webkit]) it(`lets a person leave a project that is stuck, and keeps its requests from holding up the others, in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`lets a person leave a project that is stuck, and keeps its requests from holding up the others, in ${engine.name()}`,
   { timeout: 180000 }, async () => {
     await withClientWorkspace(engine, { projectName: 'Open board' }, async ({ page, open, call, client, operate, newPage }) => {
       await operate('task.create', { title: 'On the open board' })
@@ -1473,7 +1478,7 @@ for (const engine of [chromium, webkit]) it(`lets a person leave a project that 
     })
   })
 
-for (const engine of [chromium, webkit]) it(`shows the confirmation code to a person whose other projects keep changing beside a stuck one in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`shows the confirmation code to a person whose other projects keep changing beside a stuck one in ${engine.name()}`,
   { timeout: 120000 }, async t => {
     const { startClient } = await import(serviceModule)
     const alice = await person(t, startClient, 'Alice'), bob = await person(t, startClient, 'Bob')
@@ -1640,7 +1645,7 @@ async function measureNamePlaces(page, project, deviceInvitation) {
   return places
 }
 
-for (const engine of [chromium, webkit]) it(`keeps a long project name inside each place it is drawn, beside full-size controls, in ${engine.name()}`,
+for (const engine of [chromium, webkit]) beside(`keeps a long project name inside each place it is drawn, beside full-size controls, in ${engine.name()}`,
   { timeout: 360000 }, async t => {
     await withClientWorkspace(engine, { projectName: 'Q3' }, async ({ page, open, call, project: short }) => {
       const projects = [{ ...short, kind: 'short' }]
@@ -1698,3 +1703,5 @@ it('tells a person who pastes an invitation into the project name field to join 
     await advice.waitFor({ state: 'detached' })
   })
 })
+
+describe('in each browser', { concurrency: 3 }, () => { for (const given of besides) it(...given) })
