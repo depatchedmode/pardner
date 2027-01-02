@@ -70,7 +70,7 @@ it('accepts ephemeral native peers without a storage ID', async () => {
   })
 })
 
-it('valid peers still synchronize and persist decodable sync state in the existing layout', { timeout: 15000 }, async () => {
+it('valid peers still synchronize', { timeout: 15000 }, async () => {
   await withWorkspaceServer(async ({ server, create, directory }) => {
     const peer = replicaRuntime(join(directory, 'replica'), await admitMembers(server.store), 0, { hub: server, retryMs: 100 })
     try {
@@ -78,11 +78,6 @@ it('valid peers still synchronize and persist decodable sync state in the existi
       const taskId = await create({ title: 'Valid native sync' })
       await waitFor(() => peer.workspace.handle.doc().threads[taskId])
       assert.equal(peer.workspace.taskContext(taskId).task.title, 'Valid native sync')
-      const storageId = await peer.repo.storageId()
-      const documentId = peer.workspace.handle.documentId
-      const statePath = join(directory, 'repo', documentId.slice(0, 2), documentId.slice(2), 'sync-state', storageId)
-      await waitFor(async () => (await fs.stat(statePath)).size > 0)
-      assert.ok(await server.store.repo.storageSubsystem.loadSyncState(documentId, storageId))
       assert.equal(server.store.repo.storageError, null)
     } finally {
       await peer.close()

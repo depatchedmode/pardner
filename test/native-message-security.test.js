@@ -6,7 +6,8 @@ import { cbor } from '@automerge/automerge-repo'
 import { WebSocket } from 'ws'
 import { nativeMessage } from '../lib/native-network.js'
 import { machineKeyFromPem } from '../lib/machine-key.js'
-import { handshakeSocket } from '../support/machines.js'
+import { admitMembers, handshakeSocket } from '../support/machines.js'
+import { withWorkspaceServer } from '../support/workspace-test.js'
 
 const join = { type: 'join', senderId: 'test-peer' }
 const envelope = { senderId: 'test-peer', targetId: 'server', documentId: 'valid-document' }
@@ -82,6 +83,38 @@ it('malformed native CBOR closes only the offending socket and leaves the servic
     if (child.exitCode === null) child.kill()
     await exited
   }
+})
+
+it('the hub cuts a member that sends an ephemeral message and relays it to nobody', { timeout: 30000 }, async () => {
+  await withWorkspaceServer(async ({ server }) => {
+    const project = await admitMembers(server.store)
+    const { documentId } = server.store.docHandle
+    const connect = async name => {
+      const socket = await handshakeSocket(`ws://127.0.0.1:${server.wsPort}/automerge`,
+        { key: project.keys[0], projectId: project.projectId, records: project.all })
+      const greeting = once(socket, 'protected-frame', { signal: AbortSignal.timeout(5000) })
+      socket.sendSync(cbor.encode({ type: 'join', senderId: socket.peerIdFor(name), supportedProtocolVersions: ['1'] }))
+      const from = { senderId: socket.peerIdFor(name), targetId: cbor.decode((await greeting)[0].payload).senderId }
+      const received = []
+      socket.on('protected-frame', ({ payload }) => received.push(cbor.decode(payload).type))
+      // Repo relays to the peers that follow the document.
+      socket.sendSync(cbor.encode({ type: 'remote-subscription-change', ...from, add: [documentId], remove: [] }))
+      return { socket, from, received }
+    }
+    const healthy = await connect('healthy'), hostile = await connect('hostile')
+    try {
+      const closed = once(hostile.socket, 'close', { signal: AbortSignal.timeout(5000) })
+      hostile.socket.sendSync(cbor.encode({ type: 'ephemeral', ...hostile.from, documentId, sessionId: 's', count: 1, data: cbor.encode('hi') }))
+      assert.equal((await closed)[0], 1006)
+      const pong = once(healthy.socket, 'pong', { signal: AbortSignal.timeout(5000) })
+      healthy.socket.ping()
+      await pong
+      assert.ok(!healthy.received.includes('ephemeral'))
+    } finally {
+      healthy.socket.terminate()
+      hostile.socket.terminate()
+    }
+  })
 })
 
 it('accepts every repository message shape supported by the pinned protocol', () => {

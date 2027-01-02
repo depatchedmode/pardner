@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const names = text => text.trim().split(/\s+/)
 const groups = [
-  { name: 'open-benchmark', scripts: [], files: ['scripts/bench-open.js', 'scripts/bench-activity.js', 'scripts/bench-work.js'] },
+  { name: 'open-benchmark', scripts: [], files: ['scripts/bench-open.js', 'scripts/bench-work.js'] },
   { name: 'proof-benchmark', scripts: [], files: ['scripts/measure-membership-proofs.js'] },
   {
     name: 'trust-library', scripts: ['test:runtime'],
@@ -31,53 +31,47 @@ const groups = [
   },
   {
     name: 'signed-changes', scripts: ['test:runtime', 'test:cli', 'test:ui'],
-    qualification: 'Signed changes, the signature document and cache, attribution, and the two-document hub acknowledgement',
-    files: names(`lib/attribution.js lib/change-signatures.js lib/signature-cache.js lib/client-review.js lib/change-log.js lib/activity.js lib/activity-index.js shared/activity-group.js lib/operation-writes.js lib/board-history.js
-      support/signing-process.js support/unsigned-peer.js support/signed-hub.js support/activity-fixture.js support/change-encoder.js scripts/signing-benchmark.js
-      test/signed-changes-ui.test.js test/activity-index.test.js test/attribution-rules.test.js test/change-log.test.js test/activity-property.test.js test/signed-entries.test.js test/cli-activity.test.js
+    qualification: 'Signed changes, attribution, and what each change wrote',
+    files: names(`lib/attribution.js lib/signed-board.js lib/signed-sync.js lib/client-review.js lib/change-log.js lib/activity.js lib/activity-index.js shared/activity-group.js lib/operation-writes.js lib/board-history.js
+      support/signing-process.js support/bare-peer.js support/test-key.js support/no-bundles.js support/signed-hub.js support/activity-fixture.js support/change-encoder.js
+      test/signed-board.test.js test/signed-sync.test.js
+      test/signed-changes-ui.test.js test/activity-index.test.js test/activity-members.test.js test/board-reuse.test.js test/attribution-rules.test.js test/change-log.test.js test/activity-property.test.js test/signed-entries.test.js test/cli-activity.test.js
       test/automerge-history-reads.test.js test/change-content.test.js test/entry-failures.test.js test/operation-writes.test.js test/document-keys.test.js test/history-checks.test.js test/multi-replica-property.test.js test/board-top-level.test.js test/board-records.test.js test/normalised-entries.test.js`),
-    focused: [{ command: 'node --test test/activity-index.test.js test/change-signatures.test.js test/signed-changes.test.js test/attribution-rules.test.js test/change-log.test.js test/activity-property.test.js test/signed-entries.test.js test/automerge-history-reads.test.js test/change-content.test.js test/entry-failures.test.js test/operation-writes.test.js test/document-keys.test.js test/history-checks.test.js test/multi-replica-property.test.js test/board-top-level.test.js test/board-records.test.js test/normalised-entries.test.js test/signed-changes-ui.test.js',
-      note: 'Machine actors, signing only own writes and checking, each Activity entry derived from its own change and read through Automerge as plain data, each operation entry matching its change\'s writes and the board as of its dependencies, honest work on several replicas (offline, concurrent, retried) never flagged, one change failing on its own, every top-level read and every record read contained, keys from the board read only as data, malformed signature documents, concurrent shards, kept candidates and their bounded verification, repairs and fair polling, pending then unattributed under cut, slow and silent links, removed machines, equivocation proofs saved until kept, kill between saves, and the board' }],
+    focused: [{ command: 'node --test test/activity-index.test.js test/activity-members.test.js test/board-reuse.test.js test/signed-board.test.js test/signed-sync.test.js test/signed-changes.test.js test/attribution-rules.test.js test/change-log.test.js test/activity-property.test.js test/signed-entries.test.js test/automerge-history-reads.test.js test/change-content.test.js test/entry-failures.test.js test/operation-writes.test.js test/document-keys.test.js test/history-checks.test.js test/multi-replica-property.test.js test/board-top-level.test.js test/board-records.test.js test/normalised-entries.test.js test/signed-changes-ui.test.js',
+      note: 'Machine actors, every write signed as it is made, forged changes refused loose and in bundles, each Activity entry derived from its own change and read through Automerge as plain data, each operation entry matching its change\'s writes and the board as of its dependencies, honest work on several replicas (offline, concurrent, retried) never flagged, one change failing on its own, every top-level read and every record read contained, keys from the board read only as data, changes by unknown machines and from other projects, removed machines, equivocation reports, kill after a save, and the board' }],
   },
   {
     name: 'persistence', scripts: ['test:qualification', 'test:runtime'], qualification: 'Disk persistence and directory ownership',
-    files: names(`lib/atomic-file.js lib/durable-repo.js lib/heads.js lib/nodefs-storage-adapter.js lib/storage-key.js lib/storage-lease.js lib/private-state.js lib/sync-guard.js
-      support/persistence-process.js support/open-process.js support/soft-due-board.js support/storage-fixtures.js`),
+    files: names(`lib/atomic-file.js lib/durable-repo.js lib/heads.js lib/nodefs-storage-adapter.js lib/storage-key.js lib/storage-lease.js lib/private-state.js lib/stored-chunks.js lib/split-values.js
+      support/persistence-process.js support/open-process.js support/open-memory-process.js support/received-batch-process.js support/soft-due-board.js support/storage-fixtures.js`),
   },
   {
     name: 'transport', scripts: ['test:qualification', 'test:runtime', 'test:cli', 'test:ui'], qualification: 'Offline reopen, authenticated transport, or acknowledgement ordering',
     // Retired paths stay listed (lib/native-peer-client.js, support/replica-credentials.js) so the change removing them is classified.
-    files: names(`automerge-sync-server.js lib/local-service.js lib/actor-token.js lib/actor-credentials.js lib/workspace-runtime.js lib/ack-step.js lib/machine-channel.js lib/machine-handshake.js lib/machine-session.js lib/machine-response.js lib/native-network.js
+    files: names(`automerge-sync-server.js shared/board-changes.js lib/workspace-runtime.js lib/ack-step.js lib/machine-channel.js lib/machine-handshake.js lib/machine-session.js lib/machine-response.js lib/native-network.js
       lib/hub-note-replica.js lib/hub-route.js lib/hub-address.js lib/sync-client.js lib/sync-protocol.js lib/ticket-network-adapter.js lib/validated-websocket-server-adapter.js
       lib/first-download.js lib/first-download-pins.js lib/first-download-receiver.js lib/first-download-session.js lib/first-download-staging.js
       support/resources.js support/workspace-service-process.js support/machines.js support/hub-state-process.js lib/native-peer-client.js support/replica-credentials.js`),
   },
   {
     name: 'delivery', scripts: ['test:runtime', 'test:cli'], qualification: 'Durable delivery, leases, or replay',
-    files: names('lib/delivery-ledger.js lib/bridge-inbox.js lib/sqlite-transaction.js'),
+    files: names('lib/delivery-ledger.js lib/sqlite-transaction.js'),
   },
   {
     name: 'workspace-wait', scripts: ['test:runtime', 'test:cli'],
-    files: names('lib/board-version.js lib/workspace-wait.js lib/wait-client.js'),
+    files: names('lib/board-version.js lib/workspace-wait.js lib/saved-board.js lib/wait-client.js support/copying-waits.js'),
   },
   {
     name: 'domain', scripts: ['test:runtime', 'test:qualification', 'test:cli'],
-    files: names('lib/workspace.js lib/workspace-commands.js lib/workspace-schema.js lib/workspace-values.js lib/operation-identity.js lib/work-read.js shared/domain-vocab.js shared/requests.js support/plain-value-assertions.js support/workspace-test.js support/work-oracle.js'),
+    files: names('lib/workspace.js lib/workspace-commands.js lib/workspace-schema.js lib/workspace-rules.js lib/workspace-values.js lib/operation-identity.js lib/work-read.js lib/board-part.js shared/domain-vocab.js shared/requests.js support/plain-value-assertions.js support/workspace-test.js support/work-oracle.js'),
   },
   {
     name: 'cli', scripts: ['test:cli'],
-    files: names('bin/pardner.js lib/cli.js lib/cli-options.js lib/cli-errors.js lib/cli-trace.js lib/mention-reach.js lib/agent-trace.js lib/github-remote.js lib/local-connection.js support/cli-resources.js support/blocked-network.js'),
+    files: names('bin/pardner.js lib/cli.js lib/cli-options.js lib/cli-errors.js lib/cli-trace.js lib/mention-reach.js lib/agent-trace.js lib/agent-credential.js support/cli-resources.js support/cli-service-process.js support/client-front.js support/blocked-network.js'),
   },
   {
     name: 'loopback', scripts: ['test:runtime'], files: ['lib/loopback.js'],
-    focused: [{ command: 'node --test test/loopback.test.js', note: 'Loopback peer, listener, host and origin checks for local administration' }],
-  },
-  {
-    name: 'bridge', scripts: ['test:runtime', 'test:cli'],
-    files: names(`lib/agent-bridge.js lib/codex-bridge-adapter.js lib/local-endpoint.js lib/bridge-paths.js lib/bridge-retirement.js
-      scripts/bridge-approval-rehearsal.js scripts/bridge-codex-smoke.js scripts/bridge-real-rehearsal.js
-      scripts/bridge-three-agent-rehearsal.js support/bridge-rehearsal.js support/bridge-completion-rehearsal.js
-      support/coordinator-process.js support/three-agent-coordinator.js support/three-agent-review.js`),
+    focused: [{ command: 'node --test test/loopback.test.js', note: 'Which addresses count as this computer' }],
   },
   {
     name: 'acceptance-harness', scripts: ['test:qualification', 'test:runtime', 'test:cli', 'test:ui'],
@@ -97,25 +91,18 @@ const groups = [
     files: names(`scripts/verify-plan.js scripts/verify-sanitize.js scripts/verify-smoke.js scripts/verify-watchdog.js
       test/verify-plan.test.js test/verify-sanitize.test.js test/verify-watchdog.test.js`),
   },
-  {
-    name: 't3-execution', scripts: [], files: names('lib/t3-execution.js lib/t3-mcp-client.js'),
-    focused: [{ command: 'node --test test/t3-execution.test.js', note: 'Also discovered by npm run verify' }],
-  },
-  { name: 'cursor-cloud', scripts: ['test:runtime', 'test:ui'], files: names('lib/cursor-cloud-client.js lib/cursor-cloud-execution.js support/fake-cursor-cloud.js'),
-    focused: [{ command: 'node --test test/cursor-cloud.test.js', note: 'Deterministic official API fixtures; no live Cloud runs' }] },
   { name: 'reliability-tooling', scripts: ['test:runtime'], files: names('support/reliability/baseline.mjs support/reliability/collision-example.mjs support/reliability/compatibility.mjs support/reliability/locked.py support/reliability/profiles.json') },
-  { name: 'control-pane', scripts: ['test:runtime', 'test:ui'], files: names('lib/control-pane.js support/fake-t3-server.js') },
   {
     name: 'client-presence', scripts: ['test:runtime'], files: ['lib/client-presence.js'],
-    focused: [{ command: 'node --test test/client-presence.test.js', note: 'Ephemeral session ownership, expiry, replay and cross-device Actor aggregation; API and browser behavior need separate exercises' }],
+    focused: [{ command: 'node --test test/client-presence.test.js', note: 'Ephemeral session ownership, expiry, replay and cross-device Actor aggregation, and the check of a report’s tasks through a real client; browser behavior needs a separate exercise' }],
   },
   {
     name: 'client-onboarding', scripts: ['test:qualification', 'test:runtime', 'test:cli', 'test:ui'],
     qualification: 'Private client persistence, authenticated admission and resumable project enrollment',
     files: names(`shared/harness.js lib/client-identity.js lib/client-registry.js lib/client-runtime.js lib/client-runtime-child.js
       lib/client-auth.js lib/client-invites.js lib/client-people.js lib/client-projects.js lib/client-proxy.js lib/client-service.js lib/client-cli.js lib/client-autostart.js`),
-    focused: [{ command: 'node --test test/client-registry.test.js test/client-onboarding.test.js test/client-cli.test.js test/client-recovery.test.js test/client-shutdown.test.js test/client-control.test.js test/onboarding-flow.test.js test/client-local-admission.test.js test/trust-people.test.js',
-      note: 'Real client enrollment, authority boundaries, CLI privacy, cold restoration, revocation, offline restart, project isolation, the People view, leaving and the removed state' }],
+    focused: [{ command: 'node --test test/client-registry.test.js test/client-onboarding.test.js test/client-cli.test.js test/client-recovery.test.js test/client-shutdown.test.js test/onboarding-flow.test.js test/client-local-admission.test.js test/trust-people.test.js test/client-presence.test.js',
+      note: 'Real client enrollment, authority boundaries, CLI privacy, cold restoration, revocation, offline restart, project isolation, the People view, leaving and the removed state, and the check of a presence report’s tasks' }],
   },
   {
     name: 'client-share', scripts: ['test:runtime', 'test:ui'],
@@ -129,13 +116,17 @@ const groups = [
     focused: [{ command: 'node --test test/onboarding-invitation.test.js', note: 'Raw and prompted versioned invitation parsing; real redemption is exercised separately' }],
   },
   {
-    name: 't3-qualification-harness', scripts: [], files: names('scripts/t3-qualification.js support/t3-fake-codex.mjs'),
-    focused: [{ command: 'npm run test:t3-qualification', note: 'Requires the pinned T3 app; see docs/PARDNER-T3-QUALIFICATION.md' }],
-  },
-  {
-    name: 'selfhost79-proof', scripts: ['test:runtime'],
-    files: names('scripts/selfhost79.py scripts/selfhost79-cloud.js support/selfhost79/checker.py support/selfhost79/probe.mjs support/selfhost79/fixture.json'),
-    focused: [{ command: 'node --test test/selfhost79.test.js test/selfhost79-cloud.test.js', note: 'Offline artifact proof only; live attempts remain owner-gated' }],
+    // The features that started agents, and the service that ran without a client, are gone; their files stay listed
+    // so the change removing them is classified.
+    name: 'retired-features', scripts: ['test:runtime', 'test:cli', 'test:ui'],
+    files: names(`lib/agent-bridge.js lib/bridge-inbox.js lib/bridge-paths.js lib/bridge-retirement.js lib/codex-bridge-adapter.js
+      lib/control-pane.js lib/cursor-cloud-client.js lib/cursor-cloud-execution.js lib/local-endpoint.js lib/t3-execution.js lib/t3-mcp-client.js
+      scripts/bridge-approval-rehearsal.js scripts/bridge-codex-smoke.js scripts/bridge-real-rehearsal.js scripts/bridge-three-agent-rehearsal.js
+      scripts/selfhost79-cloud.js scripts/selfhost79.py scripts/t3-qualification.js
+      support/bridge-completion-rehearsal.js support/bridge-rehearsal.js support/coordinator-process.js support/fake-cursor-cloud.js
+      support/fake-t3-server.js support/selfhost79/checker.py support/selfhost79/fixture.json support/selfhost79/probe.mjs
+      support/t3-fake-codex.mjs support/three-agent-coordinator.js support/three-agent-review.js
+      lib/local-service.js lib/actor-token.js lib/actor-credentials.js lib/github-remote.js lib/local-connection.js`),
   },
   // Which typed @names match no Actor, read by the composer and by the CLI after a save.
   { name: 'mention-names', scripts: ['test:cli', 'test:ui'], files: ['shared/mentions.js'],
@@ -172,12 +163,12 @@ export function classifyPath(path) {
   }
   if (/^test\/[^/]+\.test\.js$/.test(path)) {
     // Browser conflict suites need the UI build and already run from test:ui. Match them before the qualification names.
-    if (/pardner-(ui|control-ui)|client-onboarding-ui|browser-connection|\/ui-(?:record-)?conflicts\.test\.js$/.test(path)) return { name: 'ui-test', scripts: ['test:ui'] }
+    if (/pardner-ui|client-onboarding-ui|browser-connection|\/ui-(?:record-)?conflicts\.test\.js$/.test(path)) return { name: 'ui-test', scripts: ['test:ui'] }
     if (/storage|conflict|ticket/.test(path)) return { name: 'qualification-test', scripts: ['test:qualification'], qualification: 'Persistence or conflict regression evidence changed' }
     if (/pardner-cli|pardner-brand/.test(path)) return { name: 'cli-test', scripts: ['test:cli'] }
     return { name: 'regression-test', scripts: ['test:runtime'] }
   }
-  if (['README.md', 'PRODUCT.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', '.claude/skills'].includes(path)
+  if (['README.md', 'PRODUCT.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', 'llms.txt', '.claude/skills'].includes(path)
     || /^(docs|skills|\.agents)\/.*\.md$/.test(path) || /^docs\/evidence\/.*\.json$/.test(path)) return { name: 'guidance', scripts: [] }
   if (['.gitignore', 'ui-prototype/.gitignore'].includes(path)) return { name: 'repository-config', scripts: [] }
   return null
@@ -312,7 +303,7 @@ export function planForFiles(files, { base = null, head = null, repository = nul
     verify: changed.some(path => classifyPath(path)?.name !== 'guidance'),
     qualification: { required: triggers.length > 0, triggers, reviewRequired },
     tiers: {
-      routine: { scripts, focusedCommands: [...focused.keys()], verify: 'npm run verify', note: '`test:qualification` is a focused regression suite that belongs to routine verification; it is not the deliberate qualification tier.' },
+      routine: { scripts, focusedCommands: [...focused.keys()], verify: 'npm run verify', note: '`test:qualification` is a focused regression suite that belongs to routine verification; it is not the deliberate qualification tier. `npm run verify` runs every test in `scripts` and every `node --test` command here, so do not run both on the same code.' },
       deliberate: { command: qualificationCommand, required: triggers.length > 0, note: 'Run only when qualification is explicitly requested; a trigger records the obligation, it does not run the gate.' },
     },
     semanticReview: changed,

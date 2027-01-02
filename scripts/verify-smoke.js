@@ -26,8 +26,8 @@ const report = {
 }
 let service
 const run = async args => {
-  const result = await cli(directory, [...args, '--actor', 'alice'])
-  report.commands.push({ args: [...args, '--actor', 'alice'], exitCode: result.code, result: result.result })
+  const result = await cli(directory, args, { actor: 'alice' })
+  report.commands.push({ args, actor: 'alice', exitCode: result.code, result: result.result })
   assert.equal(result.code, 0, JSON.stringify(result.result))
   return result.result
 }
@@ -42,7 +42,6 @@ try {
   assert.equal(status.storageError, null)
   assert.equal(service.child.exitCode, null)
   report.doctor = { workspaceId: status.workspaceId, pid: service.child.pid, httpUrl: service.httpUrl, savedLocally: status.savedLocally }
-  await run(['actors', 'register', 'alice', '--handle', 'alice', '--kind', 'human'])
   const create = ['task', 'create', '--title', 'Verification replay and restart', '--assignee', 'alice', '--operation-id', 'verification-task']
   const created = await run(create)
   assert.equal(created.savedLocally, true)

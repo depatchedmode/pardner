@@ -6,34 +6,393 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
-import { change, from, getHeads, ImmutableString } from '@automerge/automerge'
+import { change, clone, from, getChangesMetaSince, getHeads, ImmutableString, merge } from '@automerge/automerge'
 import { ACTIVITY_INDEX_FILE, ActivityIndex } from '../lib/activity-index.js'
 import { ChangeLog, DERIVATION_VERSION } from '../lib/change-log.js'
-import { shardOf, signChange } from '../lib/change-signatures.js'
+import { generateMachineKey } from '../lib/machine-key.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
-import { canonical } from '../lib/workspace-schema.js'
-import { SIGNATURE_CACHE_FILE } from '../lib/signature-cache.js'
-import { eventually, execute, unsignedTiming, withHub, writeTask } from '../support/signed-hub.js'
+import { canonical, commentView, taskState } from '../lib/workspace-schema.js'
+import { storageValue } from '../lib/workspace-values.js'
+import { ALICE, BOB, actorsOf, board, signedByActor, writeRecords } from '../support/activity-fixture.js'
+import { eventually, execute, settled, withHub, writeTask } from '../support/signed-hub.js'
 import { hubRuntime, replicaRuntime, testProject } from '../support/machines.js'
 
 const same = (actual, expected, message) => assert.equal(canonical(actual), canonical(expected), message)
-
-async function ready(runtime) {
-  await eventually(() => !runtime.attribution.unsigned.size && !runtime.attribution.activityStale, 'Activity did not finish checking')
-}
 
 function compareViews(runtime) {
   const full = runtime.getDoc()
   const board = runtime.getDoc({ paged: true })
   const { activity, operations, attribution, ...state } = full
   const { activity: page, activityPage, attribution: indexed, ...current } = board
-  const { review, waiting, ...attributionSummary } = attribution
+  const { review, ...attributionSummary } = attribution
   same(current, state, 'current board and links equal the full view')
   same(page, activity.slice(0, 50), 'first page equals the full view')
   assert.equal(activityPage.total, activity.length)
   same(indexed, attributionSummary, 'current writers and trust counts equal the full view')
   return activity
 }
+
+// ---- Catching up on many changes at once ----
+
+const LAPTOP = `${ALICE}${'01'.repeat(8)}`, DESKTOP = `${ALICE}${'03'.repeat(8)}`, BOBS = `${BOB}${'01'.repeat(8)}`
+
+function random(seed) {
+  let state = seed >>> 0
+  return () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 2 ** 32 }
+}
+
+/**
+ * An index over a board whose changes and verdicts the test controls, with `derivations` (a map) already stored.
+ * A `slow` update takes several slices, both to look at the waiting changes and to render them.
+ */
+function indexedBoard(doc, derivations = new Map(), options) {
+  const index = new ActivityIndex(':memory:', options)
+  index.addDerived(derivations)
+  const state = { doc, heads: [], verdicts: new Map() }
+  const log = new ChangeLog({ board: { doc: () => state.doc }, store: index, onEntry: hash => index.changed(hash) })
+  const known = log.entries.has.bind(log.entries)
+  const pause = ms => { for (const until = performance.now() + ms; performance.now() < until;); }
+  const recipe = (slow = false) => {
+    log.entries.has = hash => { if (slow) pause(0.2); return known(hash) }
+    return { actorsOf, recordValid: () => true,
+      stateOf: hash => {
+        if (slow) pause(0.4)
+        return state.verdicts.get(hash) ?? state.signed(hash)
+      },
+      changeOfObject: id => {
+        const [counter, actor] = String(id).split('@')
+        return state.metas.find(meta => meta.actor === actor && meta.startOp <= Number(counter) && Number(counter) <= meta.maxOp)?.hash ?? null
+      } }
+  }
+  const receive = (next, { save = true } = {}) => {
+    // An update reads the board and its verdicts as they are at each step, as the runtime's does.
+    Object.assign(state, { doc: next, signed: signedByActor(next), metas: getChangesMetaSince(next, []) })
+    log.note(getChangesMetaSince(next, state.heads))
+    state.heads = getHeads(next)
+    while (!log.complete) log.slice()
+    if (save) log.save()
+  }
+  log.load(getChangesMetaSince(doc, []))
+  receive(doc)
+  return { index, log, state, receive, update: slow => index.update(log, recipe(slow), () => null),
+    verdict: (hash, value) => { state.verdicts.set(hash, value); index.changed(hash) } }
+}
+
+/** Everything a reader can get from the published cut. */
+function published({ index, state }) {
+  const { entries, total } = index.page({ limit: 100_000 })
+  const subjects = new Set(entries.flatMap(entry => [entry.shows?.taskId, ...(entry.shows?.recordIds ?? [])]).filter(Boolean))
+  return { entries, total, counts: index.counts(), flagged: [...index.flaggedWriterRows()],
+    writers: getChangesMetaSince(state.doc, []).map(({ hash }) => [hash, index.writerEntry(hash)]).sort(),
+    roots: index.rootWriterHashes('branchBases').sort(),
+    subjects: [...subjects].sort().map(subject => [subject, index.page({ subject, limit: 100_000 }).entries.map(entry => entry.id)]) }
+}
+
+async function assertRebuildAgrees(board, message) {
+  const fresh = indexedBoard(board.state.doc, board.log.entries)
+  try {
+    fresh.state.verdicts = board.state.verdicts
+    await fresh.update()
+    same(published(board), published(fresh), message)
+  } finally { fresh.index.close() }
+}
+
+/** Runs one update that takes several slices, calling `between` while it is staged. Returns whether it published. */
+async function updateInSlices(board, between = () => {}) {
+  const { index } = board
+  const shown = () => [index.page({ limit: 100_000 }), index.counts(), [...index.flaggedWriterRows()]]
+  const before = shown()
+  const updating = board.update(true)
+  updating.catch(() => {}) // Reported to the caller below.
+  let turns = 0
+  while (index.updating) {
+    same(shown(), before, 'readers keep the previous cut until the new one is published')
+    await between(++turns)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.ok(turns, 'the update yielded')
+  return updating
+}
+
+let clock = 0
+/** One operation as one change by the machine whose actor `doc` carries, the way a write path makes it. */
+function write(doc, request, replicaId) {
+  const timestamp = new Date(Date.UTC(2026, 10, 1, 9, 0, clock++)).toISOString()
+  return change(doc, prepareOperation(doc, request, { replicaId, timestamp }).change)
+}
+
+/** `count` random ordinary operations by one machine. Returns the document, and each request for another to retry. */
+function edits(doc, count, pick, { actor, actorId }) {
+  const requests = [], tasks = Object.keys(doc.threads)
+  doc = clone(doc, { actor })
+  for (let n = 0; n < count; n++) {
+    const taskId = tasks[Math.floor(pick() * tasks.length)], roll = pick(), field = pick() < 0.5 ? 'title' : 'description'
+    const value = `${field} ${n} by ${actorId}`, revisions = taskState(doc, taskId).revisions[field]
+    const comments = Object.keys(doc.comments).filter(id => !Object.hasOwn(doc.deletedComments, id) && doc.comments[id].actorId === actorId)
+    const [type, payload] = roll < 0.2 ? ['task.create', { title: `Task ${n} of ${actorId}` }]
+      : roll < 0.6 && revisions.length > 1 ? ['task.resolve', { taskId, field, value, expectedRevisions: revisions }]
+        : roll < 0.6 ? ['task.update', { taskId, updates: { [field]: value }, expectedRevisions: { [field]: revisions } }]
+        : roll < 0.9 || !comments.length ? ['comment.add', { taskId, text: `Comment ${n}` }]
+          : ['comment.delete', { commentId: comments[0], expectedRevisions: commentView(doc, comments[0]).revisionIds }]
+    const request = { actorId, operationId: `edit-${clock}`, type, payload }
+    doc = write(doc, request, actor)
+    requests.push(request)
+  }
+  return { doc, requests }
+}
+
+/**
+ * Two machines of one person and one of another each write apart, then meet. The person's second machine retries some
+ * of the first one's requests, and so does the other person's machine, which is not certified for that Actor.
+ */
+function fork(doc, count, pick) {
+  const laptop = edits(doc, count, pick, { actor: LAPTOP, actorId: 'alice' })
+  const bob = edits(doc, count, pick, { actor: BOBS, actorId: 'bob' })
+  const creations = laptop.requests.filter(({ type }) => type === 'task.create')
+  const retry = (from, actor) => creations.reduce((next, request) => write(next, request, actor), clone(from, { actor }))
+  return merge(merge(laptop.doc, retry(doc, DESKTOP)), retry(bob.doc, BOBS))
+}
+
+const VERDICTS = [{ state: 'unattributed', reason: 'unknown-signer', relayedBy: null }, { state: 'unattributed', reason: 'other-project', relayedBy: null }, { state: 'removed', machineId: 'a-removed-machine' }]
+const operationsOf = ({ log, index }) => [...log.entries.keys()].filter(hash => index.derivedEntry(hash).kind === 'operation')
+
+function startingBoard(pick, count) {
+  const first = { actorId: 'alice', operationId: 'first', type: 'task.create', payload: { title: 'The first task' } }
+  return edits(write(board().doc, first, LAPTOP), count, pick, { actor: LAPTOP, actorId: 'alice' }).doc
+}
+
+it('catches up on a large batch in slices, and publishes exactly what a rebuild shows', { timeout: 120_000 }, async () => {
+  for (const seed of [1, 2, 3]) {
+    const pick = random(seed)
+    const indexed = indexedBoard(startingBoard(pick, 160))
+    const { index, state } = indexed
+    try {
+      await indexed.update()
+      const first = index.page({ limit: 5 })
+      const older = index.page({ limit: 5, cursor: first.cursor })
+      const floor = index.floor
+
+      // Forked and retried changes arrive together, some by signers not known yet or removed. More arrive, and verdicts change, while they are staged.
+      const known = new Set(operationsOf(indexed))
+      const forked = fork(state.doc, 45, pick)
+      for (const { hash } of getChangesMetaSince(forked, state.heads)) if (pick() < 0.5) state.verdicts.set(hash, VERDICTS[Math.floor(pick() * VERDICTS.length)])
+      indexed.receive(forked)
+      assert.ok(index.dirty.size > 64, `${index.dirty.size} changes are waiting`)
+      assert.equal(await updateInSlices(indexed, turn => {
+        const arrived = operationsOf(indexed).filter(hash => !known.has(hash))
+        indexed.verdict(arrived[Math.floor(pick() * arrived.length)], VERDICTS[turn % VERDICTS.length])
+        if (turn === 1) indexed.receive(edits(state.doc, 3, pick, { actor: BOBS, actorId: 'bob' }).doc)
+      }), true)
+      assert.ok(index.dirty.size, 'what changed meanwhile waits for the next pass')
+      while (index.dirty.size) await indexed.update()
+      assert.ok(index.counts().review, 'some changes need review')
+      await assertRebuildAgrees(indexed, `seed ${seed}: forks, retries and unknown signers`)
+
+      // Their signers turn out to be members.
+      for (const hash of [...state.verdicts.keys()]) { state.verdicts.delete(hash); index.changed(hash) }
+      await updateInSlices(indexed)
+      await assertRebuildAgrees(indexed, `seed ${seed}: signers known later`)
+      const { entries } = index.page({ limit: 100_000 })
+      assert.ok(entries.some(entry => entry.changes.length === 2), 'a retry on a second machine joins its operation')
+      assert.ok(entries.some(entry => entry.flags.sameKey && entry.flags.actorMismatch), 'a retry by another person does not')
+      assert.equal(index.floor, floor, 'every pass was incremental')
+      same(index.page({ limit: 5, cursor: first.cursor }), older, 'an older page stays on its own cut')
+    } finally { index.close() }
+  }
+})
+
+it('rebuilds when a large batch holds a change that can alter other entries', { timeout: 120_000 }, async () => {
+  const pick = random(4)
+  const start = startingBoard(pick, 80)
+  const victim = Object.keys(start.operations)[20]
+  const unusual = {
+    'a write into another change’s event': draft => { draft.operations[victim].payload.title = 'Altered later' },
+    'a deleted operation': draft => { delete draft.operations[victim] },
+    'a deleted top-level map': draft => { delete draft.branchBases },
+    'an operation written again': draft => { draft.operations[victim] = structuredClone({ ...start.operations[victim] }) },
+    'an operation that deletes something else too': (draft, doc) => {
+      prepareOperation(doc, { operationId: 'beside', actorId: 'bob', type: 'task.create', payload: { title: 'And a deletion' } },
+        { replicaId: 'replica-bob', timestamp: '2026-11-02T00:00:00.000Z' }).change(draft)
+      delete draft.operations[victim]
+    },
+    'a membership record at another key': draft => { draft.membership.misfiled = storageValue({ recordId: 'elsewhere' }) },
+    'more membership records than one step writes': draft => { for (let n = 0; n < 65; n++) draft.membership[`many-${n}`] = storageValue({ recordId: `many-${n}` }) },
+  }
+  for (const [name, vandalise] of Object.entries(unusual)) {
+    const indexed = indexedBoard(start)
+    const { index } = indexed
+    try {
+      await indexed.update()
+      const floor = index.floor
+      const batch = edits(start, 70, pick, { actor: BOBS, actorId: 'bob' }).doc
+      indexed.receive(change(batch, draft => vandalise(draft, batch)))
+      const rendered = new Set(), writeRow = index.write
+      index.write = (...args) => { rendered.add(args[2]); return writeRow.apply(index, args) }
+      await updateInSlices(indexed, turn => {
+        if (turn > 1) return
+        assert.ok(index.valid, 'the rebuild has not started')
+        // An edit derived now is stored by a later step of the runtime, which the rebuild must not depend on.
+        indexed.receive(edits(indexed.state.doc, 1, pick, { actor: LAPTOP, actorId: 'alice' }).doc, { save: false })
+      })
+      index.write = writeRow
+      assert.notEqual(index.floor, floor, `${name} needs a rebuild`)
+      assert.deepEqual([...rendered], [index.floor], 'nothing is rendered before the rebuild')
+      await assertRebuildAgrees(indexed, name)
+
+      // A later ordinary batch is incremental again, except over the operation another change wrote into.
+      const rebuilt = index.floor
+      indexed.receive(edits(indexed.state.doc, 70, pick, { actor: BOBS, actorId: 'bob' }).doc)
+      await updateInSlices(indexed)
+      assert.equal(index.floor, rebuilt)
+      for (const hash of operationsOf(indexed).slice(0, 80)) indexed.verdict(hash, VERDICTS[2])
+      await updateInSlices(indexed)
+      await assertRebuildAgrees(indexed, `${name}, then ordinary operations and new verdicts`)
+    } finally { index.close() }
+  }
+})
+
+it('rebuilds when a batch would replace too many shown entries in the step that publishes it', async () => {
+  const pick = random(6)
+  const indexed = indexedBoard(startingBoard(pick, 100), new Map(), { maxReplaced: 30 })
+  const { index } = indexed
+  try {
+    await indexed.update()
+    const floor = index.floor, hashes = operationsOf(indexed)
+    for (const hash of hashes.slice(0, 30)) indexed.verdict(hash, VERDICTS[2])
+    indexed.receive(edits(indexed.state.doc, 20, pick, { actor: BOBS, actorId: 'bob' }).doc)
+    assert.equal(await indexed.update(), true)
+    assert.equal(index.floor, floor, 'new entries replace nothing')
+    await assertRebuildAgrees(indexed, 'at the limit')
+    for (const hash of hashes.slice(0, 31)) indexed.verdict(hash, VERDICTS[0])
+    assert.equal(await indexed.update(), true)
+    assert.notEqual(index.floor, floor)
+    await assertRebuildAgrees(indexed, 'past the limit')
+
+    for (const count of [30, 31]) {
+      const { floor } = index, records = Array.from({ length: count }, (_, n) => ({ recordId: `${count} records, ${n}` }))
+      indexed.receive(writeRecords(indexed.state.doc, records))
+      await indexed.update()
+      assert.equal(index.floor, floor, 'new records replace nothing')
+      indexed.verdict(getHeads(indexed.state.doc)[0], VERDICTS[2])
+      await indexed.update()
+      assert.equal(index.floor === floor, count === 30, `${count} records shown with another verdict`)
+      await assertRebuildAgrees(indexed, `${count} records`)
+    }
+  } finally { index.close() }
+})
+
+it('adds the rows of membership records that a large batch holds, and joins each to its other writers', { timeout: 120_000 }, async () => {
+  const pick = random(6), project = testProject({ members: 4 }), [first, second, third, fourth] = project.records
+  const indexed = indexedBoard(startingBoard(pick, 80))
+  const { index, state, log } = indexed
+  try {
+    await indexed.update()
+    const { floor } = index
+    const receive = async (doc, message) => {
+      indexed.receive(edits(doc, 30, pick, { actor: BOBS, actorId: 'bob' }).doc)
+      while (index.dirty.size) await updateInSlices(indexed)
+      await assertRebuildAgrees(indexed, message)
+    }
+    const write = (records, actor) => writeRecords(state.doc, records, { actor })
+    await receive(merge(write([first, second], LAPTOP), write([second, third], BOBS)), 'two changes that share a record')
+    const earlier = state.doc
+    await receive(write([fourth], DESKTOP), 'one more record')
+    // A computer that was away holds the record before the change that wrote it, and writes it back.
+    await receive(merge(clone(state.doc), writeRecords(earlier, [fourth], { actor: `${BOB}${'04'.repeat(8)}` })), 'records written back')
+    // Another computer's copy of a record arrives during the update that adds it. It is not saved yet, so it waits.
+    const [fifth] = testProject({ members: 1 }).records, copy = writeRecords(state.doc, [fifth], { actor: `${BOB}${'05'.repeat(8)}` })
+    indexed.receive(writeRecords(edits(state.doc, 90, pick, { actor: BOBS, actorId: 'bob' }).doc, [fifth], { actor: DESKTOP }))
+    assert.equal(await updateInSlices(indexed, turn => {
+      if (turn > 1) return
+      log.save = () => {}
+      indexed.receive(merge(clone(state.doc), copy))
+      delete log.save
+    }), true)
+    assert.equal(index.dirty.size, 1)
+    await receive(state.doc, 'a copy that arrived during an update')
+    // Any member can choose a record's key. SQLite's text functions stop at a NUL.
+    const odd = writeRecords(state.doc, [{ recordId: 'x\0y' }, { recordId: 'é\0' }])
+    indexed.verdict(getHeads(odd)[0], VERDICTS[0])
+    await receive(odd, 'records whose keys contain a NUL')
+    indexed.verdict(getHeads(odd)[0], { state: 'signed', machineId: null })
+    await receive(state.doc, 'another verdict on them')
+    await receive(write([{ recordId: 'x' }, { recordId: 'é' }], BOBS), 'records at the part before the NUL')
+    const records = [...log.entries.keys()].filter(hash => index.derivedEntry(hash).kind === 'records')
+    for (const verdict of VERDICTS) {
+      for (const hash of records) if (pick() < 0.6) indexed.verdict(hash, verdict)
+      await indexed.update()
+      await assertRebuildAgrees(indexed, `records whose change is ${verdict.state}`)
+    }
+    assert.equal(index.floor, floor, 'every pass was incremental')
+
+    for (const [name, vandalise] of Object.entries({
+      'a record at another key': draft => { draft.membership.misfiled = structuredClone(first) },
+      'a record that replaces another': draft => { draft.membership[first.recordId] = structuredClone(second) },
+      'a value that is no record': draft => { draft.membership.broken = 7 },
+      'more records than one step writes': draft => { for (let n = 0; n < 65; n++) draft.membership[`many-${n}`] = storageValue({ recordId: `many-${n}` }) },
+      'a deletion beside a record': draft => { draft.membership.beside = { recordId: 'beside' }; delete draft.membership[third.recordId] },
+    })) {
+      const before = index.floor
+      await receive(change(state.doc, vandalise), name)
+      assert.notEqual(index.floor, before, `${name} needs a rebuild`)
+      await receive(write([testProject({ members: 1 }).records[0]], LAPTOP), `${name}, then an ordinary record`)
+    }
+  } finally { index.close() }
+})
+
+it('leaves records with many or large other writers to a rebuild, since one step reads all of them', { timeout: 60_000 }, async () => {
+  const start = startingBoard(random(7), 80), indexed = indexedBoard(start), { index, state } = indexed
+  const writeAs = (n, count, name) => writeRecords(start, Array.from({ length: count }, (_, record) => ({ recordId: `${name}-${record}` })),
+    { actor: `${BOB}${(256 + n).toString(16).padStart(16, '0')}` })
+  try {
+    await indexed.update()
+    for (const [name, docs, rebuilds] of [
+      ['64 copies of a record', Array.from({ length: 64 }, (_, n) => writeAs(n, 1, 'copied')), false], ['one copy more', [writeAs(64, 1, 'copied')], true],
+      ['32 records written twice', [writeAs(65, 32, 'twice'), writeAs(66, 32, 'twice')], false], ['33 records written twice', [writeAs(67, 33, 'more'), writeAs(68, 33, 'more')], true],
+      ['a large change', [writeAs(69, 65, 'large')], true], ['a copy of one of its records', [writeAs(70, 1, 'large')], true],
+    ]) {
+      const { floor } = index
+      indexed.receive(docs.reduce((doc, next) => merge(doc, next), clone(state.doc)))
+      await indexed.update()
+      assert.equal(index.floor !== floor, rebuilds, name)
+      await assertRebuildAgrees(indexed, name)
+    }
+  } finally { index.close() }
+})
+
+it('starts a large catch-up again when it is interrupted, without leaving part of it in a later cut', { timeout: 120_000 }, async () => {
+  const pick = random(5)
+  const indexed = indexedBoard(startingBoard(pick, 160))
+  const { index, state } = indexed
+  const more = () => indexed.receive(edits(state.doc, 90, pick, { actor: BOBS, actorId: 'bob' }).doc)
+  try {
+    await indexed.update()
+    const floor = index.floor
+    const staged = () => Boolean(index.db.prepare('SELECT 1 FROM rows WHERE born > ?').get(index.generation))
+    index.schedulePrune = () => {} // Rows of the interrupted update are still there when the next one starts.
+
+    more()
+    const writeRow = index.write
+    let writes = 0
+    index.write = (...args) => { if (++writes > 60) throw new Error('injected write failure'); return writeRow.apply(index, args) }
+    await assert.rejects(updateInSlices(indexed), /injected write failure/)
+    index.write = writeRow
+    assert.ok(staged(), 'the failed update had staged rows')
+    assert.equal(await indexed.update(), true)
+    assert.equal(index.floor, floor)
+    await assertRebuildAgrees(indexed, 'after a failed slice')
+
+    for (const rendering of [false, true]) {
+      more()
+      const stopped = await updateInSlices(indexed, () => { if (staged() === rendering) index.invalidate() })
+      assert.equal(stopped, false, 'new membership evidence stops the update')
+      assert.equal(staged(), rendering)
+      assert.ok(index.dirty.size > 64, 'its changes still wait')
+      assert.equal(await indexed.update(), true)
+      await assertRebuildAgrees(indexed, 'after new membership evidence')
+    }
+  } finally { index.close() }
+})
 
 it('publishes one contribution when the same change makes the same record twice', async () => {
   const index = new ActivityIndex(':memory:')
@@ -82,8 +441,8 @@ it('reopens a verified cut before reclaiming interrupted staging rows', async ()
     index.remember('matching evidence')
     const original = index.page()
     // A committed staging slice can outlive the process before it publishes.
-    index.db.prepare(`INSERT INTO rows (id, scope, born, sort_id, kind, category, sort_ms, review, waiting, body)
-      SELECT id, scope, born + 1, sort_id, kind, category, sort_ms, review, waiting, body FROM rows`).run()
+    index.db.prepare(`INSERT INTO rows (id, scope, born, sort_id, kind, category, sort_ms, review, body)
+      SELECT id, scope, born + 1, sort_id, kind, category, sort_ms, review, body FROM rows`).run()
     index.close()
     index = new ActivityIndex(path)
     index.restore('matching evidence')
@@ -106,7 +465,7 @@ it('uses a sort index for board-wide Activity pages, including filtered and acto
     const prepare = index.db.prepare.bind(index.db)
     const plans = []
     index.db.prepare = sql => {
-      if (!sql.startsWith('SELECT body, sort_ms, id, row_id')) return prepare(sql)
+      if (!sql.startsWith('SELECT body, sort_ms,')) return prepare(sql)
       const stmt = prepare(sql)
       return { all: (...args) => {
         plans.push(prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map(row => row.detail).join(' '))
@@ -148,7 +507,7 @@ it('keeps a cursor on its original cut while a member adds and changes the Activ
     await edit('link-issue', 'task.link-issue', { taskId, repository: 'example/work', number: 7 })
     for (let i = 0; i < 8; i++) await edit(`history-${i}`, 'comment.add', { taskId, text: `note ${i}` })
     await eventually(() => server.store.getDoc().activity.some(entry => entry.shows?.comment?.text === 'note 7'), 'history did not arrive')
-    await ready(server.store)
+    await settled(server.store)
     const read = async query => {
       const response = await fetch(`http://127.0.0.1:${server.httpPort}/automerge/activity?${new URLSearchParams(query)}`,
         { headers: { Authorization: 'Bearer signed-changes-token' } })
@@ -164,14 +523,14 @@ it('keeps a cursor on its original cut while a member adds and changes the Activ
     assert.equal(receipt.savedLocally, true)
     assert.equal((await edit('arriving', 'comment.add', { taskId, text: 'while reading older entries' })).replayed, true)
     await eventually(() => server.store.getDoc().activity.some(entry => entry.key === receipt.operationId), 'new change did not arrive')
-    await ready(server.store)
+    await settled(server.store)
     const backdated = prepareOperation(writer.docHandle.doc(), { operationId: 'backdated', actorId: 'alice', type: 'comment.add',
       payload: { taskId, text: 'An incoming entry that sorts after the cursor' } },
     { replicaId: writer.manifest.replicaId, timestamp: '2000-01-01T00:00:00Z' })
-    writer.boardChange(backdated.change)
+    writer.docHandle.change(backdated.change)
     await writer.repo.flush([writer.docHandle.documentId])
     await eventually(() => server.store.getDoc().activity.some(entry => entry.key === backdated.event.operationId), 'backdated entry did not arrive')
-    await ready(server.store)
+    await settled(server.store)
     const fresh = (await read(query)).body
     assert.equal(fresh.total, first.total + 2)
     assert.ok(fresh.entries.some(entry => entry.key === receipt.operationId))
@@ -198,7 +557,7 @@ it('keeps a cursor on its original cut while a member adds and changes the Activ
 it('keeps a subscribed stale projection off the first acknowledged edit', { timeout: 45_000 }, async () => {
   await withHub(async ({ server }) => {
     const runtime = server.store
-    await ready(runtime)
+    await settled(runtime)
     const ws = new WebSocket(`ws://127.0.0.1:${server.wsPort}/?view=board`, {
       headers: { Authorization: 'Bearer signed-changes-token' },
     })
@@ -242,35 +601,65 @@ it('keeps a subscribed stale projection off the first acknowledged edit', { time
   })
 })
 
-it('refreshes a verdict when its signature arrives and rebuilds on a recently enrolled machine offline', { timeout: 60_000 }, async () => {
+for (const damage of ['missing table', 'missing mapping', 'legacy cache']) it(`rebuilds task activity offline with a ${damage} on reopen`, { timeout: 45000 }, async () => {
+  await withHub(async ({ server, project, replica, root }) => {
+    const directory = join(root, 'writer')
+    const writer = await replica(0, { directory })
+    const { result: { taskId } } = await execute(writer, 'Indexed task')
+    const other = await execute(writer, 'Unaffected task')
+    const query = { part: 'activity', subject: taskId }
+    await settled(writer)
+    const before = (await writer.partOfDoc(query)).activity
+    assert.equal(before.length, 1)
+    await writer.close()
+    await server.stop()
+    const db = new DatabaseSync(join(directory, ACTIVITY_INDEX_FILE))
+    try {
+      assert.ok(db.prepare('SELECT 1 FROM subjects WHERE subject = ?').get(taskId))
+      if (damage === 'missing table') db.exec('DROP TABLE subjects')
+      else {
+        if (damage === 'legacy cache') db.exec('ALTER TABLE rows DROP COLUMN subject_count')
+        assert.equal(db.prepare('DELETE FROM subjects WHERE subject = ?').run(taskId).changes, 1)
+        assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
+      }
+    } finally { db.close() }
+    const reopened = replicaRuntime(directory, project, 0, { hub: server })
+    try {
+      await reopened.init()
+      await settled(reopened)
+      assert.ok((await reopened.partOfDoc({ part: 'activity' })).activity.some(entry => entry.id === before[0].id))
+      assert.equal((await reopened.partOfDoc({ ...query, subject: other.result.taskId })).activity.length, 1)
+      same((await reopened.partOfDoc(query)).activity, before)
+    } finally { await reopened.close() }
+  })
+})
+
+it('refreshes a verdict when its signer’s record arrives and rebuilds on a recently enrolled machine offline', { timeout: 60_000 }, async () => {
   await withHub(async ({ server, project, replica, bare, root }) => {
-    const sender = await bare(0)
-    const pending = writeTask(sender, 'A signature is still in transit')
-    const tracked = () => server.store.activityPage({ subject: pending.taskId }).entries[0]
-    const past = await eventually(tracked, 'the unsigned entry never arrived')
-    assert.notEqual(past.changes[0].state, 'signed')
-    await eventually(() => tracked()?.changes[0].state === 'unattributed', 'the timer did not publish a verdict without a new write')
-    sender.signatures.change(doc => { doc[shardOf(pending.hash)][pending.hash] = signChange(sender.key, project.projectId, pending.hash) })
+    const guest = generateMachineKey(), sender = await bare(0, guest)
+    const written = writeTask(sender, 'Written before its signer is known')
+    const tracked = () => server.store.activityPage({ subject: written.taskId }).entries[0]
+    await eventually(tracked, 'the entry never arrived')
+    assert.deepEqual([tracked().changes[0].state, tracked().changes[0].reason], ['unattributed', 'unknown-signer'])
+    await server.store.addRecords([project.admit(guest, 9)])
     await eventually(() => tracked()?.changes[0].state === 'signed', 'the Activity signer did not refresh')
 
     const directory = join(root, 'recipient')
     const recipient = await replica(1, { directory })
-    await ready(recipient)
+    await settled(recipient)
     const expected = compareViews(recipient)
-    assert.ok(expected.some(entry => entry.key === pending.operationId))
+    assert.ok(expected.some(entry => entry.key === written.operationId))
     await recipient.close()
     await server.stop()
-    for (const file of [ACTIVITY_INDEX_FILE, SIGNATURE_CACHE_FILE]) {
-      for (const suffix of ['', '-wal', '-shm']) await rm(join(directory, file + suffix), { force: true })
-    }
+    for (const suffix of ['', '-wal', '-shm']) await rm(join(directory, ACTIVITY_INDEX_FILE + suffix), { force: true })
     const reopened = replicaRuntime(directory, project, 1, { hub: server })
     try {
       await reopened.init()
       assert.equal(reopened.status().hubConnected, false)
-      await ready(reopened)
+      await settled(reopened)
       same(compareViews(reopened), expected)
     } finally { await reopened.close() }
-  }, { hubOptions: { attribution: unsignedTiming } })
+  })
 })
 
 it('keeps known authorship warnings and reads task evidence from the board when its index fails', { timeout: 45_000 }, async () => {
@@ -281,9 +670,9 @@ it('keeps known authorship warnings and reads task evidence from the board when 
     const { result: { commentId } } = await edit('comment', 'comment.add', { text: 'Original words' })
     await edit('commit', 'task.link-commit', { commit: { hash: 'abc1234', message: 'Evidence' } })
     await edit('issue', 'task.link-issue', { repository: 'example/work', number: 7 })
-    runtime.boardChange(doc => { doc.commentBodies[commentId].value = new ImmutableString('Changed outside its operation') })
+    runtime.docHandle.change(doc => { doc.commentBodies[commentId].value = new ImmutableString('Changed outside its operation') })
     await runtime.repo.flush([runtime.docHandle.documentId])
-    await ready(runtime)
+    await settled(runtime)
     const prior = runtime.getDoc({ paged: true }).attribution
     assert.ok(prior.comments[commentId]?.changedBy?.length)
 
@@ -304,7 +693,7 @@ it('keeps known authorship warnings and reads task evidence from the board when 
       runtime.repo.saveDocument = save
     }
     await receipt
-    await ready(runtime)
+    await settled(runtime)
     const index = runtime.activityIndex
     const lookup = index.taskKeys
     index.taskKeys = () => { throw new Error('injected task evidence lookup failure') }
@@ -371,12 +760,12 @@ it('retains the published cut and warnings when a replacement cut fails to write
     const { result: { commentId } } = await runtime.execute({
       operationId: 'original-comment', type: 'comment.add', actorId: 'alice', payload: { taskId, text: 'Initial text' },
     })
-    runtime.boardChange(doc => {
+    runtime.docHandle.change(doc => {
       doc.commentBodies[commentId].value = new ImmutableString('Edited without an event')
       delete doc.branchBases
     })
     await runtime.repo.flush([runtime.docHandle.documentId])
-    await ready(runtime)
+    await settled(runtime)
     const before = runtime.getDoc({ paged: true })
     assert.ok(before.attribution.comments[commentId]?.changedBy.length)
     const rootWriters = doc => doc.unreadable.find(item => item.kind === 'root' && item.id === 'branchBases')?.writers
@@ -405,7 +794,6 @@ it('retains the published cut and warnings when a replacement cut fails to write
       same(rootWriters(lostCut), rootWriters(before))
       assert.equal(lostCut.unreadable.find(item => item.id === 'branchBases').authorshipStatus, 'stale')
       assert.equal(lostCut.attribution.summary.review, before.attribution.summary.review)
-      assert.equal(lostCut.attribution.summary.waiting, before.attribution.summary.waiting)
       same(lostCut.attribution.comments[commentId], before.attribution.comments[commentId])
 
       index.db.exec("DELETE FROM memo WHERE key LIKE 'authorship:%'")
@@ -417,7 +805,7 @@ it('retains the published cut and warnings when a replacement cut fails to write
       assert.equal(rootWriters(cold), null)
       assert.equal(cold.unreadable.find(item => item.id === 'branchBases').authorshipStatus, 'unknown')
     } finally { index.write = write }
-    await ready(runtime)
+    await settled(runtime)
     const fresh = runtime.getDoc({ paged: true })
     assert.notEqual(fresh.activityPage.version, before.activityPage.version)
     assert.equal(fresh.attribution.authorshipStatus, undefined)
@@ -432,15 +820,15 @@ it('keeps review counts aligned with Activity when the saved authorship check is
     const { result: { commentId } } = await runtime.execute({
       operationId: 'comment-to-check', type: 'comment.add', actorId: 'alice', payload: { taskId, text: 'Initial comment' },
     })
-    await ready(runtime)
+    await settled(runtime)
     const before = runtime.getDoc({ paged: true })
 
-    runtime.boardChange(doc => {
+    runtime.docHandle.change(doc => {
       doc.commentBodies[commentId].value = new ImmutableString('Changed outside the recorded operation')
     })
     const [editHash] = getHeads(runtime.docHandle.doc())
     await runtime.repo.flush([runtime.docHandle.documentId])
-    await ready(runtime)
+    await settled(runtime)
     const reviewPage = runtime.activityPage({ show: 'review' })
     assert.equal(reviewPage.total, before.attribution.summary.review + 1)
     assert.ok(runtime.getDoc().attribution.comments[commentId].changedBy.some(writer => writer.change === editHash))
@@ -467,9 +855,9 @@ it('checks incomplete authorship memos again and drops a cut damaged during the 
     const { result: { commentId } } = await runtime.execute({
       operationId: 'comment-in-memo', type: 'comment.add', actorId: 'alice', payload: { taskId, text: 'Initial comment' },
     })
-    runtime.boardChange(doc => { doc.commentBodies[commentId].value = new ImmutableString('Changed outside Activity') })
+    runtime.docHandle.change(doc => { doc.commentBodies[commentId].value = new ImmutableString('Changed outside Activity') })
     await runtime.repo.flush([runtime.docHandle.documentId])
-    await ready(runtime)
+    await settled(runtime)
     const index = runtime.activityIndex
     const memoKey = `authorship:${runtime.manifest.workspaceId}:${runtime.machineKey.machineId}`
     const evidence = runtime.attribution.activityEvidence()
@@ -479,7 +867,7 @@ it('checks incomplete authorship memos again and drops a cut damaged during the 
     assert.ok(rechecked.attribution.comments[commentId]?.changedBy.length)
 
     index.rememberMemo(memoKey, evidence, {
-      counts: { review: 0, waiting: 0 },
+      counts: { review: 0 },
       writers: { comments: { [commentId]: { changedBy: ['invalid'] } }, deletions: {}, registers: {} },
       roots: {},
     })
@@ -502,7 +890,7 @@ it('admits an edit in the middle of an Activity rebuild and preserves the older 
   await withHub(async ({ server }) => {
     const runtime = server.store
     for (let i = 0; i < 12; i++) await execute(runtime, `Before rebuild ${i}`)
-    await ready(runtime)
+    await settled(runtime)
     const first = runtime.activityPage({ limit: 2 })
     const older = runtime.activityPage({ limit: 2, cursor: first.cursor })
     const index = runtime.activityIndex
@@ -531,7 +919,7 @@ it('admits an edit in the middle of an Activity rebuild and preserves the older 
       release.resolve()
     }
     assert.equal((await edit).savedLocally, true)
-    await ready(runtime)
+    await settled(runtime)
     assert.equal(runtime.activityPage().total, first.total + 1)
     same(runtime.activityPage({ limit: 2, cursor: first.cursor }), older)
   })
@@ -546,7 +934,7 @@ it('rebuilds from signed files offline when the index is absent or belongs to a 
   try {
     await runtime.init()
     const first = await runtime.execute({ operationId: 'first', type: 'task.create', actorId: 'fixture', payload: { title: 'First' } })
-    await ready(runtime)
+    await settled(runtime)
     compareViews(runtime)
     await runtime.close()
     await cp(join(directory, ACTIVITY_INDEX_FILE), join(root, 'stale.sqlite'))
@@ -558,13 +946,11 @@ it('rebuilds from signed files offline when the index is absent or belongs to a 
     const second = await runtime.execute(request)
     assert.equal(second.savedLocally, true)
     assert.equal((await runtime.execute(request)).replayed, true)
-    await ready(runtime)
+    await settled(runtime)
     const expected = compareViews(runtime)
     await runtime.close()
 
-    for (const file of [ACTIVITY_INDEX_FILE, SIGNATURE_CACHE_FILE]) {
-      for (const suffix of ['', '-wal', '-shm']) await rm(join(directory, file + suffix), { force: true })
-    }
+    for (const suffix of ['', '-wal', '-shm']) await rm(join(directory, ACTIVITY_INDEX_FILE + suffix), { force: true })
     await cp(join(root, 'stale.sqlite'), join(directory, ACTIVITY_INDEX_FILE))
     for (const mode of ['stale', 'missing', 'damaged metadata', 'damaged body', 'missing row', 'invalid projection', 'unreadable file']) {
       if (mode === 'missing') await rm(join(directory, ACTIVITY_INDEX_FILE))
@@ -592,9 +978,9 @@ it('rebuilds from signed files offline when the index is absent or belongs to a 
         assert.equal(firstPage.refreshing, true, 'the damaged row is contained and repaired on demand')
       } else assert.equal(runtime.activityIndex.valid, false, `${mode} cache needs validation`)
       assert.deepEqual(getHeads(runtime.docHandle.doc()), second.heads, 'acknowledged edit survived')
-      await ready(runtime)
+      await settled(runtime)
       const rebuilt = compareViews(runtime)
-      same(rebuilt, expected, 'rebuild from the two replicated documents and membership evidence')
+      same(rebuilt, expected, 'rebuild from the replicated board and membership evidence')
       assert.ok(rebuilt.some(entry => entry.key === first.operationId))
       if (mode === 'invalid projection') assert.notEqual(runtime.activityIndex.db.location(), null, 'the repaired checkpoint is stored on disk')
       if (mode === 'unreadable file') assert.ok((await readdir(directory)).some(file => file.startsWith(`${ACTIVITY_INDEX_FILE}.damaged-`)))
@@ -617,7 +1003,7 @@ it('reads the Activity of the operations that wrote a vein’s and a goal’s fi
       const receipt = await write(`${kind}-outcome`, `${kind}.update`, { [`${kind}Id`]: id, updates: { outcome: 'dead-end' }, expectedRevisions: { outcome: revisions.outcome } })
       outcomes[kind] = receipt.operationId
     }
-    await ready(runtime)
+    await settled(runtime)
     for (const [kind, id] of [['vein', veinId], ['goal', goalId]]) {
       const legacy = runtime.recordContext(kind, id, false)
       const { revisionActivity, ...paged } = runtime.recordContext(kind, id, true)
@@ -627,4 +1013,36 @@ it('reads the Activity of the operations that wrote a vein’s and a goal’s fi
       assert.ok(revisionActivity.some(entry => entry.key === outcomes[kind] && entry.shows.actorId === 'alice'), `${kind}: the outcome's writer is listed`)
     }
   })
+})
+
+it('invalid membership records stay visible without a performer, including after a legacy index is reopened', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-record-actor-'))
+  const path = join(directory, ACTIVITY_INDEX_FILE)
+  let index = new ActivityIndex(path)
+  try {
+    const build = async () => {
+      const log = new ChangeLog({ store: index })
+      log.add({ v: DERIVATION_VERSION, hash: 'a'.repeat(64), kind: 'records', time: 1,
+        records: ['valid', 'invalid'].map(key => ({ key, record: { recordId: key, kind: 'profile', signer: 'alice' } })) })
+      await index.update(log, { stateOf: () => ({ state: 'signed', machineId: 'bob' }),
+        recordValid: record => record.recordId === 'valid' }, entry => entry.record.signer)
+    }
+    await build()
+    assert.deepEqual(index.page({ actor: 'alice' }).entries.map(entry => entry.key), ['valid'])
+    assert.equal(index.page({ show: 'review' }).total, 1)
+    assert.equal(index.page({ actor: 'bob' }).total, 0)
+    // Version 3 filed both records under the named machine's owner.
+    index.db.exec("UPDATE rows SET actor = 'alice'")
+    index.setMeta.run('evidence', `3:${DERIVATION_VERSION}:fixture`)
+    index.close()
+    index = new ActivityIndex(path)
+    index.restore('fixture')
+    assert.equal(index.published, false)
+    await build()
+    assert.equal(index.page({ actor: 'alice', show: 'review' }).total, 0)
+    assert.equal(index.page({ show: 'review' }).entries[0].key, 'invalid')
+  } finally {
+    index.close()
+    await rm(directory, { recursive: true, force: true })
+  }
 })

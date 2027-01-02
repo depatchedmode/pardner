@@ -431,36 +431,13 @@ describe('getTraceByCommit', () => {
       }
     }, null, 2));
 
-    const trace = agentTrace.getTraceByCommit(testRepoPath, requestedHash, { exact: true });
+    const trace = agentTrace.getTraceByCommit(testRepoPath, requestedHash);
 
     assert.ok(trace, 'Should find the exact trace');
     assert.strictEqual(trace.commit.hash, requestedHash);
     assert.strictEqual(trace.agent.name, 'gary');
   });
 
-  it('returns null for exact lookup when only a short-hash match exists', () => {
-    const traceDir = agentTrace.ensureTraceDir(testRepoPath);
-    const requestedHash = 'abc123def456789012345678901234567890abcd';
-    const otherHash = 'abc123de00000000000000000000000000000000';
-
-    writeFileSync(join(traceDir, '2026-01-02-abc123de.json'), JSON.stringify({
-      version: 1,
-      timestamp: '2026-01-02T10:00:00.000Z',
-      commit: {
-        hash: otherHash,
-        message: 'Other commit',
-        author: 'Test <test@test.com>'
-      },
-      agent: {
-        name: 'other'
-      }
-    }, null, 2));
-
-    const trace = agentTrace.getTraceByCommit(testRepoPath, requestedHash, { exact: true });
-
-    assert.strictEqual(trace, null);
-  });
-  
   it('returns null for unknown commit', () => {
     const trace = agentTrace.getTraceByCommit(testRepoPath, 'nonexistent');
     assert.strictEqual(trace, null);

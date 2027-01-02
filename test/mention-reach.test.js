@@ -210,16 +210,15 @@ it('says it can’t tell who is online once the hub is gone, without asking it a
   }
 })
 
-it('a standalone service warns about a handle that matches no one, on every command that carries a message', { timeout: 60000 }, async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'pardner-reach-standalone-'))
-  const service = await startCliService(directory)
+it('warns about a handle that matches no one, on every command that carries a message', { timeout: 60000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pardner-reach-commands-'))
+  const service = await startCliService(directory, { actors: [['alice', 'human'], ['builder', 'agent']] })
   const run = async args => {
-    const output = await cli(directory, [...args, '--actor', 'alice'])
+    const output = await cli(directory, args)
     assert.equal(output.code, 0, output.stdout + output.stderr)
     return output.result
   }
   try {
-    for (const [id, kind] of [['alice', 'human'], ['builder', 'agent']]) await run(['actors', 'register', id, '--handle', id, '--kind', kind])
     const { result: { taskId } } = await run(['task', 'create', '--title', 'Ping @nobody'])
     assert.equal((await run(['comment', taskId, '@builder ready'])).warnings, undefined)
     const comment = await run(['comment', taskId, '@buildr ready'])

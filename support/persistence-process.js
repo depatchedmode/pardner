@@ -1,8 +1,9 @@
 import { DurableRepo as Repo } from '../lib/durable-repo.js'
 import { NodeFSStorageAdapter } from '../lib/nodefs-storage-adapter.js'
+import { machineKey } from './test-key.js'
 
 const [directory, existingUrl] = process.argv.slice(2)
-const repo = new Repo({ storage: new NodeFSStorageAdapter(directory), network: [] })
+const repo = new Repo({ key: machineKey, storage: new NodeFSStorageAdapter(directory), network: [] })
 let compactions = 0
 repo.on('doc-metrics', metric => {
   if (metric.type === 'doc-compacted') compactions++

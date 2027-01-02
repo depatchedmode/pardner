@@ -14,8 +14,7 @@ syncs with the hub over the machine handshake, with no shared secret
 ([CLI guide](../../../../docs/PARDNER-CLI.md#another-machine)). Later restarts reuse
 the saved routes. Keep that client reachable while disconnecting its hub path.
 Library-level fixtures (`support/machines.js`) build a hub and member replicas
-with test-only machine keys. The standalone service serves no board and no other
-machine; for the browser, each person's local
+with test-only machine keys. For the browser, each person's local
 client joins the project (`withClientReplicas` in `support/client-workspace.js`
 does this with a hub client and a human invite) and opens through `pardner client
 open`, authoring as its signed-in Actor. After reconnect, inspect alternatives and
@@ -35,6 +34,14 @@ connections stay open and carry nothing, unlike `partition()`, which closes them
 Expected: the replica reports the hub gone within about 15 seconds, keeps saving,
 and syncs after it wakes. `test/ticket-reconnect.test.js` covers what must not be
 cut: a route without pings, a long message and a stalled process.
+It also opens a member's board beside a sleeping hub with no session open:
+expected, the saved board at once, presence reported unavailable within seconds,
+one question at a time to the hub, and a removal still recorded. The same case in
+`test/client-onboarding-ui.test.js` drives the page.
+An awake hub that answers late or refuses is covered in both files too: expected,
+the late names on the open board, and the refusal shown as an error, never as an
+outage and never again once it is over. A board that was open before the hub came
+back and refused stays open, with its unsaved text.
 
 A replica with unconfirmed work dials the sync socket as soon as the hub answers
 a save check, instead of waiting out the backoff of up to four seconds.
@@ -42,6 +49,14 @@ a save check, instead of waiting out the backoff of up to four seconds.
 `test/ticket-reconnect.test.js` checks that answers never dial more than once
 between two dials of the backoff. A replica with nothing to confirm asks nothing,
 so it still waits for its next dial.
+
+Sync messages over 1 KiB are compressed once both ends offer it. `test/sync-zstd.test.js`
+checks the negotiation in every combination with an older peer, catch-up over a
+slow link, and hostile frames: expected, a corrupt frame, one with anything added
+after it, or one that would unpack to more than 64 times its size closes only that
+member's socket, and data that compresses further than that is sent plain.
+`test/native-message-security.test.js` checks that the hub cuts a member that asks
+it to relay an ephemeral message, and that nobody receives it.
 
 `npm run verify` also runs one complete acceptance scenario on client mode: a hub
 client, Alice's laptop (device invitation) and Bob's laptop (human invitation)
@@ -80,7 +95,7 @@ replica reports `syncPending: true` until the hub acknowledges again. Follow the
 local-first design skill for transport changes.
 
 `test/native-replica-auth.test.js` checks that ordinary API tokens and UI tickets
-cannot open the raw native writer, even in insecure-local mode, and that enrolled
+cannot open the raw native writer, and that enrolled
 tickets are scoped, single-use and expiring. Enrolled replicas remain trusted full
 writers. `test/private-state.test.js` checks private workspace/database/trace modes,
 existing sidecar repair and unsafe final-link rejection under permissive umasks.
@@ -98,16 +113,25 @@ are refused without changing their bytes.
 `test/storage-persistence.test.js` covers the loader: reopening through kills,
 overlapping snapshots, a read-only reopen, an open that does not announce every
 patch, the first-edit barrier, a failed unlink after a published replacement,
-the refusal of an oversized first save, damaged chunks, and the deadline the
-board and its signature document share.
+the refusal of an oversized first save, and damaged chunks.
 `test/storage-compaction.test.js` covers what a reopened document saves, idle
 and backstop compaction, and interrupted packing with a pinned checkpoint.
 `test/storage-open-compaction.test.js` covers compaction of a store opened
 soft-due.
+`test/storage-open-memory.test.js` opens a board with 200 loose changes under
+random operation IDs, and a bundle of them, in its own process and limits its
+memory. It also checks that generated histories, overlapping files and duplicated
+files open as the saved document, and that damaged and truncated files are refused.
+
+`test/split-values.test.js` covers a large batch of received changes: the memory
+it takes, and on generated histories the same saved changes, patches
+and refusals as Automerge gives without the split.
+`SPLIT_VALUES_ROUNDS=150` runs a longer search, and `SPLIT_VALUES_FIRST=151` one
+from a later seed.
 The reopened board has the upstream loader's heads and view, through kills
 during and just after open, with Activity equal once it is derived again;
 overlapping snapshots with concurrent incremental tails load whole. An intact
-read-only reopen writes neither document. A published replacement can finish
+read-only reopen writes nothing. A published replacement can finish
 cleanup when it reopens, and a persistent unlink failure allows later saves.
 The first edit adds a small chunk. Small documents compact to a full snapshot. Large
 documents pack incremental chunks in bounded batches and keep the existing
@@ -119,10 +143,15 @@ checks packing on a reopened document and refusal before the first write
 on an oversized new document. A damaged
 stored chunk refuses to open at the repo and at the runtime with
 `DAMAGED_STORAGE`, every stored file keeps its bytes, and the restored chunk
-opens the whole board. The signed case holds the board read open while
-signature validation fails. The open is checked not to announce every patch of
-the stored document, which pins the private Automerge field the loader relies on.
+opens the whole board. Intact files that need more memory than Automerge has are
+refused with `OUT_OF_MEMORY` instead, also in a first download, and the message
+asks for no restore. `test/client-onboarding.test.js` checks that the client says
+so and opens the board once there is memory, and that a join ends the same way.
+`test/client-onboarding-ui.test.js` checks that the join page then stops waiting
+and shows the reason. The open is checked not to announce
+every patch of the stored document, which pins the private Automerge field the
+loader relies on.
 Not covered: which chunks a damaged store could still yield, and any repair
-tool. `scripts/bench-open.js` times the open by phase on a signed
-10,000-operation fixture; no timing assertion is added to shared-machine
-regression tests.
+tool. `scripts/bench-open.js` times the open of a generated board in this checkout,
+and in another with `--baseline DIR`; no timing assertion is added to
+shared-machine regression tests.

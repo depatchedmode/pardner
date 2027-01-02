@@ -4,8 +4,8 @@ Start with the changed behavior and read the corresponding entry. These are
 maintained routes to evidence, not a claim that every feature or edge case is
 already covered. Match the exact assertions to the task's expected result.
 
-- [CLI connection errors](cli-connection.md): a missing connection file, a stopped
-  service, and a rejected credential, for `connection.json` and `client-connection.json`.
+- [CLI connection errors](cli-connection.md): a missing or refused agent
+  credential, a stopped client, and a missing `client-connection.json`.
 - [Tasks, comments, and safe retry](tasks.md): browser/CLI authoring, attribution,
   stale drafts, operation replay, and restart. Includes the retained CLI smoke.
 - [Goals and veins](goals-veins.md): membership, deliberate verdicts, concurrent
@@ -14,8 +14,8 @@ already covered. Match the exact assertions to the task's expected result.
   restart, convergence, and competing authored edits.
 - [Handoffs and agent delivery](delivery.md): human/agent handoffs, durable
   receipt, acknowledgement loss, and effect replay.
-- [Control pane and issue links](control.md): T3 credential, registry, routes,
-  queued intent, stale reads, approvals, cancellation, verdicts, and GitHub links.
+- [GitHub issue links](issue-links.md): linking tasks to issues through the
+  browser, the API and the CLI.
 - [Machine keys and membership library](trust-library.md): signing,
   fixed-point authority, removals and deterministic conflict choices.
 - [Signed genesis and record store](trust-records.md): per-directory machine key,
@@ -24,9 +24,8 @@ already covered. Match the exact assertions to the task's expected result.
   requests and codes, approval, bounds, pairing, roles, removal and re-admission.
 - [People panel](people-panel.md): people, machines and agents, each role's
   actions, leaving, profiles, invitation history and the removed state.
-- [Signed changes and attribution](signed-changes.md): machine actors, signatures
-  and the signature cache, pending and unattributed changes, removed machines,
-  equivocation, the two-document hub acknowledgement, and the board and CLI.
+- [Signed changes and attribution](signed-changes.md): signing, refused and
+  unattributed changes, removed machines, equivocation, and the board and CLI.
 - [Client onboarding and presence](client-onboarding.md): authenticated Actor
   sessions, device aggregation, expiry and integration evidence boundaries.
 

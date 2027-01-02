@@ -8,7 +8,7 @@ We delivered a local client with private browser opening, identity confirmation,
 multiple projects, human/agent/device invitations, authenticated authorship,
 Actor profiles and presence. The final integrated candidate passed 602 Node
 tests, 17 Python tests and one acceptance scenario. Chromium and WebKit exercised
-the new flow. See the [verification record](evidence/onboarding-verification.md)
+the new flow. See the [verification record](https://github.com/depatchedmode/pardner/blob/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs/evidence/onboarding-verification.md)
 for exact scope, the repaired WebSocket race and outstanding qualification.
 
 The main coordination lesson is that we did not consistently make Pardner the
@@ -239,7 +239,7 @@ decide what should happen next.
 
 ## M7 follow-up: using the new client for the next exchange
 
-The later [M7 evidence](evidence/onboarding-m7.md) adds a distinct experience to
+The later [M7 evidence](https://github.com/depatchedmode/pardner/blob/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs/evidence/onboarding-m7.md) adds a distinct experience to
 this implementation retrospective. The coordinator and Gamma used the new client
 as actual Codex and Claude agents, sharing one human identity through separate
 local services. The coordinator used Alpha as its name in this isolated project;

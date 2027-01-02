@@ -1,10 +1,10 @@
 {
-  "revision": "c34d3329daef53189d4dc2ae8f4e0994eb78b74c",
+  "revision": "7bd7e914d4cc227d566a91206e8c0bcb60434aee",
   "files": {
-    "automerge-sync-server.js": "41aac5b26767e2df1b78ab49ed7c142b5c8604e1f51ca5f649cc5388e0c0e2b7",
-    "lib/ack-step.js": "f223f9c353b67b1074ba191630ebbd85ee5aaca9a8a74ab84bfe2fe80ba28ae6",
-    "lib/durable-repo.js": "be26bcd6f188c7b6a4ec8ea6078b1cbf10f8d29aea6ce9ee800a0c87a15e02ad",
-    "lib/workspace-runtime.js": "988b5c9a196cb2936eb8c8d9a1cb72a7f7fdcc3baf1acb30c0bd249488729aee",
-    "lib/workspace.js": "34b800d19afe40b2c6334f0a8f40a401c5129341c44aa29dc8b7cdd74f13afde"
+    "automerge-sync-server.js": "312801fc6f1b935404a1bfe69e1287629120c018038a2011e71e7ec01d974cac",
+    "lib/ack-step.js": "8c2973aec9173d34ecb4b01ffc1d42553bd9af7d040aa3da473159950d02cdd0",
+    "lib/durable-repo.js": "baa00ba6fd81c698c70ec950e53f012c0502e189a337abdd8561c9101af7bcc8",
+    "lib/workspace-runtime.js": "6f7ea2f3caa83221098830d11372e5dd84cf4c3bf6dc8f1e8d79de8f4d242e77",
+    "lib/workspace.js": "3ad230961821a807b44334a0e1dc01c841fbe25ad4507148e32b39aeb14f3ed7"
   }
 }

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Scoped work read benchmark (#386). Synthetic data only.
 //
-// Standalone boards of 100 and 10,000 operations hold the same work for Actor `builder`: 20 assigned tasks, 5 of them
+// Boards of 100 and 10,000 operations hold the same work for Actor `builder`: 20 assigned tasks, 5 of them
 // linked to issues, and 10 to-dos, 2 of them completed. Those operations come first, with fixed operation IDs and
 // times, so the matching records are identical at every size; the rest is unrelated history of other Actors.
 //
-// Every sample starts `pardner serve` (startLocalService) on a fresh copy of one board in a new process, and reads
+// Every sample starts a project's service behind a client's proxy on a fresh copy of one board in a new process, and reads
 // builder's work through the CLI three times, each in a new process: `tasks` (cold, the first read after the service
 // opened), `tasks` again (warm) and `todos`. Each sample uses one arm:
 //
@@ -23,7 +23,7 @@
 // The last lines on stdout are the summary, one line per size, arm and read, each starting with the size.
 import assert from 'node:assert/strict'
 import { fork, spawn } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { cpus, loadavg, tmpdir, totalmem } from 'node:os'
@@ -38,30 +38,32 @@ const ACTORS = [
   { id: 'alice', handle: 'alice', kind: 'human' }, { id: 'bob', handle: 'bob', kind: 'human' },
   { id: 'builder', handle: 'builder', kind: 'agent' }, { id: 'reviewer', handle: 'reviewer', kind: 'agent' },
 ]
+const KEY_FILE = 'bench-machine-key.pem'
 const READS = [['tasks', 'cold'], ['tasks', 'warm'], ['todos', 'warm']]
 const env = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PARDNER_')))
 const mib = kib => Math.round(kib / 102.4) / 10
 
-// ---- Fixture: one standalone board, written by the product's operation path ----
+// ---- Fixture: one board, written by the product's operation path ----
 
 async function buildFixture(size, directory) {
   const { WorkspaceRuntime } = await import('../lib/workspace-runtime.js')
   const { recordIdsOf } = await import('../lib/workspace-schema.js')
   const { prepareOperation } = await import('../lib/workspace-commands.js')
-  const { ACTOR_CREDENTIAL_KEY_FILE } = await import('../lib/actor-token.js')
+  const { machineKeyPem } = await import('../lib/machine-key.js')
+  const { testProject } = await import('../support/machines.js')
   const { COMPACTION_IDLE_MS } = await import('../lib/durable-repo.js')
   const began = performance.now()
   await mkdir(directory, { recursive: true })
-  // pardner serve opens an existing directory only with its Actor credential key.
-  await writeFile(join(directory, ACTOR_CREDENTIAL_KEY_FILE), randomBytes(32).toString('hex'), { mode: 0o600 })
-  const runtime = new WorkspaceRuntime({ directory, role: 'hub', actors: ACTORS })
+  const { owner, genesis } = testProject()
+  const runtime = new WorkspaceRuntime({ directory, machineKey: owner, genesis, actors: ACTORS })
   await runtime.init()
+  await writeFile(join(directory, KEY_FILE), machineKeyPem(owner), { mode: 0o600 })
   try {
     let written = 0
     const write = async (actorId, type, payload) => {
       const prepared = prepareOperation(runtime.docHandle.doc(), { operationId: `bench-work-${written}`, actorId, type, payload },
         { replicaId: 'bench-work', timestamp: new Date(Date.UTC(2026, 0, 1) + written * 1000).toISOString() })
-      runtime.boardChange(prepared.change)
+      runtime.docHandle.change(prepared.change)
       await runtime.repo.flush([runtime.docHandle.documentId])
       written++
       return prepared.event.result
@@ -97,7 +99,7 @@ async function buildFixture(size, directory) {
   } finally { await runtime.close() }
 }
 
-// ---- Service: pardner serve in this process, counting board snapshots and reporting its peak RSS ----
+// ---- Service: one project in this process, counting board snapshots and reporting its peak RSS ----
 
 function memory(field) {
   try { return Number(new RegExp(`^${field}:\\s+(\\d+) kB`, 'm').exec(readFileSync('/proc/self/status', 'utf8'))[1]) } catch { return null }
@@ -106,16 +108,19 @@ function memory(field) {
 async function serviceWorker(directory) {
   const { Workspace } = await import('../lib/workspace.js')
   const { WorkspaceRuntime } = await import('../lib/workspace-runtime.js')
-  const { startLocalService } = await import('../lib/local-service.js')
+  const { default: AutomergeSyncServer } = await import('../automerge-sync-server.js')
+  const { machineKeyFromPem } = await import('../lib/machine-key.js')
+  const { startClientFront } = await import('../support/client-front.js')
   const { COMPACTION_IDLE_MS } = await import('../lib/durable-repo.js')
-  let snapshots = 0, marked = 0, runtime = null
+  let snapshots = 0, marked = 0
   const snapshot = Workspace.prototype.snapshot
   Workspace.prototype.snapshot = function (...callArgs) { snapshots++; return snapshot.apply(this, callArgs) }
-  const init = WorkspaceRuntime.prototype.init
-  WorkspaceRuntime.prototype.init = function (...callArgs) { runtime = this; return init.apply(this, callArgs) }
-  await startLocalService({ directory, flags: { 'http-port': '0', 'ws-port': '0' }, env: env() })
+  const runtime = new WorkspaceRuntime({ directory, machineKey: machineKeyFromPem(readFileSync(join(directory, KEY_FILE), 'utf8')), actors: ACTORS })
+  const server = new AutomergeSyncServer({ store: runtime, apiToken: randomUUID(), logger: {} })
+  await server.start()
+  await startClientFront(server, directory)
   // Every change found at open is derived, and any compaction the open armed has run, before the first read.
-  while (!runtime.changeLog?.complete) await delay(10)
+  while (!runtime.attribution.log.complete || runtime.attribution.activityStale) await delay(10)
   await delay(COMPACTION_IDLE_MS + 500)
   process.on('message', message => {
     if (message === 'mark') {
@@ -126,7 +131,7 @@ async function serviceWorker(directory) {
       process.send({ reset, rssKiB: memory('VmRSS') })
     } else if (message === 'measure') process.send({ snapshots: snapshots - marked, peakKiB: memory('VmHWM') })
   })
-  process.once('SIGTERM', () => process.disconnect())
+  process.once('SIGTERM', async () => { await server.stop(); process.disconnect() })
   process.send({ ready: true })
 }
 
@@ -134,7 +139,8 @@ async function serviceWorker(directory) {
 
 async function cliWorker(arm, command, directory) {
   const { runCommand } = await import('../lib/cli.js')
-  const { localConnection } = await import('../lib/local-connection.js')
+  const { agentCredential } = await import('../lib/agent-credential.js')
+  const { agentGrant } = await import('../support/client-front.js')
   const { requestJson } = await import('../lib/sync-client.js')
   const { canonical, resolveActor } = await import('../lib/workspace-schema.js')
   const { encodeBoardVersion } = await import('../lib/board-version.js')
@@ -147,16 +153,17 @@ async function cliWorker(arm, command, directory) {
     return response
   }
   // The CLI before #386: the full board read, then the filter it applied.
+  const grant = await agentGrant(directory, 'builder')
   const boardRead = async () => {
-    const connection = await localConnection({ data: directory }, env())
-    const api = path => requestJson(connection.url, path, { token: connection.token, closeConnection: true, signal: AbortSignal.timeout(10000) })
+    const credential = await agentCredential(grant[1])
+    const api = path => requestJson(credential.url, path, { token: credential.token, closeConnection: true, signal: AbortSignal.timeout(10000) })
     const doc = (await api('/automerge/doc')).doc
     const assignee = resolveActor(doc, 'builder').id
     if (command === 'todos') return { todos: boardTodos(doc, assignee), boardVersion: encodeBoardVersion(doc) }
     return { tasks: boardTasks(doc, { assignee }), status: await api('/automerge/status'), boardVersion: encodeBoardVersion(doc) }
   }
   const at = performance.now()
-  const result = arm === 'scoped' ? await runCommand([command, '--assignee', 'builder', '--data', directory], env()) : await boardRead()
+  const result = arm === 'scoped' ? await runCommand([command, '--assignee', 'builder', ...grant]) : await boardRead()
   const ms = performance.now() - at
   const items = result[command]
   console.log(JSON.stringify({ ms, bytes, cliPeakKiB: process.resourceUsage().maxRSS, count: items.length, itemBytes: Buffer.byteLength(JSON.stringify(items)),

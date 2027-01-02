@@ -8,14 +8,13 @@ import { cli, startCliService } from '../support/cli-resources.js'
 it('links and unlinks GitHub issues with the public CLI', { timeout: 30000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-cli-issues-'))
   const service = await startCliService(directory)
-  const attempt = args => cli(directory, [...args, '--actor', 'alice'])
+  const attempt = args => cli(directory, args)
   const run = async args => {
     const output = await attempt(args)
     assert.equal(output.code, 0, output.stdout + output.stderr)
     return output.result
   }
   try {
-    await run(['actors', 'register', 'alice', '--handle', 'alice', '--kind', 'human'])
     const { taskId } = (await run(['task', 'create', '--title', 'Wire the control pane'])).result
     assert.deepEqual((await run(['issue', 'link', taskId, 'depatchedmode/pardner#77'])).result, { taskId, repository: 'depatchedmode/pardner', number: 77 })
     const [link] = (await run(['show', taskId])).issues

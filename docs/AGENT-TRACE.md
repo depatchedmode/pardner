@@ -7,10 +7,10 @@ Commit attribution tracking for agent-assisted development. Every commit made th
 ```bash
 # Instead of: git commit -m "feat: add feature"
 # Use:
-pardner commit --actor builder -- -m "feat: add feature"
+pardner commit --token-file builder.json -- -m "feat: add feature"
 
 # Link to a Pardner task
-pardner commit --actor builder --task task-abc123 -- -m "fix: resolve bug"
+pardner commit --token-file builder.json --task task-abc123 -- -m "fix: resolve bug"
 
 # View recent traced commits
 pardner trace list
@@ -25,7 +25,7 @@ Each trace records:
 
 | Field | Source | Description |
 |-------|--------|-------------|
-| `agent.name` | `--actor`, its `--agent` alias, or `PARDNER_ACTOR` env | Who made the commit |
+| `agent.name` | The Actor ID in the `--token-file` credential | Who made the commit |
 | `agent.model` | `--model` or `PARDNER_AGENT_MODEL` env | AI model used |
 | `agent.sessionKey` | `--session` or `PARDNER_AGENT_SESSION_KEY` env | Session for context lookup |
 | `task` | `--task` flag | Linked Pardner task |
@@ -40,23 +40,23 @@ Each trace records:
 
 ### `pardner commit`
 
-Run inside a Git repository. Select an Actor with `--actor` or `PARDNER_ACTOR`.
+Run inside a Git repository. Pass the agent's credential with `--token-file`.
 Put Pardner options before `--` and all Git commit arguments after it. Git output
 goes to stderr; stdout contains one JSON result with `trace` and `receipt` fields.
 Without `--task`, the receipt is `null` and no local coordination service is needed.
 
 ```bash
 # Basic usage
-pardner commit --actor builder -- -m "message"
+pardner commit --token-file builder.json -- -m "message"
 
 # With all options
-pardner commit --actor builder --task task-123 \
+pardner commit --token-file builder.json --task task-123 \
   --model claude-opus --session sess-abc -- -m "message"
 
 # Arguments after -- pass through to Git
-pardner commit --actor builder -- -am "message"         # Stage tracked changes and commit
-pardner commit --actor builder -- --amend               # Amend previous commit
-pardner commit --actor builder -- -m "msg" --no-verify   # Skip hooks
+pardner commit --token-file builder.json -- -am "message"         # Stage tracked changes and commit
+pardner commit --token-file builder.json -- --amend               # Amend previous commit
+pardner commit --token-file builder.json -- -m "msg" --no-verify   # Skip hooks
 ```
 
 ### `pardner trace list`
@@ -129,14 +129,13 @@ your-repo/
 Set these to avoid passing flags every time:
 
 ```bash
-export PARDNER_ACTOR=builder
 export PARDNER_AGENT_MODEL=claude-opus
 export PARDNER_AGENT_SESSION_KEY=agent:gary:main
 ```
 
 Then just:
 ```bash
-pardner commit -- -m "message"  # Uses env vars automatically
+pardner commit --token-file builder.json -- -m "message"  # Uses env vars automatically
 ```
 
 Legacy aliases remain supported for compatibility:
@@ -173,7 +172,7 @@ When you use `--task`, Pardner reads the task from the local service before
 committing, then records a `task.link-commit` operation with the selected Actor:
 
 ```bash
-pardner commit --actor builder --task task-abc123 -- -m "fix: resolve bug"
+pardner commit --token-file builder.json --task task-abc123 -- -m "fix: resolve bug"
 ```
 
 This means:

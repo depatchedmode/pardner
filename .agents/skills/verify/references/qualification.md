@@ -52,12 +52,12 @@ outside the fingerprint need claim/link review and do not by themselves alter
 the tested executable candidate. A commit-only change with identical candidate
 contents can reuse the evidence, recording both commit identities.
 
-Draft an entry for [PARDNER-EVIDENCE.md](../../../../docs/PARDNER-EVIDENCE.md)
-in the run report for human review. Include date, candidate, exact commands,
-observed counts/skips, report paths, measured maxima, and limitations. Do not
-automatically rewrite the goal audit or assert that a milestone is complete.
+Record the date, candidate, exact commands, observed counts/skips, report paths,
+measured maxima, and limitations in the run report. Do not automatically rewrite
+the goal audit or assert that a milestone is complete.
 
-Update the current PR's `Qualification` section with the candidate and evidence.
+Update the current PR's `Qualification` section with the same evidence, and keep
+results out of commits.
 Remove `needs-qualification` only when all applicable obligations are satisfied;
 otherwise preserve the label and name the remainder. Publishing a PR or sending
 other messages is outside this procedure unless separately authorized.

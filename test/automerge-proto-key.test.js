@@ -45,15 +45,16 @@ for (const [where, value, prototype] of neighbours) {
   })
 }
 
-test('#229: a replica stores that change from a member but does not show it until reopened; later changes still apply', async t => {
+test('#229: a replica that receives that change from a member shows it, and later changes still apply, also once reopened', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-proto-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const { outcome, says } = attempt('replica', directory)
-  // Repo logs the PanicError or, when the peer's sync state is still loading, passes it to its debug log only.
+  // Automerge throws the same PanicError, after which that copy of the board refuses every change. SignedSync opens it again.
   assert.equal(outcome.uncaught, undefined, says)
-  assert.deepEqual({ stored: outcome.first.stored, shown: outcome.first.shown }, { stored: true, shown: false }, says)
+  assert.deepEqual(outcome.refused, [], says)
+  assert.deepEqual(outcome.first, { stored: true, shown: true, read: { own: false, prototype: 'null' } }, says)
   assert.equal(outcome.localChange, true, says)
-  assert.deepEqual(outcome.next, { stored: true, shown: true, firstShown: false }, says)
+  assert.deepEqual(outcome.next, { stored: true, shown: true, firstShown: true }, says)
   assert.deepEqual(outcome.afterwards, stillWorks, says)
   assert.equal(outcome.flushed, true, says)
   const { reopened } = outcome

@@ -15,6 +15,7 @@ it('resolves separate LAN ports and HTTPS same-origin subscription paths without
   assert.equal(websocketUrl(config, 'http://192.168.1.5:8004/pardner/?old=1#token', 'ticket'), 'ws://192.168.1.5:8005/?ticket=ticket')
   assert.equal(websocketUrl({ ...config, wsPath: '/pardner/ws', wsPort: undefined }, 'https://review.example/pardner/', 'fresh'),
     'wss://review.example/pardner/ws?ticket=fresh')
+  assert.equal(websocketUrl(config, 'http://127.0.0.1:8004/pardner/', 'ticket', { changes: true }), 'ws://127.0.0.1:8005/?ticket=ticket&changes=1')
 })
 
 it('keeps preferences and pending operations per project and Actor, authenticating with the session cookie', async () => {
@@ -75,10 +76,7 @@ it('reports malformed responses and configuration instead of silently spinning',
   await assert.rejects(loadConfiguration(async () => Response.json({ mode: 'client', clientApiBase: 'https://other.example' })), /incomplete/)
   assert.deepEqual(await loadConfiguration(async () => Response.json({ mode: 'client', clientApiBase: '/pardner/client' })),
     { mode: 'client', clientApiBase: '/pardner/client' })
-  // A standalone service has no human board; its configuration only selects the notice. An empty one is broken (#187).
-  assert.equal((await loadConfiguration(async () => Response.json({ mode: 'standalone', workspaceId: 'workspace-a' }))).workspaceId, 'workspace-a')
-  await assert.rejects(loadConfiguration(async () => Response.json({})), /service configuration is incomplete/)
-  await assert.rejects(loadConfiguration(async () => Response.json({ workspaceId: 'workspace-a' })), /service configuration is incomplete/)
+  await assert.rejects(loadConfiguration(async () => Response.json({})), /configuration is incomplete/)
   const client = createConnection(config, { storage: { ...storage(), setItem() { throw new Error('blocked') } }, drafts: storage() })
   assert.throws(() => client.savePreferences({ view: 'board' }), /storage is unavailable/)
 })
@@ -87,6 +85,11 @@ it('shows a restored hub that waits, two copies of one machine and a hub catchin
   const synced = { role: 'replica', savedLocally: true, syncPending: false, hubConnected: true }
   assert.equal(syncLabel(synced), null)
   assert.equal(syncLabel({ ...synced, role: 'hub' }), null)
+  // The list of projects does not wait for one that is starting or silent, which is not the same as unavailable.
+  const silent = { savedLocally: false, syncPending: true, available: false }
+  assert.equal(syncLabel({ ...silent, error: 'STARTING' }), 'Starting…')
+  assert.equal(syncLabel({ ...silent, error: 'CHECKING' }), 'Checking project status…')
+  assert.equal(syncLabel({ ...silent, error: 'LOCAL_SERVICE_UNAVAILABLE' }), 'Project service unavailable')
   assert.equal(syncLabel({ ...synced, hubConnected: false }), null)
   assert.equal(syncLabel({ ...synced, hubConnected: false, syncPending: true }), 'Waiting to replicate')
   assert.equal(syncLabel({ ...synced, savedLocally: false, syncPending: true }), null)

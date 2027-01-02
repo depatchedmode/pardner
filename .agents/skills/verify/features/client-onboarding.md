@@ -17,15 +17,19 @@ with separate reported models and a union of focused task IDs. Snapshots are
 project-scoped and omit private principal IDs. An Actor absent from a live
 snapshot is offline; the persistent Actor record remains independent.
 
+A report looks up only the tasks it names. The suite compares those answers
+with the whole board view over generated concurrent, damaged and reopened
+histories, and drives accepted and refused focus lists through one real client,
+including a project runtime that died or cannot start.
+
 These assertions establish the module's behavior. They do not establish HTTP
 authentication, cross-replica presence, real agent activity, browser focus,
 transport reachability, or rendering. Those paths require real client API and
 browser exercises. Registration is not evidence that an agent is doing work.
 
 `test/client-cli.test.js` drives agent presence through the real client API with
-`pardner presence start|report|end --token-file` on an `agent-grant` file (and
-on a token-only file with `--server`), swapping in a `ClientPresence` with an
-injected clock: start shows idle, an active report shows focus, an idle report
+`pardner presence start|report|end --token-file` on an `agent-grant` file,
+swapping in a `ClientPresence` with an injected clock: start shows idle, an active report shows focus, an idle report
 stays visible while renewed, and an unrenewed session lapses to offline and
 refuses renewal with `SESSION_EXPIRED`.
 
@@ -83,7 +87,8 @@ Multi-client fixtures give issuing clients an explicit loopback route through
 same refusal through `pardner client invite`. These suites run in `npm run test:runtime`
 and `npm run test:cli`, not only through full discovery. The public-gateway assertion checks configuration and Host
 rejection, not an actual Internet route. These fixtures do not involve live LLMs.
-The shutdown regressions pause a WebSocket upgrade at its upstream ticket, send
+The shutdown regressions leave a browser connection open without sending a request,
+pause a WebSocket upgrade at its upstream ticket, send
 a late upgrade on an accepted TCP connection, retain a rejected upgrade, and
 finish an admitted HTTP request after shutdown starts. Shutdown must close the
 connections, deliver the admitted response and stop the persisted runtime.
@@ -100,6 +105,18 @@ defaults, and agent-only clients reject human browser launch before issuing a li
 An agent enrolled under a harness ID outside the three Pardner names (`devin`) is
 attributed on the hub and refused exactly where a known harness's agent is;
 malformed harness IDs are refused at join and agent grant.
+
+The page, and commands that only look a project up by name, read `GET /session?wait=no`, which no project may hold
+up. `client-onboarding` pauses, kills and breaks one project's process: the other project's entry stays complete, the
+silent one keeps its last known state or says that it is starting, also after a request to it has timed out, plain
+`GET /session` still waits for settled answers, and a remembered role lets neither a removed machine nor a revoked
+agent through. An answer that comes just too late settles the next list of a reader who was already asking and nobody
+else's, and one cut short by the end of the process settles nothing. `client-onboarding-ui` checks in both engines that the switcher shows the silent project as ready by
+itself, that a person can leave a stuck project while it opens and return to a board that opens at once, that a tab
+left on a stuck project, also with its People panel open, repeats no request before it is answered, that an open board stops reading the list, and that a join still shows its code while other projects change.
+It also checks that a project that stays stuck is given up after ten seconds with a Retry, whose click counts as
+activity, that a slow host delays no report of what a person has open, and that the page looks again within seconds
+when a host that just woke answers before sync is back.
 
 `npm run test:ui` includes `test/client-onboarding-ui.test.js`. Its Chromium and
 WebKit journeys use two real local client services for private opening, identity,

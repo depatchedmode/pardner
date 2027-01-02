@@ -26,7 +26,7 @@ avoid mistaking restricted visibility for service failure. It does **not** prove
 that the ports are free or that no unrelated process is serving there. Do not kill
 or replace a listener discovered later merely because it uses the desired port.
 
-The [#75 report](PARDNER-CONTROL-RUNTIME-EVIDENCE.md) records successful schema-2
+The [#75 report](https://github.com/depatchedmode/pardner/blob/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs/PARDNER-CONTROL-RUNTIME-EVIDENCE.md) records successful schema-2
 recovery on October 30. Those historical observations do not establish present
 liveness or recovery of the newer control ledger. Status output was filtered
 before reporting: no tokens, workspace contents or Actor identities were emitted.
@@ -52,7 +52,7 @@ for this tooling change are recorded separately in the validation report.
 | Crash boundaries/lost acknowledgements do not blindly replay; queue survives; uncertainty blocks reuse | Pane lost-reply, crash-before-local-acceptance and interrupted-cancel fixtures; execution ledger crash-before-send, lost-ack quarantine, credential-bound retry fixtures. | Satisfied within deterministic fixture bounds. Patched ledger rows are simulated controller crash boundaries; they are not power-loss or live-provider recovery proof. |
 | Wrong routes, competing receivers, stale/out-of-order events, cancel races and delayed cancel are deterministic | 64 fixtures in `test/t3-execution.test.js`, plus 10 pane fixtures: wrong routes have zero submissions, competing owners fail, stale reads cannot authorize dispatch, delayed cancel names its original run, no `stop: true`. | Automated implementation evidence satisfied. A foreign dispatcher is detected after its run appears; the pane cannot prevent direct T3 writes. |
 | Browser/API shows timestamps, approval blocks, held work, terminal cancel/partial output, separate execution/checker/human verdicts | `test/pardner-control-ui.test.js` runs one flow in Chromium and WebKit; pane API fixtures check the same states, non-self checker and human-kind verdict. | Fixture evidence satisfied. Scripted “human” Actor is not a person's acceptance; live smoke had no approval and no captured cancel output. #79 must supply actual human/real-provider proof. |
-| Publish schema/state contract, tested SHA, fixture counts, commands/results and limits | [Pane contract](PARDNER-CONTROL-PANE.md), [T3 qualification](PARDNER-T3-QUALIFICATION.md), PR100 exact candidate and results; summarized below. | Implementation documentation satisfied with this reconciliation. Do not claim deployment or milestone completion from the closed implementation slice. |
+| Publish schema/state contract, tested SHA, fixture counts, commands/results and limits | Pane contract, T3 qualification, PR100 exact candidate and results; summarized below. | Implementation documentation satisfied with this reconciliation. Do not claim deployment or milestone completion from the closed implementation slice. |
 
 The issue's October 31 wiring checklist is also accounted for: `ControlPane.poll`
 drives observation, startup/lost-reply reconciliation, interrupted cancellation
@@ -250,7 +250,7 @@ undefined lookup failed, then was corrected to the existing 2,000-ms acknowledge
 bound. All reports passed inspection. This was a report-inspector correction,
 not a failed product run or a changed gate assertion.
 
-[Published allowlisted evidence](evidence/control-runtime-qualification.json)
+[Published allowlisted evidence](https://github.com/depatchedmode/pardner/blob/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs/evidence/control-runtime-qualification.json)
 contains counts, timings and report hashes. Raw reports/traces remain private in
 `output/acceptance/2026-11-04T17-42-10.557Z/`. Logs, fingerprints, refreshed planner,
 inspection script and detailed report are in

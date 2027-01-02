@@ -77,17 +77,15 @@ Chromium contexts, and two separate deterministic agent worker subprocesses:
   setup to advertise the second gate, and keeps accepting the handshake on the
   first, since it advertised that route to Alice's laptop.
 - **Credentials between machines:** none but the machine keys. Each laptop's sync
-  socket opens with the v2 machine handshake bound to the route through its
+  socket opens with the machine handshake bound to the route through its
   gate, then carries sealed frames. Other member requests (deliveries, presence,
   people, records, invitations, join requests, acknowledgements) and their
   answers are signed. Enrollment answers bind the joiner's fresh request
   challenge. A TLS terminator can see machine HTTP bodies and socket metadata. The local operator token, browser sessions and
   agent credentials authenticate to a laptop's own client only.
-- **Changes:** every Automerge change a client makes is signed by its machine key
-  in the project's signature document, and every client checks the changes it
-  receives. The hub's persistence acknowledgement a laptop waits for covers the
-  heads of both the board and the signature document and verifies against the
-  exact signed request.
+- **Changes:** every Automerge change a client makes is signed by its machine key,
+  and every client checks the changes it receives. The hub's persistence acknowledgement a laptop waits for covers the
+  board's heads and verifies against the exact signed request.
 
 All task mutations go through a client's project API proxy
 (`…/projects/:id/api/automerge/operations`), using the local operator bearer for
@@ -119,12 +117,12 @@ work is deferred separately by the owner to [#107](https://github.com/depatchedm
 which is not an additional merge gate. Fresh complete qualification under
 this revised contract is required before the scoped implementation can be
 accepted. That decision left UI visibility, offline restart, convergence, HTTP
-timeouts, retries and watchdog limits unchanged. See its [readiness record](PARDNER-66-READINESS.md).
+timeouts, retries and watchdog limits unchanged. See its [readiness record](https://github.com/depatchedmode/pardner/blob/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs/PARDNER-66-READINESS.md).
 
 Later on November 5, 2026, after reviewing an offline restart of 5,380.913 ms,
 the owner explicitly changed the offline startup/restart acceptance bound from
 5,000 to 6,000 ms. This is a second acceptance-policy decision, not a performance
-repair. The [original failed gate and two diagnostic arms](PARDNER-CURSOR-CLOUD-VERIFICATION.md)
+repair. The [original failed gate and two diagnostic arms](https://github.com/depatchedmode/pardner/blob/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs/PARDNER-CURSOR-CLOUD-VERIFICATION.md)
 remain historical evidence under their original 5,000 ms contract; they are not
 retroactive passes. The unexplained startup cause is deferred until profiling
 infrastructure in [#107](https://github.com/depatchedmode/pardner/issues/107) is available.
@@ -207,7 +205,7 @@ It also holds the changes listed for review.
 
 Left out of that comparison, because they name a replica or what it happened to
 observe: which machine is this computer, machine names, who relayed a verdict to
-it, what a pending change waits for, and the reason recorded for an unsigned one.
+it, and the reason a change is unattributed.
 The runner then checks the shared view against what it knows performed each act:
 - each acknowledged operation is exactly one entry of exactly one change, which
   wrote the intended operation ID, request ID, type, Actor and payload, on the

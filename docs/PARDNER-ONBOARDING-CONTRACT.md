@@ -13,9 +13,8 @@ of completed features remains separate.
   well-formed ID; see [the client guide](PARDNER-CLIENT.md)). T3 is management
   metadata. Multiple sessions and devices share the corresponding Actor.
 - Project ID equals workspace ID. One local client owns a private registry and
-  isolated per-project runtime/storage. Existing standalone service mode remains
-  available as an agent and integration service, and existing installations are
-  preserved. People open the board only through the local client.
+  isolated per-project runtime/storage. People and agents use a project only
+  through the local client. Data of the removed standalone service is preserved.
 - New client sessions are Actor-bound. The supervisor derives authors before
   forwarding operations; ordinary API grants never allow impersonation. Keep
   replica admission separate and disclose the existing trusted full-document
@@ -53,7 +52,7 @@ of completed features remains separate.
   existing service changes must be announced to the coordinator.
 - Gamma: browser flow and components, browser connection helper, CSS, UI
   integration tests, accessibility. Own `ui-prototype/src/` and new
-  `test/client-onboarding-ui.test.js`. Preserve existing standalone UI behavior.
+  `test/client-onboarding-ui.test.js`.
 - Coordinator: `lib/client-presence.js`, its tests, integration/qualification,
   documentation and screenshots. Coordinate any backend edits after Beta's handoff.
 - Alpha's enrollment report is the accepted input for the grant lifecycle. The
@@ -67,8 +66,6 @@ worker's checkout. Report source changes and limits, not invented evidence.
 
 New local client mode serves the same UI at `/pardner/`. Its public
 `GET /pardner/config` returns `{ mode: "client", clientApiBase: "/pardner/client/v1" }`.
-Standalone services keep their existing config contract, but their `/pardner/`
-page serves no board and points people to `pardner up`.
 
 Browser calls use a remembered HttpOnly SameSite session cookie. An agent-led
 `client up` creates a short-lived single-use browser grant, opens the URL with
@@ -93,13 +90,14 @@ responses or normal status output.
 | Route | Request / response |
 | --- | --- |
 | `GET /session` | `{ identity: null or {id,name,email}, device: {id,name}, suggestedIdentity: {name,email}, setupAgent: {harnessId,name,model,managedBy}, projects: Project[], removedProjects: RemovedProject[] }`; once an identity exists, an unnamed setup agent's `name` is its default, such as “Maya’s Codex” |
+| `GET /session?wait=no&waited=MS` | the same shape without waiting for any project, for a list that one starting, busy or stuck project must not hold up. A project that did not answer at once has `settled: false` and its last known `status` and `memberRole`, or `status.available: false` with `status.error` `STARTING` (its process is still starting) or `CHECKING` (it has not answered yet), however long it stays silent. Only an answer, or a failed start, settles it. Ask again until no project is marked, with the optional `waited` saying how many milliseconds ago you began to ask: an answer that came too late for one list settles a later one only if the project was asked since then, so nobody takes an answer older than their own question for the current state; plain `GET /session` waits for settled answers |
 | `POST /identity` | `{name,email,operationId}` → session shape; initialize once, preserve stable identity |
 | `POST /projects` | `{name,operationId}` → `{project: Project}`; register human and configured setup agent before ready |
-| `GET /projects/:id` | `{project: Project, actors: Actor[], presence: PresenceSnapshot, membership}`; `membership` is computed from this client's record store, read-only |
+| `GET /projects/:id` | `{project: Project, actors: Actor[], presence: PresenceSnapshot or null, hubAnswered, membership}`; `membership` is computed from this client's record store, read-only. On a member machine a browser session gives the hub only a moment to answer, and the operator a few seconds; without an answer `actors` is the saved people list. `presence` is null, for a browser session only, while the hub has not answered yet; with `?wait=hub` the browser session gives the hub a few seconds too, and `presence` is never null. It is still answered at once while the hub counts as silent (for 15 seconds after it failed to answer), or while its people list last took more than three seconds to arrive. `hubAnswered` says whether both came from the hub; while it is false a page asks again with `?wait=hub`. A refusal by the hub is returned as its error to a request that waits for it, and is never repeated later |
 | `GET /projects/:id/invites` | `?limit=1..50&offset=N` → `{invites: InviteSummary[], total, offset, nextOffset}` newest first (10 by default), without credential text |
 | `POST /projects/:id/invites` | `{purpose: "human"|"agent"|"device", operationId, role?: "admin"|"member", personId?}` → `{invite: InviteSummary, invitation: string, setupPrompt}`; the offer is signed by this machine; invitation is private opaque setup data for explicit Copy/Reveal. `human` and `device` fail with 409 `PUBLIC_URL_REQUIRED` (`details: {purpose, endpoint}`) when the issuing client (or, on a joined computer, the hub) has no `--public-url`, before anything is recorded |
 | `POST /projects/:id/invites/:inviteId/revoke` | revokes the invitation and rejects its waiting requests; refused once an approval is being recorded; returns updated summary |
-| `POST /join` | `{invitation: string, operationId, agent?:{harnessId,name,model,managedBy}}` → `{join: JoinState}` while the request waits for approval, then `{project: Project}`. A retry with the same operation ID resumes the same request and never takes another place on the invitation. An Agent invitation on a machine already in the project returns `{project}` at once. A `name` that differs from the person's agent already enrolled for that harness is refused with `AGENT_NAME_CONFLICT` before the request takes a place on the invitation. A loopback invitation endpoint that refuses or never accepts a connection fails with 409 `INVITATION_UNREACHABLE` (`details: {endpoint}`) |
+| `POST /join` | `{invitation: string, operationId, agent?:{harnessId,name,model,managedBy}}` → `{join: JoinState}` while the request waits for approval, then `{project: Project}`. A retry with the same operation ID resumes the same request and never takes another place on the invitation. An Agent invitation on a machine already in the project returns `{project}` at once. A `name` that differs from the person's agent already enrolled for that harness is refused with `AGENT_NAME_CONFLICT` before the request takes a place on the invitation. A loopback invitation endpoint that refuses or never accepts a connection fails with 409 `INVITATION_UNREACHABLE` (`details: {endpoint}`). A join cut short because this client stops fails with 503 `SERVICE_STOPPING`, and a retry with the same operation ID continues it |
 | `GET /projects/:id/join-requests` | `{requests: JoinRequest[]}` that this machine may approve |
 | `POST /projects/:id/join-requests/:requestId/code` | adds this approver's nonce if none is fixed; `{request: JoinRequest}` with its `code` |
 | `POST /projects/:id/join-requests/:requestId/approve` | `{code}`; refused with `CODE_MISMATCH` unless it matches; this machine signs the admission and the hub records it → `{request: {id, state, recordId}}` |

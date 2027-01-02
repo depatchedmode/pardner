@@ -7,13 +7,8 @@
 - [Board storage and first-download decision (#283)](research/283-storage-decision.md)
 - [Resumable first-download design (#306)](PARDNER-FIRST-DOWNLOAD.md)
 - [Thread model: decided, not implemented](PARDNER-THREAD-MODEL.md)
-- [Event-driven agent bridge](PARDNER-BRIDGE.md)
-- [Real-agent bridge rehearsal](PARDNER-BRIDGE-REHEARSAL.md)
-- [Project control pane](PARDNER-CONTROL-PANE.md)
-- [T3 execution contract qualification](PARDNER-T3-QUALIFICATION.md)
 - [Acceptance criteria](PARDNER-ACCEPTANCE.md)
 - [Milestone audit](PARDNER-GOAL-AUDIT.md)
-- [Implementation evidence](PARDNER-EVIDENCE.md)
 - [Lifecycle ordering model](PARDNER-LIFECYCLE-MODEL.md)
 - [Commit and trace attribution](AGENT-TRACE.md)
 - [Two-machine rehearsal](PARDNER-REHEARSAL.md)
@@ -22,4 +17,5 @@
 
 Product direction and setup are in the root [README.md](../README.md).
 
-- [Three-agent workflow](PARDNER-THREE-AGENT.md), [current #66 readiness](PARDNER-66-READINESS.md), and [historical qualification](PARDNER-66-QUALIFICATION.md).
+Test results belong in pull request descriptions. Reports written before 2027 are in
+[Git history](https://github.com/depatchedmode/pardner/tree/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs).

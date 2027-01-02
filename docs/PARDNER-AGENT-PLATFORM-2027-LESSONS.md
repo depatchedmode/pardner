@@ -32,7 +32,7 @@ not looked up.
 
 Pardner sources are the README, [product vision](../PRODUCT.md),
 [thread model](PARDNER-THREAD-MODEL.md), [client recovery](PARDNER-CLIENT-RECOVERY.md),
-[bridge](PARDNER-BRIDGE.md) and [control pane](PARDNER-CONTROL-PANE.md)
+bridge and control pane
 documents, the earlier [Vercel Board](PARDNER-VERCEL-BOARD-LESSONS.md) record,
 and short searches of `lib/` and `ui-prototype/src/` on 2026-11-24 at commit
 `36fb2cc8`. Statements about the code below come from those searches, not from
@@ -178,9 +178,9 @@ What to keep in mind:
 The essay predicts that tools wrapping coding-agent sessions, naming T3, "will
 face the same kind of dilemma Cursor faced", and that most will not survive.
 
-Pardner's core does not wrap sessions. The [control pane](PARDNER-CONTROL-PANE.md)
+Pardner's core does not wrap sessions. The control pane
 does: its qualified dispatch path maps Pardner tasks to T3 threads. The
-[Cursor Cloud adapter](PARDNER-CURSOR-CLOUD.md) is a second path, with live
+Cursor Cloud adapter is a second path, with live
 dispatch off by default.
 
 What to keep in mind:

@@ -19,12 +19,11 @@ const comments = { c1: { id: 'c1', taskId: 't1' } }
 const lookups = { actors, tasks, veins, goals, comments }
 
 it('labels previous review results and leaves unknown review pending', () => {
-  const stale = { summary: { activityRefreshing: true, review: 1, waiting: 2, pending: 0 } }
+  const stale = { summary: { activityRefreshing: true, review: 1 } }
   assert.deepEqual(reviewNotice(stale), [
     'At the last check, one change needed review.',
-    'At the last check, 2 changes were waiting for their signatures.',
   ])
-  assert.equal(emptyReview({ summary: { review: null, pending: 0 } }), 'Changes are still being checked for review.')
+  assert.equal(emptyReview({ summary: { review: null } }), 'Changes are still being checked for review.')
 })
 
 // Each entry is described from its one reading (lib/activity.js showsOf): fields as its change wrote them, with the
@@ -228,21 +227,22 @@ describe('comments and reads', () => {
     const d = describeEvent(ev('comment.add', gone), { ...lookups, attribution, deletions: { gone: claimed } })
     assert.doesNotMatch(d.detail, /Alice Moreno/)
     assert.equal(d.detail, 'A change that needs review, signed by Bob · desk, later marked this comment deleted. See Activity.')
-    const pending = describeEvent(ev('comment.add', gone), { ...lookups, attribution, deletions: { gone: [{ ...claimed[0], state: 'pending', review: null, actorMismatch: false }] } })
+    const pending = describeEvent(ev('comment.add', gone), { ...lookups, attribution, deletions: { gone: [{ ...claimed[0], review: null, actorMismatch: false }] } })
     assert.equal(pending.detail, 'A change still being checked later marked this comment deleted. See Activity.')
-    const unsigned = describeEvent(ev('comment.add', gone), { ...lookups, attribution, deletions: { gone: [{ ...claimed[0], state: 'unattributed', relayedBy: 'machine-bobbbbbbbbbbbbbbbbbbbbbbbb' }] } })
-    assert.equal(unsigned.detail, 'An unsigned change relayed by Bob · desk later marked this comment deleted. See Activity.')
+    const outside = describeEvent(ev('comment.add', gone), { ...lookups, attribution, deletions: { gone: [{ ...claimed[0], state: 'unattributed', relayedBy: 'machine-bobbbbbbbbbbbbbbbbbbbbbbbb' }] } })
+    assert.equal(outside.detail, 'An unattributed change relayed by Bob · desk later marked this comment deleted. See Activity.')
   })
   it('names and titles looked up now are marked current; the time, words and values are the entry’s own', () => {
     const d = describe1(ev('task.handoff', { payload: { to: 'builder' }, comment: { commentId: 'c1', text: 'Over to you' }, changes: [ch('assignee', null, 'builder')], result: { commentId: 'c1' } }))
-    assert.equal(d.actorCurrent, true)
+    assert.deepEqual(d.actorLink, { label: 'Alice Moreno', current: true, subject: 'person', actorId: 'alice' })
     assert.deepEqual(d.parts.filter(part => typeof part !== 'string').map(part => [part.label, Boolean(part.current)]), [['Fix login', true], ['Builder', true]])
     const edited = describe1(ev('task.update', { changes: [ch('assignee', 'alice', 'builder'), ch('priority', 'p2', 'p1')] }))
     assert.equal(edited.detail, 'Assignee: Alice Moreno → Builder · Priority: P2 → P1')
-    assert.deepEqual(edited.detailParts.filter(part => typeof part !== 'string'), [{ label: 'Alice Moreno', current: true }, { label: 'Builder', current: true }])
+    assert.deepEqual(edited.detailParts.filter(part => typeof part !== 'string'), [
+      { label: 'Alice Moreno', current: true, subject: 'person', actorId: 'alice' }, { label: 'Builder', current: true, subject: 'person', actorId: 'builder' }])
     // An ID nothing names is shown as written, not as a current label.
     const unknown = describeEvent(ev('task.update', { actorId: 'ghost', taskId: 'nowhere', changes: [ch('outcome', 'a', 'abandoned')] }), lookups)
-    assert.equal(unknown.actorCurrent, false)
+    assert.equal(unknown.actorLink, null)
     assert.equal(unknown.parts.find(part => part.subject).current, undefined)
   })
   it('truncates long excerpts at 140 characters with curly quotes', () => {
@@ -320,7 +320,7 @@ describe('actors, fallbacks and lookups', () => {
     const other = ev('actor.register', { actorId: 'alice', taskId: undefined, payload: { id: 'builder', handle: 'builder', kind: 'agent' }, result: { actorId: 'builder' } })
     const d = describe1(other)
     assert.equal(sentence(d), 'Alice Moreno registered Builder as an agent')
-    assert.deepEqual(d.parts.filter(part => typeof part !== 'string'), [{ label: 'Builder', current: true }], 'the registered Actor is named as it is now, and says so')
+    assert.deepEqual(d.parts.filter(part => typeof part !== 'string'), [{ label: 'Builder', current: true, subject: 'person', actorId: 'builder' }], 'the registered Actor is named as it is now, and says so')
     assert.equal(say(ev('actor.register', { taskId: undefined, payload: { id: 'zed', handle: 'zed', displayName: 'Zed', kind: 'human' }, result: { actorId: 'zed' } })), 'Alice Moreno registered Zed as a human')
   })
   it('actor name falls back to the handle, then the id', () => {
@@ -415,14 +415,14 @@ describe('the edit form’s newer-field notice', async () => {
   // A later entry that mentions the field, but did not write its current value (another member's copy).
   const copy = entry('op-copy', 'bob', '2026-01-01T11:00:00.000Z', ['title'], { review: true, flags: { mismatch: true } })
   const rows = [copy, alice].map(item => ({ entry: item, actorId: item.shows.actorId, changes: item.shows.changes }))
-  const attribution = { registers: {}, summary: { notDerived: 0, checking: 0, pending: 0 } }
+  const attribution = { registers: {}, summary: { notDerived: 0 } }
   const notice = overrides => newerAuthors({ fields: ['title'], id: 't1', revisions: { title: ['op-alice'] }, historyRows: rows, activity: [copy, alice], attribution, ...overrides })
   it('credits the Actor of the change that wrote the current value, not the newest entry that mentions the field', () => {
     assert.deepEqual(notice(), [{ by: 'alice', unconfirmed: false, fields: ['title'] }])
   })
-  it('says unconfirmed while that change’s signature is pending, or another change wrote into the value, or changes are still being read', () => {
-    const pending = { ...alice, changes: [{ hash: 'op-alice-change', state: 'pending' }] }
-    assert.deepEqual(notice({ activity: [copy, pending] }), [{ by: 'alice', unconfirmed: true, fields: ['title'] }])
+  it('says unconfirmed when that change is unattributed, or another change wrote into the value, or changes are still being read', () => {
+    const outside = { ...alice, changes: [{ hash: 'op-alice-change', state: 'unattributed' }] }
+    assert.deepEqual(notice({ activity: [copy, outside] }), [{ by: 'alice', unconfirmed: true, fields: ['title'] }])
     const altered = { ...attribution, registers: { 'threadFields:t1:title': { 'op-alice': { changedBy: [{ change: 'x', actorId: null, state: 'signed', review: true }] } } } }
     assert.deepEqual(notice({ attribution: altered }), [{ by: null, unconfirmed: true, fields: ['title'] }])
     assert.deepEqual(notice({ attribution: { ...attribution, summary: { notDerived: 3 } } }), [{ by: 'alice', unconfirmed: true, fields: ['title'] }])
@@ -442,7 +442,7 @@ describe('a refused Outcome select', () => {
   const actors = { builder: { displayName: 'Builder', kind: 'agent' } }
   const actorLabel = id => (actors[id] ? `${actors[id].displayName} · ${actors[id].kind}` : null)
   const valueLabel = value => (value === 'dead-end' ? 'Dead end' : value == null ? 'No outcome' : String(value))
-  const attribution = { registers: {}, summary: { notDerived: 0, checking: 0, pending: 0 } }
+  const attribution = { registers: {}, summary: { notDerived: 0 } }
   const notice = overrides => staleOutcomeNotice({ read, current: ['op-builder'], attribution, actorLabel, valueLabel, ...overrides })
   const saved = 'Your selection was not saved.'
 
@@ -451,7 +451,7 @@ describe('a refused Outcome select', () => {
   })
 
   it('names the stored outcome without an author while that write is unconfirmed or altered', () => {
-    assert.equal(notice({ read: { ...read, activity: [entry('op-builder', 'builder', 'pending')] } }).heading, 'Outcome now shows Dead end')
+    assert.equal(notice({ read: { ...read, activity: [entry('op-builder', 'builder', 'unattributed')] } }).heading, 'Outcome now shows Dead end')
     const altered = { registers: { 'threadFields:vein-1:outcome': { 'op-builder': { changedBy: [{ actorId: 'alice' }] } } }, summary: {} }
     assert.deepEqual(notice({ attribution: altered }), { heading: 'Outcome now shows Dead end', detail: saved, by: null })
     assert.equal(notice({ read: { ...read, activity: [] } }).heading, 'Outcome now shows Dead end', 'the writing entry is not available')
@@ -470,7 +470,7 @@ describe('a refused Outcome select', () => {
   })
 
   it('keeps a named author while unrelated changes are checked, but not once this write is flagged', () => {
-    const checking = { ...attribution, summary: { notDerived: 2, checking: 1 } }
+    const checking = { ...attribution, summary: { notDerived: 2 } }
     assert.equal(notice({ attribution: checking }).heading, 'Outcome now shows Dead end', 'not named before it was confirmed')
     assert.equal(notice({ attribution: checking, settled: 'builder' }).heading, 'Builder · agent changed Outcome to Dead end')
     const flagged = { ...read, activity: [{ ...entry('op-builder', 'builder'), review: true }] }
@@ -480,4 +480,16 @@ describe('a refused Outcome select', () => {
   it('names a cleared outcome as no outcome', () => {
     assert.equal(notice({ read: { ...read, record: { id: 'vein-1', outcome: null } } }).heading, 'Builder · agent changed Outcome to No outcome')
   })
+})
+
+it('does not call a filtered or unfinished review list all signed', () => {
+  const filtered = 'No changes to review match the “Performed by” filter.'
+  const listedElsewhere = `${filtered} Choose “Any Actor” to see every change listed for review.`
+  const empty = (summary, options) => emptyReview({ summary }, options)
+  assert.equal(empty({ review: 2 }, { filtered: true }), listedElsewhere)
+  assert.equal(empty({ review: 0 }, { filtered: true }), filtered)
+  assert.equal(empty({ review: 2 }), 'This list doesn’t show every change to review yet.')
+  for (const options of [{ filtered: true }, undefined]) {
+    assert.equal(empty({ review: 0, notDerived: 3 }, options), 'Changes are still being checked for review.')
+  }
 })

@@ -40,11 +40,12 @@ export function descendants(rootPid, table = processTable()) {
   return [...found.values()]
 }
 
-const rowPattern = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(.*)$/
-function processTable() {
+const rowPattern = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)(?:\s+(.*))?$/
+// Command lines are for people reading a report. Reading them for every process more than doubles the cost of `ps`.
+function processTable({ commands = false } = {}) {
   let output
   try {
-    output = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,pgid=,lstart=,command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    output = execFileSync('ps', ['-A', '-o', `pid=,ppid=,pgid=,lstart=${commands ? ',command=' : ''}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   } catch (error) {
     const detail = error.stderr?.toString().trim() || error.message
     throw new Error(`Process enumeration failed (ps): ${detail}`)
@@ -53,7 +54,7 @@ function processTable() {
     const match = line.match(rowPattern)
     if (!match) throw new Error(`Process enumeration failed: unrecognized ps row "${line.slice(0, 80)}"`)
     const [, pid, ppid, pgid, started, command] = match
-    return { pid: Number(pid), ppid: Number(ppid), pgid: Number(pgid), started, command }
+    return { pid: Number(pid), ppid: Number(ppid), pgid: Number(pgid), started, ...(commands ? { command } : {}) }
   })
 }
 const pause = ms => new Promise(done => setTimeout(done, ms))
@@ -96,10 +97,14 @@ export async function runWithWatchdog({ command, args, timeout, grace = 10, log,
   }
 
   const owned = new Map()
-  const refresh = () => {
-    const table = processTable()
+  const own = row => {
+    const known = owned.get(row.pid)
+    owned.set(row.pid, known?.started === row.started ? { ...known, ...row } : row)
+  }
+  const refresh = options => {
+    const table = processTable(options)
     const roots = table.filter(row => owned.get(row.pid)?.started === row.started)
-    for (const row of roots.flatMap(root => descendants(root.pid, table))) owned.set(row.pid, row)
+    for (const row of [...roots, ...roots.flatMap(root => descendants(root.pid, table))]) own(row)
     return table.filter(row => owned.get(row.pid)?.started === row.started)
   }
   const signalErrors = []
@@ -126,13 +131,15 @@ export async function runWithWatchdog({ command, args, timeout, grace = 10, log,
     })
     if (child.pid) {
       try {
-        const table = processTable()
-        for (const row of table.filter(row => row.pid === child.pid || row.pgid === child.pid)) owned.set(row.pid, row)
+        const table = processTable({ commands: true })
+        for (const row of table.filter(row => row.pid === child.pid || row.pgid === child.pid)) own(row)
         refresh()
       } catch (error) { earlyFailure = { supervisionError: error.message } }
       if (!earlyFailure) {
+        let samples = 0
         poll = setInterval(() => {
-          try { refresh() } catch (error) { clearInterval(poll); failSupervision?.({ supervisionError: error.message }) }
+          // If `ps` stops working, the report can only repeat what a sample saw, so every 2 s one reads the commands.
+          try { refresh({ commands: ++samples % 8 === 0 }) } catch (error) { clearInterval(poll); failSupervision?.({ supervisionError: error.message }) }
         }, 250)
       }
     }
@@ -155,7 +162,7 @@ export async function runWithWatchdog({ command, args, timeout, grace = 10, log,
       result.cleanup = await reclaimOwnGroup(child, childAlive, grace)
       if (!childAlive()) Object.assign(result, await exited)
     } else {
-      const remaining = refresh()
+      const remaining = refresh({ commands: true })
       if (remaining.length) {
         if (result.timedOut || result.interrupted) result.hungProcesses = remaining
         else result.orphansAfterExit = remaining

@@ -96,7 +96,7 @@ a local-ref comparison, not a claim of a fresh remote fetch.
 | Presence | Saved document/status subscriptions; no live Actor presence model | Session registration, activity/focus reporting and expiration |
 | Collaboration | Revision-aware operations, persisted replicas, explicit conflict resolution | Preserve semantics while adding project routing and visible presence |
 
-Relevant implementation: [local service](../lib/local-service.js),
+Relevant implementation: local service (`lib/local-service.js`, since removed),
 [client connection](../ui-prototype/src/connection.js),
 [board](../ui-prototype/src/Pardner.jsx),
 [Actor schema](../lib/workspace-schema.js),
@@ -104,11 +104,8 @@ Relevant implementation: [local service](../lib/local-service.js),
 [runtime](../lib/workspace-runtime.js), and
 [server](../automerge-sync-server.js).
 
-The existing [Control pane](PARDNER-CONTROL-PANE.md) also calls its local
-repository/thread mappings “projects.” Those are not separate shared boards.
-Give those mappings an explicit relationship to the new project ID; do not reuse
-that registry as a board switcher or silently change its meaning. Existing
-optional execution integrations remain outside this onboarding work.
+Pardner starts no agents itself, so agent execution stays outside this
+onboarding work.
 
 ## Proposed domain and authority model
 
@@ -363,7 +360,7 @@ the onboarding outcome.
 ### M2 — Local identity, client and multiple projects
 
 - Implement the private identity/device/project registry and supervisor, building
-  on [local-service.js](../lib/local-service.js), [cli.js](../lib/cli.js) and existing
+  on `lib/local-service.js` (since removed), [cli.js](../lib/cli.js) and existing
   atomic persistence conventions. New focused modules should own these concerns.
 - Add idempotent create/list/open flows, project-scoped discovery, lifecycle and
   request routing, and the switcher in the browser client.

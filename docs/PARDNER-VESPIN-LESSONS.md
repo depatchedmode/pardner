@@ -196,7 +196,7 @@ can participate without making Pardner their conversation interface.
 This is a useful integration shape, not a claim of broader turnkey support.
 The current wake-up bridge supports dedicated bridge-owned Codex App Server
 threads; arbitrary Desktop, Claude, and Cursor sessions are not supported
-adapters. See the [bridge scope](PARDNER-BRIDGE.md).
+adapters. See the bridge scope.
 
 ### Explicit recovery semantics
 
@@ -208,7 +208,7 @@ and treats lost dispatch responses as uncertain until reconciled.
 These are implemented Pardner strengths. This review did not establish Vespin's
 equivalent internal guarantees, so it does not prove superior reliability.
 Historical qualification is recorded in the [milestone audit](PARDNER-GOAL-AUDIT.md)
-and [implementation evidence](PARDNER-EVIDENCE.md); this review reran none of it
+and [implementation evidence](https://github.com/depatchedmode/pardner/blob/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs/PARDNER-EVIDENCE.md); this review reran none of it
 and does not extend those results to later candidates. Process-crash evidence
 does not establish power-loss durability, and delivery leases do not guarantee
 exactly-once external effects.

@@ -9,7 +9,7 @@ import { reviewView } from '../lib/client-review.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
 import { canonical, digest, plain, taskState } from '../lib/workspace-schema.js'
 import { storageValue } from '../lib/workspace-values.js'
-import { ALICE, actorsOf, board, everyOperation, run, signedByActor } from '../support/activity-fixture.js'
+import { ALICE, OWNER, actorsOf, board, everyOperation, run, signedByActor } from '../support/activity-fixture.js'
 import { machineLabel } from '../ui-prototype/src/attribution.js'
 
 // Rule: an entry has one reading. The derivation checks each event against its change's writes and produces one
@@ -100,7 +100,7 @@ test('a merge whose event lists the title twice, the first naming a harmless val
 
 test('in every operation type, an event whose changes, records, results or receipts name one field, key or target twice does not match what it did', () => {
   const { written } = everyOperation()
-  const base = board({ actors: false }).doc
+  const base = board({ actors: OWNER }).doc
   let variants = 0
   // Each operation, on the state before it ran, rewritten with a list naming something twice.
   let doc = base

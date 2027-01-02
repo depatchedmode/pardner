@@ -7,10 +7,10 @@ import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket, WebSocketServer } from 'ws'
 import * as A from '@automerge/automerge'
-import { Repo } from '@automerge/automerge-repo'
 import AutomergeSyncServer from '../automerge-sync-server.js'
-import { machineActor, signaturesDocumentUrl } from '../lib/change-signatures.js'
+import { actorId } from '../lib/client-identity.js'
 import { prepareOperation } from '../lib/workspace-commands.js'
+import { bareBoard } from './bare-peer.js'
 import { admitMembers, advertiseRoutes, hubRuntime, memberAdapter, replicaRuntime, testProject } from './machines.js'
 
 // Test-only: a hub with member replicas in one process, over real sockets, for the signed-change rules
@@ -18,9 +18,6 @@ import { admitMembers, advertiseRoutes, hubRuntime, memberAdapter, replicaRuntim
 
 const token = 'signed-changes-token'
 export const actors = [{ id: 'alice', handle: 'alice', kind: 'human' }, { id: 'builder', handle: 'builder', kind: 'agent' }]
-// Short quiet and polling intervals make attribution observable in tests.
-export const timing = { quietMs: 400, pollMs: 100 }
-export const unsignedTiming = { ...timing, catchUpMs: 1500 }
 
 export async function eventually(check, message, timeout = 20000) {
   const deadline = Date.now() + timeout
@@ -34,26 +31,28 @@ export async function eventually(check, message, timeout = 20000) {
 
 /**
  * Runs `run` with a hub, a way to open member replicas (`replica(index)`), and bare Automerge peers acting as
- * modified clients of a member machine (`bare(index)`); everything is closed and removed afterwards.
+ * modified clients of a member machine (`bare(index)`); everything is closed and removed afterwards. With `ownActors`,
+ * the board starts as a real project does: with only its owner, as the Actor the owner's machine is certified for.
  */
-export async function withHub(run, { members = 3, hubOptions = {} } = {}) {
+export async function withHub(run, { members = 3, ownActors = false, hubOptions = {} } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'pardner-signed-'))
   const project = testProject({ members })
-  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors, project, retryMs: 100, attribution: timing, ...hubOptions }), env: {}, apiToken: token,
+  const starting = ownActors ? [{ id: actorId(project.owner.machineId), handle: 'owner', kind: 'human', displayName: 'Owner' }] : actors
+  const server = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors: starting, project, retryMs: 100, ...hubOptions }), apiToken: token,
     httpPort: 0, wsPort: 0, logger: {} })
   const opened = []
   try {
     await server.start()
     await admitMembers(server.store, project)
     const replica = async (index, { directory = join(root, `replica-${index}-${randomUUID()}`), ...options } = {}) => {
-      const runtime = replicaRuntime(directory, project, index, { hub: server, actors, retryMs: 100, attribution: timing, ...options })
+      const runtime = replicaRuntime(directory, project, index, { hub: server, actors, retryMs: 100, ...options })
       opened.push(runtime)
       await runtime.init()
       await eventually(() => runtime.status().hubConnected && !runtime.status().syncPending, `replica ${index} never synced`)
       return runtime
     }
-    const bare = async index => {
-      const member = await bareMember(server, project, index)
+    const bare = async (index, author) => {
+      const member = await bareMember(server, project, index, author)
       opened.push({ close: () => member.repo.shutdown() })
       return member
     }
@@ -65,20 +64,12 @@ export async function withHub(run, { members = 3, hubOptions = {} } = {}) {
   }
 }
 
-/** A bare Automerge peer of member machine `index`, connected to `server`'s hub: a modified client could write anything through it. */
-export async function bareMember(server, project, index) {
-  const adapter = memberAdapter(project, index, `ws://127.0.0.1:${server.wsPort}/automerge`, { retryMs: 100 })
-  const repo = new Repo({ network: [adapter], sharePolicy: async () => true })
-  try {
-    const board = await repo.find(server.store.manifest.url)
-    const signatures = await repo.find(signaturesDocumentUrl(project.projectId))
-    board.update(doc => A.clone(doc, { actor: machineActor(project.keys[index]) }))
-    return { repo, adapter, board, signatures, key: project.keys[index] }
-  } catch (error) {
-    await repo.shutdown()
-    throw error
-  }
-}
+/** A bare peer of member machine `index`, connected to `server`'s hub: a modified client could write anything through it, signed by `author`. */
+export const bareMember = (server, project, index, author) => bareBoard({ key: project.keys[index], author, projectId: project.projectId, boardUrl: server.store.manifest.url,
+  adapter: memberAdapter(project, index, `ws://127.0.0.1:${server.wsPort}/automerge`, { retryMs: 100 }) })
+
+/** Waits until `runtime` has read every change it holds into Activity. */
+export const settled = runtime => eventually(() => runtime.attribution.log.complete && !runtime.attribution.activityStale, `${runtime.role} never finished reading its changes`)
 
 export const execute = (runtime, title, actorId = 'alice') => runtime.execute({ operationId: randomUUID(), actorId, type: 'task.create', payload: { title } })
 export const operationOf = (runtime, taskId) => Object.values(runtime.getDoc().operations).find(event => event.taskId === taskId && event.type === 'task.create')
@@ -92,8 +83,7 @@ export const stateOf = (runtime, operationId) => signerOf(runtime, operationId)?
 export function writeTask(member, title, { actorId = 'alice' } = {}) {
   const prepared = prepareOperation(member.board.doc(), { operationId: randomUUID(), actorId, type: 'task.create', payload: { title } },
     { replicaId: 'replica-bare', timestamp: new Date().toISOString() })
-  member.board.change(prepared.change)
-  const hash = A.getHeads(member.board.doc())[0]
+  const hash = member.change(prepared.change)
   return { operationId: prepared.event.operationId, taskId: prepared.event.taskId, hash }
 }
 

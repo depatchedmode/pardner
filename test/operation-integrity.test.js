@@ -64,7 +64,12 @@ for (const order of [[0,1],[1,0]]) it(`preserves public collision evidence after
     peers=[]
     hub=make('hub'); hub.httpPort=ports.httpPort;hub.wsPort=ports.wsPort;await hub.start()
     for(const i of order) {peers[i]=make(`peer-${i}`,settings);await peers[i].start();await until(()=>!peers[i].store.status().syncPending)}
-    await until(()=>peers.every(p=>p.store.workspace.taskContext(receipts[0].result.taskId).integrityConflicts.length===1))
+    // The machine that reconnected first may not hold the other's task yet, and reading a missing task throws.
+    const conflicts=peer=>{
+      try {return peer.store.workspace.taskContext(receipts[0].result.taskId).integrityConflicts.length}
+      catch(error) {if(error.code!=='NOT_FOUND') throw error;return 0}
+    }
+    await until(()=>peers.every(peer=>conflicts(peer)===1))
     for(const peer of peers) await peer.stop()
     await hub.stop();peers=[];hub=make('hub');hub.httpPort=ports.httpPort;hub.wsPort=ports.wsPort;await hub.start()
     for(let i=0;i<2;i++) {peers[i]=make(`peer-${i}`,settings);await peers[i].start()}

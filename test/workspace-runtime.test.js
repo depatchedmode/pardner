@@ -9,9 +9,8 @@ import { once } from 'node:events'
 import { connect } from 'node:net'
 import { WebSocket } from 'ws'
 import { setTimeout as delay } from 'node:timers/promises'
-import { hasHeads } from '@automerge/automerge'
 import AutomergeSyncServer from '../automerge-sync-server.js'
-import { WorkspaceRuntime } from '../lib/workspace-runtime.js'
+import { machineKeyPem } from '../lib/machine-key.js'
 import { requestJson } from '../lib/sync-client.js'
 import { admitMembers, hubRuntime, projectFor, replicaRuntime } from '../support/machines.js'
 
@@ -29,7 +28,7 @@ function service(directory, options = {}) {
   const { hubUrl, hubWsUrl, project, member = 0, ...serverOptions } = options
   const store = hubUrl ? replicaRuntime(directory, project, member, { hubUrl, hubWsUrl, actors, retryMs: 100 })
     : hubRuntime(directory, { actors, retryMs: 100 })
-  const server = new AutomergeSyncServer({ store, env: {}, apiToken: token, httpPort: 0, wsPort: 0, logger: {}, ...serverOptions })
+  const server = new AutomergeSyncServer({ store, apiToken: token, httpPort: 0, wsPort: 0, logger: {}, ...serverOptions })
   if (!hubUrl) {
     const start = server.start.bind(server)
     server.start = async () => { await start(); await admitMembers(server.store) }
@@ -91,8 +90,8 @@ it('persists public operations, opens offline, and reconnects the same workspace
 
 it('rejects a second directory owner and releases ownership on close', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-owner-'))
-  const first = new WorkspaceRuntime({ directory, actors })
-  const second = new WorkspaceRuntime({ directory, actors })
+  const first = hubRuntime(directory, { actors })
+  const second = hubRuntime(directory, { actors })
   try {
     await first.init()
     await assert.rejects(second.init(), { code: 'STORAGE_IN_USE' })
@@ -108,9 +107,10 @@ it('rejects a second directory owner and releases ownership on close', async () 
 
 it('recovers acknowledged public operations after SIGKILL and releases the process lock', { timeout: 20000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pardner-process-'))
+  const { owner, genesis } = projectFor(directory)
   const children = []
   async function start() {
-    const child = fork(new URL('../support/workspace-service-process.js', import.meta.url), [JSON.stringify({ directory, token, actors })],
+    const child = fork(new URL('../support/workspace-service-process.js', import.meta.url), [JSON.stringify({ directory, key: machineKeyPem(owner), genesis, token, actors })],
       { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
     children.push(child)
     let stderr = ''
@@ -231,7 +231,7 @@ it('broadcasts native replica changes to every UI subscriber and rejects JSON mu
       && message.doc.activity.find(entry => entry.kind === 'operation' && entry.event.taskId === result.result.taskId && entry.event.type === 'task.create')?.changes[0]?.state === 'signed'
     await eventually(() => inboxes.every(inbox => inbox.some(signed)))
     for (const inbox of inboxes) {
-      // One update for the change itself, and at most one more when its signature has been checked.
+      // One update for the change itself, and at most one more when its Activity has been read.
       const updates = inbox.filter(message => message.type === 'document-update' && message.doc.tasks[result.result.taskId])
       assert.ok(updates.length >= 1 && updates.length <= 2, `${updates.length} updates`)
       assert.equal(updates.filter(signed).length, 1)
@@ -462,8 +462,6 @@ it('stops while a replica acknowledgement is still being answered', { timeout: 3
     const admittedReceipt = pendingReceipt
     assert.ok(admittedReceipt, 'the hub admitted the replica request')
     await eventually(() => Boolean(hub.store.getDoc().tasks[created.result.taskId]))
-    // The acknowledgement covers the change's signature too, which travels in the signature document.
-    await eventually(() => hasHeads(hub.store.workspace.signatures.doc(), replica.status().signatures.heads))
     stopping = hub.stop()
     release()
     const stopped = await Promise.race([stopping.then(() => true), delay(3000, false)])

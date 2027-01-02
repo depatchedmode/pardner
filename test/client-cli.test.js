@@ -1,11 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { BOARD_PARTS } from '../lib/board-part.js'
+import { activityItems } from '../lib/cli.js'
 import { startClient } from '../lib/client-service.js'
 import { ClientPresence } from '../lib/client-presence.js'
 import { verifyHubNote } from '../lib/hub-note.js'
@@ -17,7 +20,9 @@ import { acquireStorageLease } from '../lib/storage-lease.js'
 import { joinApproved } from '../support/enrollment.js'
 import { eventually, sameComputerRoute } from '../support/client-workspace.js'
 import { blockedNetwork } from '../support/blocked-network.js'
-import { unsignedWrite } from '../support/unsigned-peer.js'
+import { signedWrite } from '../support/bare-peer.js'
+import { generateMachineKey } from '../lib/machine-key.js'
+import { prepareOperation } from '../lib/workspace-commands.js'
 import { boardTasks, boardTodos } from '../support/work-oracle.js'
 
 // up and stop must never inspect the developer's login items.
@@ -190,24 +195,20 @@ test('an agent Actor runs coordination commands through the client proxy with --
     const taskId = created.result.taskId
     const shown = await pardner(['show', taskId, '--token-file', grantFile])
     assert.equal(shown.history[0].actorId, grant.actorId)
-    // A person mentions the agent; the agent's inbox is its own without naming --actor.
+    // A person mentions the agent; the agent's inbox is its own.
     const { actors } = await api(`/projects/${project.id}`)
     const handle = actors.find(actor => actor.id === grant.actorId).handle
     const mention = await api(`/projects/${project.id}/api/automerge/operations`, { type: 'comment.add', operationId: 'mention', payload: { taskId, text: `@${handle} please review` } })
-    const env = { PARDNER_ACTOR: grant.actorId }
-    const reply = await pardner(['comment', taskId, 'Reviewing now', '--token-file', grantFile], env)
+    const reply = await pardner(['comment', taskId, 'Reviewing now', '--token-file', grantFile])
     assert.equal(reply.actorId, grant.actorId)
     for (const [command, scope] of [['activity', []], ['timeline', ['--task', taskId]]]) {
       const args = [command, ...scope, '--token-file', grantFile]
-      const all = (await pardner(args, { PARDNER_ACTOR: undefined })).activity
+      const all = (await pardner(args)).activity
       assert.ok(all.some(entry => entry.operationId === mention.operationId && entry.actorId === project.actorId))
       assert.ok(all.some(entry => entry.operationId === reply.operationId && entry.actorId === grant.actorId))
       const ids = entries => entries.map(entry => entry.entry)
-      assert.deepEqual(ids((await pardner(args, env)).activity), ids(all))
-      for (const flag of ['--actor', '--agent']) {
-        const filtered = (await pardner([...args, flag, project.actorId], env)).activity
-        assert.deepEqual(ids(filtered), ids(all.filter(entry => entry.actorId === project.actorId)))
-      }
+      const filtered = (await pardner([...args, '--actor', project.actorId])).activity
+      assert.deepEqual(ids(filtered), ids(all.filter(entry => entry.actorId === project.actorId)))
     }
     const mentionId = mention.result.mentionIds[0]
     const pickups = (...args) => pardner(['mentions', ...args, '--token-file', grantFile])
@@ -240,7 +241,7 @@ test('an agent Actor runs coordination commands through the client proxy with --
     const { result: agentTodo } = await api(`/projects/${project.id}/api/automerge/operations`, { type: 'todo.add', operationId: 'agent-todo', payload: { taskId, to: grant.actorId, text: 'Check the build' } })
     const agentRead = path => fetch(`${grant.apiBase}${path}`, { headers: { Authorization: `Bearer ${grant.token}` } })
     const { doc } = await (await agentRead('/automerge/doc')).json()
-    const openWork = await pardner(['open-work', '--goal', workGoalId, '--token-file', grantFile], { PARDNER_ACTOR: undefined })
+    const openWork = await pardner(['open-work', '--goal', workGoalId, '--token-file', grantFile])
     assert.deepEqual(openWork.tasks, [{ id: openTaskId, title: 'Unassigned goal task', veinIds: [workVeinId], state: 'open' }])
     assert.equal(openWork.page.complete, true)
     const wake = await pardner(['wait', '--goal', workGoalId, '--after', beforeOpen.boardVersion, '--timeout', '2', '--token-file', grantFile])
@@ -253,22 +254,50 @@ test('an agent Actor runs coordination commands through the client proxy with --
     const tasks = await pardner(['tasks', '--assignee', handle, '--token-file', grantFile])
     assert.deepEqual(tasks.tasks.map(task => task.title), ['Assigned to the agent'])
     assert.deepEqual(tasks.tasks, boardTasks(doc, { assignee: grant.actorId }))
-    const todos = await pardner(['todos', '--limit', '1', '--token-file', grantFile], { PARDNER_ACTOR: undefined })
+    const todos = await pardner(['todos', '--limit', '1', '--token-file', grantFile])
     assert.deepEqual(todos.todos.map(todo => todo.content), ['Check the build'], 'todos defaults to the credential’s Actor')
     assert.deepEqual(todos.todos, boardTodos(doc, grant.actorId))
     assert.equal(todos.page.complete, true)
     const unsupported = await agentRead(`/automerge/work?kind=tasks&assignee=${grant.actorId}&view=board`)
     assert.equal(unsupported.status, 403)
     assert.equal((await unsupported.json()).code, 'FORBIDDEN')
-    // A file holding only the token works with an explicit --server; the Actor comes from the client session.
-    const rawFile = join(directory, 'agent-token')
-    await writeFile(rawFile, `${grant.token}\n`, { mode: 0o600 })
-    const comment = await pardner(['comment', taskId, 'Done', '--server', grant.apiBase, '--token-file', rawFile])
-    assert.equal(comment.actorId, grant.actorId)
-    const mismatch = await pardnerFailure(['comment', taskId, 'Pretend', '--actor', project.actorId, '--token-file', grantFile])
-    assert.equal(mismatch.code, 'ACTOR_MISMATCH')
-    const both = await pardnerFailure(['tasks', '--token', grant.token, '--token-file', grantFile])
-    assert.equal(both.code, 'INVALID_ARGUMENT')
+    // One part of the board through the proxy holds what the whole board does, with this computer's names for its
+    // Actors and machines.
+    const { doc: whole } = await (await agentRead('/automerge/doc')).json()
+    for (const [part, maps] of Object.entries(BOARD_PARTS)) {
+      const { doc: read } = await (await agentRead(`/automerge/doc?part=${part}`)).json()
+      for (const map of maps) assert.deepEqual(read[map], whole[map], `${part}: ${map}`)
+      assert.deepEqual(read.heads, whole.heads)
+      if (part === 'activity') {
+        assert.deepEqual(activityItems(read), activityItems(whole))
+        assert.deepEqual(read.attribution.machines, whole.attribution.machines)
+        assert.ok(Object.values(read.attribution.machines).every(machine => machine.name && machine.shortId))
+      }
+    }
+    for (const query of ['part=tasks&view=board', 'part=tasks&actor=anyone', 'limit=1']) {
+      const refused = await agentRead(`/automerge/doc?${query}`)
+      assert.deepEqual([refused.status, (await refused.json()).code], [403, 'FORBIDDEN'], query)
+    }
+    // --actor takes an ID or a handle here, never a display name.
+    const own = await pardner(['activity', '--actor', handle, '--limit', '100', '--token-file', grantFile])
+    assert.deepEqual(own.activity, JSON.parse(JSON.stringify(activityItems(whole, entry => entry.actorId === grant.actorId))))
+    // Access that ends while a part is being read refuses what was read, as for the whole board.
+    const runtime = await client.runtime(client.project(project.id)), request = runtime.request
+    const binding = client.binding
+    runtime.request = async (...args) => {
+      const read = await request.apply(runtime, args)
+      client.binding = () => { throw Object.assign(new Error('Access ended'), { code: 'ACTOR_REVOKED' }) }
+      return read
+    }
+    const ended = await agentRead('/automerge/doc?part=tasks')
+    client.binding = binding; runtime.request = request
+    assert.equal((await ended.json()).code, 'ACTOR_REVOKED')
+    // The credential alone says who acts: a request that names another Actor is refused, and no option names one.
+    const pretend = { type: 'comment.add', operationId: 'pretend', actorId: project.actorId, payload: { taskId, text: 'Pretend' } }
+    assert.equal((await pardnerFailure(['operation', '--request', JSON.stringify(pretend), '--token-file', grantFile])).code, 'ACTOR_MISMATCH')
+    for (const option of ['--actor', '--agent', '--server', '--token']) {
+      assert.equal((await pardnerFailure(['comment', taskId, 'Pretend', option, project.actorId, '--token-file', grantFile])).code, 'INVALID_ARGUMENT', option)
+    }
   } finally { await client?.stop(); await rm(directory, { recursive: true, force: true }) }
 })
 
@@ -325,10 +354,7 @@ test('an agent reports presence with its agent-grant credential file, and an unr
     assert.equal(lapsed.code, 'SESSION_EXPIRED')
     assert.equal(await agentOf(), undefined)
 
-    // A file holding only the token works with an explicit --server, as for coordination commands.
-    const rawFile = join(directory, 'agent-token')
-    await writeFile(rawFile, `${grant.token}\n`, { mode: 0o600 })
-    const fresh = await pardner(['presence', 'start', '--server', grant.apiBase, '--token-file', rawFile])
+    const fresh = await pardner(['presence', 'start', '--token-file', grantFile])
     assert.notEqual(fresh.sessionId, sessionId)
     assert.equal((await agentOf()).state, 'idle')
     assert.equal((await pardner(['presence', 'end', fresh.sessionId, '--token-file', grantFile])).ended, true)
@@ -416,7 +442,8 @@ test('CLI flags take the names the client shows for Actors and projects, refuse 
 
     // A name never selects who acts: naming another Actor where the author goes is refused as before, unique or not.
     for (const author of ['Gamma', 'Alice', gamma.id]) {
-      assert.equal((await agentFailure('comment', taskId, `As ${author}`, '--actor', author)).code, 'ACTOR_MISMATCH')
+      const request = { type: 'comment.add', operationId: `as-${author}`, actorId: author, payload: { taskId, text: `As ${author}` } }
+      assert.equal((await agentFailure('operation', '--request', JSON.stringify(request))).code, 'ACTOR_MISMATCH')
     }
     assert.ok(!(await agent('comments', taskId)).comments.some(comment => comment.content?.startsWith('As ')))
 
@@ -950,12 +977,11 @@ test('client people lists people, machines, agents and removed entries in words;
 test('client review lists the changes whose signer could not be confirmed, in words, with who relayed them', { timeout: 90000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pardner-cli-review-'))
   const clients = []
-  let peer
+  let peer, outside
   try {
     const start = async (name, deviceName) => {
       const directory = join(root, name)
-      const client = await startClient({ directory, ...await sameComputerRoute(), deviceName, gitDirectory: root,
-        runtimeOptions: { attribution: { catchUpMs: 1500 } } })
+      const client = await startClient({ directory, ...await sameComputerRoute(), deviceName, gitDirectory: root })
       clients.push(client)
       const call = async (path, body) => {
         const response = await fetch(`${client.url}/pardner/client/v1${path}`, { method: body === undefined ? 'GET' : 'POST',
@@ -973,7 +999,7 @@ test('client review lists the changes whose signer could not be confirmed, in wo
     await alice.json(['invite', '--project', project.id, '--purpose', 'human', '--operation-id', 'invite-bob', '--output-file', output])
     await joinApproved({ join: body => bob.call('/join', body), approver: alice.call, invitation: await readFile(output, 'utf8'), operationId: 'join' })
     await bob.call(`/projects/${project.id}/api/automerge/operations`, { type: 'task.create', operationId: 'signed', payload: { title: 'Signed on the workshop' } })
-    // Said once nothing is still waiting for a signature or being checked, and only then.
+    // Said once every change is read, and only then.
     let early
     await eventually(async () => {
       const text = await alice.text(['review', '--project', project.id])
@@ -981,25 +1007,42 @@ test('client review lists the changes whose signer could not be confirmed, in wo
       early ??= text
       return false
     }, 'the review never said every change is signed', 30000)
-    if (early) assert.match(early, /\nNothing needs review so far, but (1 change isn’t|\d+ changes aren’t) confirmed yet\.\n$/)
-    // A modified client on Bob's machine writes a change it never signs.
+    if (early) assert.match(early, /\n(1 change isn’t|\d+ changes aren’t) read yet\.\n[\s\S]*Nothing needs review so far\.\n$/)
+    // A modified client on Bob's machine writes a change with a key of its own making.
     const bobActor = bob.client.project(project.id).actorId
     const { url: boardUrl } = await alice.call(`/projects/${project.id}/api/automerge/url`)
-    peer = await unsignedWrite({ key: bob.client.registry.machineKey, projectId: project.id, boardUrl, actorId: bobActor, title: 'Never signed',
-      nativeUrl: `${alice.client.url.replace(/^http/, 'ws')}/pardner/client/v1/replica/${project.id}/native` })
+    peer = await signedWrite({ key: bob.client.registry.machineKey, author: generateMachineKey(), projectId: project.id, boardUrl,
+      nativeUrl: `${alice.client.url.replace(/^http/, 'ws')}/pardner/client/v1/replica/${project.id}/native`,
+      write: doc => (outside = prepareOperation(doc, { operationId: randomUUID(), actorId: bobActor, type: 'task.create', payload: { title: 'Made by nobody here' } },
+        { replicaId: 'replica-modified', timestamp: new Date().toISOString() })).change(doc) })
     const listing = await eventually(async () => {
       const text = await alice.text(['review', '--project', project.id])
       return text.startsWith('CLI review: 1 change needs review') && text
-    }, 'the unsigned change was never listed', 30000)
-    assert.match(listing, /\nUnattributed: no signature arrived · relayed by Bob · Workshop \[[1-9A-HJ-NP-Za-km-z]{6}\]\n {2}Bob: task\.create “Never signed” at /)
+    }, 'the change was never listed', 30000)
+    assert.match(listing, /\nUnattributed: its signer isn’t a machine of this project · relayed by Bob · Workshop \[[1-9A-HJ-NP-Za-km-z]{6}\]\n {2}Bob: task\.create “Made by nobody here” at /)
     assert.match(listing, /\n {2}Change [a-f0-9]{64}/, 'the change hash only as a detail')
     const data = await alice.json(['review', '--project', project.id])
     assert.equal(data.changes.length, 1)
     assert.equal(data.changes[0].state, 'unattributed')
-    assert.deepEqual(data.changes[0].operations, [peer.operationId])
+    assert.deepEqual(data.changes[0].operations, [outside.event.operationId])
     // As every CLI item: its entry's flags, its review state, and its signer as data.
     assert.deepEqual([typeof data.changes[0].flags, data.changes[0].review, data.changes[0].signers.map(signer => [signer.hash, signer.state])], ['object', true, [[data.changes[0].change, 'unattributed']]])
     assert.equal(data.listing, undefined)
+    // It reads only its part of the board, and prints the same from a service that knows other parts but not this one.
+    const runtime = await alice.client.runtime(alice.client.project(project.id)), { request } = runtime, asked = []
+    let older = false
+    runtime.request = async (...args) => {
+      if (args[0].startsWith('/automerge/doc')) asked.push(args[0])
+      if (older && args[0].includes('part=review')) throw Object.assign(new Error('Choose part=goals, veins, tasks, actors, activity'), { code: 'INVALID_ARGUMENT' })
+      return request.apply(runtime, args)
+    }
+    const print = async () => [await alice.text(['review', '--project', project.id]), await alice.text(['review', '--project', project.id, '--json'])]
+    const narrow = await print()
+    assert.deepEqual(asked.splice(0), ['/automerge/doc?part=review', '/automerge/doc?part=review'])
+    older = true
+    assert.deepEqual(await print(), narrow)
+    assert.deepEqual(asked, ['/automerge/doc?part=review', '/automerge/doc', '/automerge/doc?part=review', '/automerge/doc'])
+    runtime.request = request
   } finally {
     await peer?.repo.shutdown()
     for (const client of clients.reverse()) await client.stop()

@@ -48,8 +48,8 @@ export const MUTATIONS = [
   {
     name: 'ack-before-persist', property: 'ReceiptAfterBarrier', file: WORKSPACE,
     description: 'workspace.acknowledge responds without awaiting the flush',
-    find: '    await this.repo.flush(this.documents())\n    return { acknowledged: true',
-    replace: '    void this.repo.flush(this.documents())\n    return { acknowledged: true',
+    find: '    await this.repo.flush()\n    return { acknowledged: true',
+    replace: '    void this.repo.flush()\n    return { acknowledged: true',
     check: { file: CONFORMANCE, pattern: 'acknowledges heads only after the hub persisted them' },
   },
   {
@@ -62,29 +62,20 @@ export const MUTATIONS = [
   {
     name: 'stale-ack-accepted', property: 'AckedHeadsPersisted', file: ACK_STEP,
     description: 'ackStep records the current heads without the requested-heads guards',
-    find: `    case 'held': {
+    find: `    case 'held':
       expect('checking')
-      const signaturesHeld = state.signatureHeads === null || event.signatures
-      if (sameHeads(event.heads, state.heads) && event.board && signaturesHeld) {
-        return { state: { ...state, phase: 'confirming' }, actions: [{ type: 'persist' }] }
-      }
-      return done(true)
-    }
-    case 'persisted': {
+      if (!sameHeads(event.heads, state.heads) || !event.board) return done(true)
+      return { state: { ...state, phase: 'confirming' }, actions: [{ type: 'persist' }] }
+    case 'persisted':
       expect('confirming')
       if (!event.current) return done(false)
-      if (!event.removed && sameHeads(event.heads, state.heads)) {
-        // The requested snapshot, never the current heads: a signature written since stays unacknowledged.
-        return done(true, [{ type: 'record', heads: state.heads, signatureHeads: state.signatureHeads }])
-      }
-      return done(true)
-    }`,
+      return done(true, !event.removed && sameHeads(event.heads, state.heads) ? [{ type: 'record', heads: state.heads }] : [])`,
     replace: `    case 'held':
       expect('checking')
       return { state: { ...state, phase: 'confirming' }, actions: [{ type: 'persist' }] }
     case 'persisted':
       expect('confirming')
-      return done(true, [{ type: 'record', heads: event.heads, signatureHeads: event.signatureHeads }])`,
+      return done(true, [{ type: 'record', heads: event.heads }])`,
     check: { file: RUNTIME_TESTS, pattern: 'does not let a delayed hub acknowledgement clear newer local work' },
   },
   {
@@ -103,8 +94,6 @@ export const MUTATIONS = [
     name: 'close-store-before-drain', property: 'StorageAvailableWhileAdmitted', file: SERVER,
     description: 'stop() closes the store before the listeners have drained',
     find: `    const listenerResults = await listenersClosed
-    await this.control?.close()
-    this.control = null
     this.wsHttpServer = null
     this.httpServer = null
 
@@ -112,8 +101,6 @@ export const MUTATIONS = [
 `,
     replace: `    await this.store.close()
     const listenerResults = await listenersClosed
-    await this.control?.close()
-    this.control = null
     this.wsHttpServer = null
     this.httpServer = null
 
@@ -127,7 +114,6 @@ export const MUTATIONS = [
     try {
       await this.workspace?.queue
       await this.harvests
-      // Pending signatures go into the signature document; each is already in the signature cache.
       this.attribution?.close()
       // The hub's own state is written before the directory's lease is released.
       await this.hubStateWrites?.catch(() => {})
@@ -140,7 +126,6 @@ export const MUTATIONS = [
       this.deliveryLedger?.close()
       this.records?.close()
       this.activityIndex?.close()
-      this.signatureCache?.close()
       this.lease?.close()
       this.lease = null
     }`,
@@ -150,7 +135,6 @@ export const MUTATIONS = [
     try {
       await this.workspace?.queue
       await this.harvests
-      // Pending signatures go into the signature document; each is already in the signature cache.
       this.attribution?.close()
       // The hub's own state is written before the directory's lease is released.
       await this.hubStateWrites?.catch(() => {})
@@ -163,7 +147,6 @@ export const MUTATIONS = [
       this.deliveryLedger?.close()
       this.records?.close()
       this.activityIndex?.close()
-      this.signatureCache?.close()
     }`,
     check: { file: CONFORMANCE, pattern: 'drains queued persistence before releasing the storage lease' },
   },

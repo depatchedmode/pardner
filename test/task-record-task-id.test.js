@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { withWorkspaceServer } from '../support/workspace-test.js'
+import { generateMachineKey } from '../lib/machine-key.js'
 import { WorkspaceRuntime } from '../lib/workspace-runtime.js'
 
 it('comments and mentions preserve canonical task references and stable recipient keys across reads', async () => {
@@ -42,7 +43,7 @@ for (const [legacy, schemaVersion] of [['workspace.json', 1], ['workspace.json',
   it(`rejects incompatible ${legacy}${schemaVersion ? ` version ${schemaVersion}` : ''} without migrating or modifying its contents`, async () => {
     const directory = await mkdtemp(join(tmpdir(), 'pardner-legacy-rejection-'))
     const contents = legacy === 'workspace.json' ? JSON.stringify({ schemaVersion, workspaceId: 'old-workspace' }) : 'automerge:legacy-document'
-    const runtime = new WorkspaceRuntime({ directory })
+    const runtime = new WorkspaceRuntime({ directory, machineKey: generateMachineKey() })
     try {
       await writeFile(join(directory, legacy), contents)
       await assert.rejects(runtime.init(), { code: 'INCOMPATIBLE_SCHEMA' })

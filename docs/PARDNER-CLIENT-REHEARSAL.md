@@ -58,7 +58,7 @@ transport arrangement; do not silently strip that control or claim native suppor
    same-field alternatives and explicit resolution instead of silent overwrite.
 6. Perform the handoff/durable-receipt sequence and outage/restart/retry exercises
    in the original rehearsal's **Exercise** section, using the client project API
-   and bound credentials. Do not use the standalone author picker or raw tokens.
+   and bound credentials.
 7. Exercise **Agent** for another harness and **My device** for an owned machine.
    Verify stable Actor grouping, then follow the [recovery procedures](PARDNER-CLIENT-RECOVERY.md)
    for revocation, private export and a complete cold restore. Stop only the
