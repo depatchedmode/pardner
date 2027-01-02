@@ -1,4 +1,4 @@
-import { it } from 'node:test'
+import { describe, it as test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -19,6 +19,11 @@ import { joinApproved } from '../support/enrollment.js'
 import { cli } from '../support/cli-resources.js'
 
 const actors = [{ id: 'alice', handle: 'alice', kind: 'human' }]
+
+// Each test has its own hub and mostly waits out its silence, so the end of this file runs them a few at a time.
+// A test that patches something they share, such as a prototype or `process`, has to use `test` instead.
+const tests = []
+const it = (...given) => { tests.push(given) }
 
 it('save checks leave a replaced gateway still serving 502 on its open sockets', { timeout: 30000 },
   t => checkGatewayMove(t, 502, 'text/html', 'Bad Gateway'))
@@ -106,7 +111,8 @@ const trickling = (parts, gapMs) => async (req, res) => {
   res.end()
 }
 
-it('a member notices a hub that goes silent without closing, keeps saving, and syncs once it is back', { timeout: 60000 }, async t => {
+/** A hub, a gate in front of it and a member synced through the gate, closed when `t` ends. */
+async function memberBehindGate(t) {
   const root = await mkdtemp(join(tmpdir(), 'pardner-silent-hub-'))
   const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub'), { actors }), apiToken: randomUUID(), httpPort: 0, wsPort: 0, logger: {} })
   let gate, replica
@@ -131,6 +137,11 @@ it('a member notices a hub that goes silent without closing, keeps saving, and s
   replica = replicaRuntime(join(root, 'replica'), project, 0, { hubUrl: gate.httpUrl, hubWsUrl: gate.wsUrl, actors, retryMs: 150 })
   await replica.init()
   await until(() => replica.status().hubConnected && !replica.status().syncPending, 8000, 'the member never synced')
+  return { hub, gate, replica, until }
+}
+
+it('a member notices a hub that goes silent without closing, keeps saving, and syncs once it is back', { timeout: 60000 }, async t => {
+  const { hub, gate, replica, until } = await memberBehindGate(t)
   const { socket } = replica.adapter.child
   await once(socket, 'ping', { signal: AbortSignal.timeout(8000) })
 
@@ -149,7 +160,10 @@ it('a member notices a hub that goes silent without closing, keeps saving, and s
   gate.partition(false)
   await until(() => replica.status().hubConnected && !replica.status().syncPending, 20000, 'the member never came back')
   assert.equal(hub.store.workspace.taskContext(edit.result.taskId).task.title, 'While the hub slept')
+})
 
+it('a member notices a hub that sleeps again before its first ping', { timeout: 60000 }, async t => {
+  const { gate, replica, until } = await memberBehindGate(t)
   // A computer that wakes for a moment can accept a connection and sleep again before its first ping.
   replica.adapter.child.socket.terminate()
   await until(() => !replica.status().hubConnected, 5000, 'the member kept a closed socket')
@@ -789,3 +803,5 @@ it('stopping ends requests that wait for a silent hub, and lets one that is bein
   assert.equal((await waiting[0]).error?.code, 'HUB_UNAVAILABLE')
   await waiting[1]
 })
+
+describe('hub requests', { concurrency: 4 }, () => { for (const given of tests) test(...given) })

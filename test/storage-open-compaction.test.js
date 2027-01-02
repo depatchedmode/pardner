@@ -11,6 +11,8 @@ import { withStorage, fileHashes } from '../support/storage-fixtures.js'
 describe('idle compaction of a store opened soft-due', () => {
   const idleMs = 40
   const settle = ms => new Promise(resolve => setTimeout(resolve, ms))
+  /** Fails after `ms`. Its timer doesn't keep this process open once the tests are done. */
+  const expiry = (ms, message) => new Promise((_, reject) => { setTimeout(() => reject(new Error(message)), ms).unref() })
   const support = () => import('../support/soft-due-board.js')
   /** Every doc-compacted event the runtime's repo reports, from now on. */
   const compactions = repo => {
@@ -141,7 +143,7 @@ describe('idle compaction of a store opened soft-due', () => {
       const runtime = openRuntime(directory, { compactionIdleMs: idleMs })
       try {
         await runtime.init()
-        await Promise.race([stopped, settle(10_000).then(() => { throw new Error('the opened store was never compacted') })])
+        await Promise.race([stopped, expiry(10_000, 'the opened store was never compacted')])
         // The disk as a crash at this moment leaves it, without this process's storage lock.
         await fs.cp(directory, image, { recursive: true, filter: source => !source.includes(STORAGE_LOCK_PREFIX) })
       } finally {
