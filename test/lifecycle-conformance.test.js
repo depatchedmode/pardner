@@ -1,8 +1,6 @@
 /**
- * Implementation checks for the lifecycle model in formal/lifecycle: each test
- * drives the real runtime or sync server through a scenario the model covers and
- * observes the concrete boundary the model abstracts (persistence barrier,
- * storage ownership, acknowledgement guards). See docs/PARDNER-LIFECYCLE-MODEL.md.
+ * What a receipt, an acknowledgement and a shutdown each wait for. Every test drives the real runtime or sync
+ * server and observes the boundary itself: the storage barrier, who owns the directory, and the acknowledgement guards.
  */
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
@@ -268,6 +266,101 @@ it('keeps storage open until an acknowledgement admitted before stop() has been 
     assert.equal(hub.store.closed, true)
   } finally {
     release?.()
+    socket?.destroy()
+    await (stopping ?? hub.stop())
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('finishes a change accepted before close() began while storage is still owned', { timeout: 15000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-accepted-'))
+  const directory = join(root, 'hub')
+  const runtime = hubRuntime(directory)
+  const gate = Promise.withResolvers()
+  try {
+    await runtime.init()
+    const storage = instrumentStorage(runtime)
+    const apply = runtime.workspace.apply.bind(runtime.workspace)
+    runtime.workspace.apply = async request => { await gate.promise; return apply(request) }
+    const accepted = runtime.execute({ operationId: randomUUID(), actorId: 'alice', type: 'task.create', payload: { title: 'Accepted before close' } })
+    accepted.catch(() => {})
+    const closing = runtime.close()
+    assert.equal(await settled(closing), 'pending', 'close() must wait for the accepted change')
+    gate.resolve()
+    const { savedLocally, result: { taskId } } = await accepted
+    await closing
+    assert.equal(savedLocally, true)
+    assert.ok(storage.writes.length > 0)
+    for (const write of storage.writes) assert.equal(write.exitedOpen, true, 'the accepted change must be written while storage is owned')
+    const reopened = hubRuntime(directory)
+    try {
+      await reopened.init()
+      assert.equal(reopened.workspace.snapshot().tasks[taskId].title, 'Accepted before close')
+    } finally {
+      await reopened.close()
+    }
+  } finally {
+    gate.resolve()
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('keeps the storage lease until work queued behind the final save has finished', { timeout: 15000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-final-save-'))
+  const runtime = hubRuntime(join(root, 'hub'))
+  const gate = Promise.withResolvers()
+  let release
+  try {
+    await runtime.init()
+    const storage = instrumentStorage(runtime)
+    release = storage.hold()
+    const closing = runtime.close()
+    await eventually(() => storage.writes.length === 1, 'the final save to start')
+    let owned
+    const late = runtime.repo.enqueue(async () => { await gate.promise; owned = !runtime.closed && Boolean(runtime.lease) })
+    release()
+    assert.equal(await settled(closing), 'pending', 'close() must wait for work queued behind its final save')
+    gate.resolve()
+    await late
+    await closing
+    assert.equal(owned, true)
+    assert.equal(runtime.lease, null)
+  } finally {
+    release?.()
+    gate.resolve()
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('refuses a WebSocket connection whose request completes after stop() began', { timeout: 15000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pardner-lifecycle-late-upgrade-'))
+  const hub = new AutomergeSyncServer({ store: hubRuntime(join(root, 'hub')), apiToken: token, httpPort: 0, wsPort: 0, logger: {} })
+  let socket, stopping
+  try {
+    await hub.start()
+    socket = connect(hub.wsPort, '127.0.0.1')
+    socket.setTimeout(5000, () => socket.destroy(new Error('the late connection was not answered')))
+    let response = ''
+    socket.on('data', chunk => { response += chunk })
+    const closed = once(socket, 'close')
+    await once(socket, 'connect')
+    // stop() ends unused and idle connections, so this one has carried a request and is part-way through the next.
+    socket.write('GET / HTTP/1.1\r\nHost: localhost\r\n\r\n')
+    await eventually(() => response.includes('Expected WebSocket upgrade'), 'the first answer')
+    response = ''
+    socket.write(`GET / HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ${token}\r\nConnection: Upgrade\r\n`)
+    await delay(100)
+    stopping = hub.stop()
+    await eventually(() => !hub.wssJson && !hub.nativeWsServer, 'the WebSocket servers to close')
+    socket.write('Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n')
+    await closed
+    await stopping
+    assert.match(response, /^HTTP\/1\.1 503 /)
+    assert.match(response, /The service is stopping/)
+    assert.equal(hub.store.closed, true)
+  } finally {
     socket?.destroy()
     await (stopping ?? hub.stop())
     await rm(root, { recursive: true, force: true })
