@@ -1,9 +1,12 @@
-import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, webkit } from 'playwright'
 import { eventually, showTaskActions, withClientReplicas, withClientWorkspace } from '../support/client-workspace.js'
 import { joinApproved } from '../support/enrollment.js'
+import { concurrentTests } from '../support/concurrent-tests.js'
+
+// Each test has its own browser and board, and mostly waits for a page.
+const it = concurrentTests('returning to a tab', 3)
 
 const SOCKET = /\/projects\/[^/]+\/ws\?/
 const projectRequest = url => /^\/pardner\/client\/v1\/projects\/[^/]+$/.test(url.pathname)

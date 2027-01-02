@@ -1,4 +1,3 @@
-import { describe, it as test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -17,13 +16,12 @@ import { HUB_SILENCE_MS } from '../lib/ticket-network-adapter.js'
 import { CLIENT_API } from '../lib/client-identity.js'
 import { joinApproved } from '../support/enrollment.js'
 import { cli } from '../support/cli-resources.js'
+import { concurrentTests } from '../support/concurrent-tests.js'
 
 const actors = [{ id: 'alice', handle: 'alice', kind: 'human' }]
 
-// Each test has its own hub and mostly waits out its silence, so the end of this file runs them a few at a time.
-// A test that patches something they share, such as a prototype or `process`, has to use `test` instead.
-const tests = []
-const it = (...given) => { tests.push(given) }
+// Each test has its own hub and mostly waits out its silence.
+const it = concurrentTests('hub requests', 4)
 
 it('save checks leave a replaced gateway still serving 502 on its open sockets', { timeout: 30000 },
   t => checkGatewayMove(t, 502, 'text/html', 'Bad Gateway'))
@@ -495,6 +493,8 @@ it('a board that is open when its hub goes silent keeps answering and saving, an
   gate.silence()
   // Three tabs reload at once. The hub is asked once for all of them.
   await Promise.all([base, base, base].map(path => page(path)))
+  // On a busy machine the pages can answer before their questions reach the hub.
+  await until(() => held('/people') && held('/presence'), 'the hub was never asked')
   assert.deepEqual([held('/people'), held('/presence')], [1, 1], 'the same question piled up on the silent hub')
   // The polls of an open page, at their own pace, for longer than any one request to the hub may last.
   const waits = []
@@ -803,5 +803,3 @@ it('stopping ends requests that wait for a silent hub, and lets one that is bein
   assert.equal((await waiting[0]).error?.code, 'HUB_UNAVAILABLE')
   await waiting[1]
 })
-
-describe('hub requests', { concurrency: 4 }, () => { for (const given of tests) test(...given) })

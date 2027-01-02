@@ -1,7 +1,10 @@
-import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
 import { eventually, showTaskActions, withClientWorkspace } from '../support/client-workspace.js'
+import { concurrentTests } from '../support/concurrent-tests.js'
+
+// Each test has its own browser and board, and mostly waits for a page.
+const it = concurrentTests('drafts', 3)
 
 // Each draft kind is typed, then put through each way a person can leave it. Coming back to the same form must show
 // the typed text, marked as a restored unsaved draft (#121).

@@ -1,10 +1,13 @@
-import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { chromium, webkit } from 'playwright'
 import { collectPageErrors, eventually, showTaskActions, withClientReplicas, withClientWorkspace } from '../support/client-workspace.js'
 import { storedOperationIdFromRequest, taskIdForRequest } from '../lib/operation-identity.js'
+import { concurrentTests } from '../support/concurrent-tests.js'
+
+// Each test has its own browser and board, and mostly waits for a page.
+const it = concurrentTests('board pages', 3)
 
 for (const engine of [chromium, webkit]) it(`switches board views by keyboard in ${engine.name()}`,
   { timeout: 30000 }, async () => {
