@@ -2,7 +2,7 @@
 
 Use the private controller for development coordination. Give candidate code its
 own storage and ports. GitHub remains authoritative for issues and milestones;
-Pardner is a secondary working view. The [repair report](PARDNER-CONTROL-RUNTIME-EVIDENCE.md)
+Pardner is a secondary working view. The [repair report](https://github.com/depatchedmode/pardner/blob/f3e30cbdffd7259be8bd3cba4a3a0b455effe84b/docs/PARDNER-CONTROL-RUNTIME-EVIDENCE.md)
 records the exact app pin and verification. This installation preserves schema 2;
 it does not gain the current checkout's schema-4 features or bridge adapters.
 

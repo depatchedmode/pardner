@@ -2,7 +2,7 @@
 
 The default service and executable now use the schema 8 workspace. Human and
 agent Actors author through the same local HTTP operations. See the
-[implementation evidence](PARDNER-EVIDENCE.md) for tested candidates and limitations.
+[acceptance contract](PARDNER-ACCEPTANCE.md) for what is tested.
 
 The CLI rejects unsupported options by name with `INVALID_ARGUMENT` before
 sending a change. For example, `--message` belongs to commands such as
