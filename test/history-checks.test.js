@@ -43,6 +43,32 @@ test('one comment.add retried on two offline replicas, merged, then the comment 
   assert.deepEqual(flagged(deleted.doc), [])
 })
 
+test('a handoff message edited on two offline replicas and resolved keeps its recipient, and is unflagged', () => {
+  const { doc: start } = board()
+  const task = run(start, { type: 'task.create', payload: { title: 'Handed off' } })
+  const taskId = task.event.result.taskId
+  const handoff = run(task.doc, { type: 'task.handoff', payload: { taskId, to: 'bob', message: 'Plaese take this', expectedRevisions: { assignee: taskState(task.doc, taskId).revisions.assignee } } })
+  const commentId = handoff.event.result.commentId, recipient = handoff.event.changes[0].new
+  const edit = (doc, type, text, at) => run(doc, { type, payload: { commentId, text, expectedRevisions: commentView(doc, commentId).revisionIds } }, replica(at))
+  const merged = A.merge(A.clone(edit(handoff.doc, 'comment.edit', 'Please take this', 3).doc), edit(handoff.doc, 'comment.edit', 'Take this', 4).doc)
+  const resolved = edit(merged, 'comment.resolve', 'Please take this', 3)
+  assert.deepEqual(resolved.doc.commentBodies[commentId].mentionedActorIds.map(String), [recipient])
+  assert.deepEqual(flagged(resolved.doc), [])
+})
+
+test('an edit of a handoff message that leaves out its recipient, as older versions wrote it, is unflagged; one that adds anyone else is flagged', () => {
+  const { doc: start } = board()
+  const task = run(start, { type: 'task.create', payload: { title: 'Handed off' } })
+  const taskId = task.event.result.taskId
+  const handoff = run(task.doc, { type: 'task.handoff', payload: { taskId, to: 'bob', message: 'Plaese take this', expectedRevisions: { assignee: taskState(task.doc, taskId).revisions.assignee } } })
+  const commentId = handoff.event.result.commentId
+  const request = { operationId: 'edit', actorId: 'alice', type: 'comment.edit', payload: { commentId, text: 'Please take this', expectedRevisions: commentView(handoff.doc, commentId).revisionIds } }
+  const { event, writes } = realWrites(handoff.doc, request)
+  const listing = actorIds => written(handoff.doc, event, writes.map(write => write.map === 'commentBodies' ? { ...write, value: { ...write.value, mentionedActorIds: actorIds } } : write)).doc
+  assert.deepEqual(flagged(listing([])), [])
+  assert.equal(flagged(listing(['alice'])).length, 1)
+})
+
 test('a branch made on a replica whose parent then held concurrent values agreeing on every field needs no review', () => {
   const { doc: start } = board()
   const parent = run(start, { type: 'task.create', payload: { title: 'Parent', outcome: 'dead-end' } })
