@@ -513,9 +513,6 @@ Member machines sync only through the hub, never directly with each other.
   hub and acknowledges it only after storing it. New dispatch needs the hub;
   work already accepted continues offline.
 
-Development coordination on this repository uses the separately pinned
-[control runtime](docs/PARDNER-CONTROL-RUNTIME.md).
-
 ### What a signer line means
 
 This machine signed exactly this content. That is the guarantee, as with a signed
@@ -583,10 +580,6 @@ has 100 tasks, 400 comments and 200 scripted updates:
   separate human signoff. Automated success does not claim it ran.
 - [Client rehearsal](docs/PARDNER-CLIENT-REHEARSAL.md): the separate
   real-human/real-agent acceptance flow.
-- `npm run verify:model` checks a bounded
-  [lifecycle ordering model](docs/PARDNER-LIFECYCLE-MODEL.md) of request
-  admission, persistence acknowledgement and shutdown. It establishes its
-  properties within that model only.
 
 ### UI development
 

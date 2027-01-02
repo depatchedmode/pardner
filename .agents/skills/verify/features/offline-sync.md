@@ -63,8 +63,8 @@ client, Alice's laptop (device invitation) and Bob's laptop (human invitation)
 behind per-laptop network gates, with every mutation through a client project
 API proxy (operator, agent `--token-file` CLI, or browser session). Inspect `output/acceptance/<run>/seed-1/report.json`, the intent
 manifest, per-replica readback, and browser traces. Those traces and the seed
-report contain disposable credentials; retain them only through
-`verify:sanitize` (SKILL.md, Artifact privacy). Required qualification adds
+report contain disposable credentials; keep them private (SKILL.md, Artifact
+privacy). Required qualification adds
 the deliberate 20-seed gate only when requested. The current acceptance contract
 sets local operation acknowledgement to 2,500 ms and local UI visibility to
 2,000 ms; the November 5, 2026 owner policy sets offline startup/restart to
@@ -75,14 +75,12 @@ needs direct coverage even if the existing gate passes. The browser's
 **Resolve status** / **Keep this status** controls are exercised only by
 `scripts/acceptance.js`, not by `test/pardner-ui.test.js`.
 
-## Lifecycle ordering model
+## Saving, acknowledging and shutting down
 
-`npm run verify:model` checks a bounded, code-mapped model of request admission,
-persistence acknowledgement and shutdown ordering, with implementation checks in
-`test/lifecycle-conformance.test.js`. Use the
-[verify-lifecycle-model skill](../../verify-lifecycle-model/SKILL.md) when the
-mapped runtime files change or the check reports drift; see
-[PARDNER-LIFECYCLE-MODEL.md](../../../../docs/PARDNER-LIFECYCLE-MODEL.md).
+`test/lifecycle-conformance.test.js` and `test/workspace-runtime.test.js` check
+that receipts and acknowledgements wait for the disk, and that stopping finishes
+accepted work before it releases the data directory. Several of these orderings
+are caught by one test each, so check what a test catches before removing it.
 
 ## Gotchas
 

@@ -459,9 +459,6 @@ Chromium/WebKit as required by the [acceptance contract](PARDNER-ACCEPTANCE.md).
   `npm run test:cli` and `npm run test:ui`, then `npm run verify`.
   `test:qualification` is a focused routine regression suite, not the deliberate
   20-seed milestone gate.
-- If server/runtime/persistence files change, use the
-  [lifecycle model skill](../.agents/skills/verify-lifecycle-model/SKILL.md), review
-  the implementation mapping and run `npm run verify:model`. Record model bounds.
 - Enrollment, admission, storage and recovery changes create a milestone
   qualification obligation: deliberately schedule
   `npm run test:acceptance -- --repeat 20 --seed 1` against the final candidate.

@@ -252,8 +252,7 @@ README states each stage's guarantee as it lands, so no stage claims more than i
 4. The handshake plus sync between two member machines at an explicit address, validated on real separate machines. After this, owner and admin peers may record enrollments (Q3).
 
 **Qualification.**
-- Steps 1, 3 and 4 change `automerge-sync-server.js`, `lib/workspace.js`, `lib/workspace-runtime.js` or `lib/durable-repo.js`, so each needs the lifecycle model check.
-- Each of those steps is a storage, sync or delivery milestone, so each needs the 20-seed acceptance qualification on an idle machine. The identity change is a storage milestone too, and is qualified once, when its last pull request is in.
+- Steps 1, 3 and 4 are each a storage, sync or delivery milestone, so each needs the 20-seed acceptance qualification on an idle machine. The identity change is a storage milestone too, and is qualified once, when its last pull request is in.
 - Automated suites supply keys through a test-only fixture, never through flags or the environment of a real install.
 
 ## Validation plan

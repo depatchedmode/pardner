@@ -4,7 +4,7 @@ import { ACK_IDLE, ackRetryDelay, ackStep } from '../lib/ack-step.js'
 
 // ackStep is the replica's acknowledgement round with the I/O taken out (lib/ack-step.js). These tests drive it
 // directly: a few named rounds, then seeded rounds where the board moves, the hub session changes and the hub answers
-// with any heads at any point, checked against the rule the lifecycle model calls AckedHeadsPersisted.
+// with any heads at any point, checked against one rule: recorded heads are always saved on both sides.
 
 const SEEDS = Number(process.env.PARDNER_ACK_SEEDS ?? 64)
 const ROUNDS = Number(process.env.PARDNER_ACK_ROUNDS ?? 200)
@@ -213,7 +213,7 @@ describe('ackStep over seeded rounds', () => {
             }
             if (rand() < 0.35) jitter()
             if (action.type === 'record') {
-              // AckedHeadsPersisted: the snapshot asked about, still current, and held by the hub.
+              // That rule: the snapshot asked about, still current, and held by the hub.
               assert.deepEqual(action.heads, heads(captured))
               assert.ok(w.hub >= captured, 'the hub holds what is recorded')
               assert.equal(trace.at(-2), 'persist', 'a local save precedes the record')
